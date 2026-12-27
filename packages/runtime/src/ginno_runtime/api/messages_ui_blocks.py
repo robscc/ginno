@@ -29,7 +29,7 @@ def parse_skill_wrap(text: Any) -> tuple[str, str] | None:
 
     Returns ``None`` for ordinary text. ``user_request`` is the
     ``User request:`` tail that wrap_skill_body appends (empty string when the
-    skill was invoked bare, e.g. just ``/todoist``).
+    skill was invoked bare, i.e. a ``/`` slash command with no request).
     """
     if not isinstance(text, str):
         return None

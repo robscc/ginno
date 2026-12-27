@@ -44,7 +44,7 @@
 
 **对话（钉钉端）**：用户在钉钉找到机器人发起单聊 → 发文本/图片/文件 → Agent 以**流式 AI 卡片**（打字机）回复 → 需要决策时卡片出现**按钮选项 +「其他」输入** → 点选后 Agent 继续 → Agent 产出的图片/文件以富媒体消息发出，点开即预览。
 
-**菜单**：发 `/菜单名` 触发预配置动作（如「今日 TODO」「跑工作流」）。菜单项在桌面端连接器配置维护。
+**菜单**：发 `/菜单名` 触发预配置动作（如「跑工作流」）。菜单项在桌面端连接器配置维护。
 
 ### 2.2 连接器配置页（含菜单与状态）
 
@@ -380,7 +380,7 @@ channels.base.resume_pending_question(session_id, resume)   # ★ 新提炼公�
 | `permission.request` | 工具+参数 | P1：确认卡片 allow/deny；P0：自动 deny+提示 | F5 |
 | `version.propose` | workflow diff | 文本通知「到桌面端确认」 | F5 |
 | `turn.stopped` | reason | 卡片终态（停止/错误标注）+ 清理定时器 | F3.8 |
-| `run.bind` / `workflow.emit` / `workflows.changed` / `todos.changed` / `skills.changed` / `preview.invalidate` / `keepalive` | — | 丢弃（keepalive 计入连接健康度） | — |
+| `run.bind` / `workflow.emit` / `workflows.changed` / `skills.changed` / `preview.invalidate` / `keepalive` | — | 丢弃（keepalive 计入连接健康度） | — |
 
 ---
 

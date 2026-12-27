@@ -507,8 +507,8 @@ def create_run(
         # bump this via _drive_run_events; the UI shows a ⚠ count on done runs.
         "warnings": 0,
         # Persist the trigger's context override so a retry can re-run with the
-        # exact same inputs (previously discarded → retries lost the provider/
-        # skill/template vars of todo-sync runs). Also useful for debugging
+        # exact same inputs (previously discarded → retries lost the
+        # template vars). Also useful for debugging
         # ("what did this run execute with?").
         "context_override": context_override,
         # Retry provenance: which run this one re-executes (None on first run).
@@ -663,69 +663,6 @@ _SEED = [
             {"id": "s2", "title": "Review each PR"},
             {"id": "s3", "title": "Summarise findings"},
         ],
-    },
-    # Generic TODO-provider sync pair (todo-provider design). `skills` is a
-    # {{template}} resolved per run from context_override ({skill, provider,
-    # ext_id, title, url}) so ONE definition serves every platform.
-    {
-        "id": "todo-push",
-        "name": "🔄 TODO 回同步",
-        "description": "把本地完成的 TODO 同步回 ext ref 指向的外部 TODO 平台。",
-        "system": True,
-        "dsl": {
-            "entry": "push",
-            "nodes": [
-                {
-                    "id": "push",
-                    "type": "agent",
-                    "agent": "dev",
-                    "skills": ["{{skill}}"],
-                    # Short human label for the run panel (templated, rendered per
-                    # run); the verbose `goal` below is what the agent executes.
-                    "title": "把待办「{{title}}」标记为完成（{{provider}}）",
-                    "goal": (
-                        "把外部 TODO 平台 {{provider}} 上 id={{ext_id}} 的待办「{{title}}」标记为已完成。"
-                        "优先使用注入的 skill；若没有注入 skill，则直接调用 {{mcp}} 服务的 MCP 工具"
-                        "（先列出可用工具再选）。"
-                        "若它不存在或已完成则直接说明。完成后简要回复结果。"
-                    ),
-                }
-            ],
-            "edges": [],
-        },
-    },
-    {
-        "id": "todo-pull",
-        "name": "🔄 TODO 拉取",
-        "description": "拉取外部 TODO 平台未完成待办，镜像到本地 TODO（带 ext ref）。",
-        "system": True,
-        "dsl": {
-            "entry": "pull",
-            "nodes": [
-                {
-                    "id": "pull",
-                    "type": "agent",
-                    "agent": "dev",
-                    "skills": ["{{skill}}"],
-                    # Short human label for the run panel (templated, rendered per
-                    # run); the verbose `goal` below is what the agent executes.
-                    "title": "拉取 {{provider}} 的未完成待办",
-                    "goal": (
-                        "拉取我在外部 TODO 平台 {{provider}} 上【未完成】的待办。"
-                        "调用列表工具时参数必须严格为："
-                        '{"pageNum": "1", "pageSize": "20", "roleTypes": ["creator", "executor"], '
-                        '"todoStatus": "false"}（roleTypes 必填且是数组、pageSize 用 20——该网关对 50 返回空；缺字段会报错）。'
-                        "对每一条：先 todo_list 查本地；若已存在相同 ext（provider={{provider}} 且 id 相同）"
-                        "或标题相同的条目，则用 todo_update 同步标题/截止时间并补上 ext；"
-                        "否则 todo_create 创建，且必须传 "
-                        'ext=[{"provider": "{{provider}}", "id": "<平台待办id>"}]'
-                        "（id 只放 ext，禁止塞进 category；ext 是唯一关联字段）。"
-                        "不要创建重复条目；最后 todo_list 确认。"
-                    ),
-                }
-            ],
-            "edges": [],
-        },
     },
     # ---- Wiki 编译（agent-wiki-workflow-design.md）：agent 即编译器 ---- #
     # 旧的确定性编译器已删除;wiki 页由本 workflow 的 agent 步进综合撰写。

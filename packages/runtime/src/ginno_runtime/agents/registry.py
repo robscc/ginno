@@ -136,28 +136,6 @@ def ensure_workflow_dev() -> None:
     ensure_agent_memory(seed.id, seed.name, _MEMORY_SEED.get(seed.id, ""))
 
 
-# TODO tool patterns each persona should have (read-only for research).
-_TODO_PATTERNS: dict[str, list[str]] = {
-    "dev": ["todo_*"],
-    "research": ["todo_list"],
-    "writer": ["todo_*"],
-}
-
-
-def ensure_todo_tools() -> None:
-    """Merge the TODO tool patterns into existing agents (idempotent migration)."""
-    for cfg in list_agents():
-        needed = _TODO_PATTERNS.get(cfg.id)
-        if not needed:
-            continue
-        allow = list(cfg.tools_allow or ["*"])
-        if "*" in allow:
-            continue  # already all-inclusive
-        added = [p for p in needed if p not in allow]
-        if added:
-            update_agent(cfg.id, {"tools_allow": allow + added})
-
-
 # Goal tool patterns (goal-design.md §4.2). dev already has "*" so it is not
 # listed; research is the primary goal scenario, writer may pursue doc goals.
 _GOAL_PATTERNS: dict[str, list[str]] = {
@@ -611,7 +589,7 @@ _CLONE_FIELDS = (
 )
 # 未确认复制权限时的只读基线（tools_allow=[] 在本仓库语义是「全部」，
 # 不能用空表表达「未授予」）。
-_CLONE_READONLY_TOOLS = ["read_file", "glob_files", "grep_files", "todo_*"]
+_CLONE_READONLY_TOOLS = ["read_file", "glob_files", "grep_files"]
 
 
 def clone_agent(

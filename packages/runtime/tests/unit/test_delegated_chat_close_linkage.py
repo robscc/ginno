@@ -1,4 +1,4 @@
-"""代聊 P2 ⑬ · 结案联动 TODO/日程（本地数据模块，隔离到 tmp 的 GINNO_HOME）。"""
+"""代聊 P2 ⑬ · 结案联动日程（本地数据模块，隔离到 tmp 的 GINNO_HOME）。"""
 
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -11,7 +11,6 @@ from ginno_runtime import paths, schedule_store
 from ginno_runtime.delegated_chat import DelegatedChatConflict, DelegatedChatError, DelegatedChatService
 from ginno_runtime.delegated_chat.coordinator import _fingerprint
 from ginno_runtime.delegated_chat import close_linkage as cl
-from ginno_runtime.todos import store as todo_store
 
 from test_delegated_chat_coordinator import OWNER, BINDING, Clock, Driver, Shim, act, create, phase
 
@@ -46,10 +45,6 @@ def home(tmp_path, monkeypatch):
     return target
 
 
-def todos():
-    return todo_store.list_todos()
-
-
 def schedules():
     return schedule_store.list_tasks()
 
@@ -79,7 +74,8 @@ async def test_create_replay_checks_consent_even_after_restart(runtime, home, en
             await create(revived, close_linkage=enabled, scope="changed")
         assert (await revived.get(mandate["id"], **OWNER))["close_linkage"] is enabled
         assert len(await revived.list(**OWNER)) == 1
-        assert shim.sent == [] and todos() == [] and schedules() == []
+        assert shim.sent == [] and schedules() == []
+
 
 async def test_switch_off_by_default_closes_without_creating_anything(runtime, home):
     running, clock, shim, driver, _ = runtime
@@ -88,27 +84,18 @@ async def test_switch_off_by_default_closes_without_creating_anything(runtime, h
         ended = await act(service, mandate, "end", follow_ups=[{"title": TITLE, "due": DUE}])
         assert ended["summary"] == "用户结束代聊"
         assert ended["close_linkage"] is False and ended["close_linkage_result"] is None
-        assert todos() == [] and schedules() == []
-        assert not paths.todos_path().exists() and not paths.schedules_path().exists()
+        assert schedules() == []
+        assert not paths.schedules_path().exists()
 
 
-async def test_switch_on_creates_exactly_one_todo_and_one_schedule_with_summary_and_due(runtime, home):
+async def test_switch_on_creates_exactly_one_schedule_with_summary_and_due(runtime, home):
     running, clock, shim, driver, _ = runtime
     async with running() as service:
         mandate = await ready(service, close_linkage=True)
         assert mandate["close_linkage"] is True
         # ③ 结案前不创建
-        assert todos() == [] and schedules() == []
+        assert schedules() == []
         ended = await act(service, mandate, "end", follow_ups=[{"title": TITLE, "due": DUE}])
-
-        rows = todos()
-        assert len(rows) == 1
-        todo = rows[0]
-        assert todo["title"] == TITLE and todo["due"] == DUE
-        assert todo["links"] == {"mandate_id": mandate["id"], "summary": "用户结束代聊"}
-        assert todo["category"] == "delegated_chat" and "delegated_chat" in todo["tags"]
-        assert "王宁" in todo["tags"] and todo["session_ids"] == [OWNER["session_id"]]
-        assert todo["done"] is False
 
         tasks = schedules()
         assert len(tasks) == 1
@@ -123,7 +110,7 @@ async def test_switch_on_creates_exactly_one_todo_and_one_schedule_with_summary_
         assert task["next_run_at"] == pytest.approx(datetime.fromisoformat(DUE).timestamp())
 
         result = ended["close_linkage_result"]
-        assert result["todo"]["id"] == todo["id"] and result["schedule"]["id"] == task["id"]
+        assert result["schedule"]["id"] == task["id"]
         assert result["skipped_schedule"] is None
         # 回查：账本键 = mandate_id
         assert service.linkage.applied(service.store, mandate["id"]) is True
@@ -150,7 +137,7 @@ async def test_repeat_close_does_not_duplicate(runtime, home):
             assert revived.linkage.apply(revived.store, state, items=cl.coerce_items(items)) is None
             snapshot = await revived.get(mandate["id"], **OWNER)
             assert snapshot["close_linkage_result"] == first["close_linkage_result"]
-        assert len(todos()) == 1 and len(schedules()) == 1
+        assert len(schedules()) == 1
 
 
 async def test_without_explicit_items_falls_back_to_goal_and_skips_schedule(runtime, home):
@@ -158,9 +145,6 @@ async def test_without_explicit_items_falls_back_to_goal_and_skips_schedule(runt
     async with running() as service:
         mandate = await ready(service, close_linkage=True, goal="确认评审时间")
         ended = await act(service, mandate, "end")
-        rows = todos()
-        assert len(rows) == 1
-        assert rows[0]["title"] == "确认评审时间" and rows[0]["due"] == ""
         assert ended["close_linkage_result"]["schedule"] is None
         assert ended["close_linkage_result"]["skipped_schedule"] == "no_due_time"
         assert schedules() == []
@@ -173,13 +157,12 @@ async def test_date_only_due_schedules_at_default_time_and_past_due_is_skipped(r
         await act(service, first, "end", follow_ups=[{"title": "周前回电", "due": "2099-03-01"}])
         assert [t["schedule"]["at"] for t in schedules()] == ["2099-03-01T09:00"]
 
-        # 第二个委托：已过去的截止时间 → 仍建 TODO（保留 due），不建日程
+        # 第二个委托：已过去的截止时间 → 不建日程
         mandate = await create(service, request_id="create-2", close_linkage=True, replace_token=None,
                                goal="过期事项", scope="只谈时间")
         mandate = await phase(service, mandate, "ready")
-        await act(service, mandate, "end", follow_ups=[{"title": "昨天的会", "due": "2000-01-01T09:00"}])
-        rows = todos()
-        assert len(rows) == 2 and rows[1]["due"] == "2000-01-01T09:00"
+        ended = await act(service, mandate, "end", follow_ups=[{"title": "昨天的会", "due": "2000-01-01T09:00"}])
+        assert ended["close_linkage_result"]["skipped_schedule"] == "due_in_past"
         assert len(schedules()) == 1
 
 
@@ -191,7 +174,7 @@ async def test_invalid_follow_ups_are_rejected_before_anything_is_created(runtim
             await act(service, mandate, "end", follow_ups=[{"title": "x", "due": "下周五"}])
         with pytest.raises(DelegatedChatError, match="end action"):
             await act(service, mandate, "take_over", follow_ups=[{"title": "x"}])
-        assert todos() == [] and schedules() == []
+        assert schedules() == []
         assert (await service.get(mandate["id"], **OWNER))["summary"] is None
 
 
@@ -203,15 +186,15 @@ async def test_expiry_and_replacement_never_link(runtime, home):
         clock.advance(11)
         expired = await phase(service, mandate, "expired")
         assert expired["summary"] == "授权期限已到" and expired["close_linkage_result"] is None
-        assert todos() == [] and schedules() == []
+        assert schedules() == []
         # 换绑路径（linkage=False）同样不联动
         state = service.store.get(mandate["id"])
         state.update(terminal=None)
         service._finish(state, "finished", "用户已换绑这条单聊", linkage=False)
-        assert todos() == []
+        assert schedules() == []
 
 
-async def test_schedule_write_failure_never_reports_success_or_duplicates_todo(runtime, home):
+async def test_schedule_write_failure_never_reports_success_or_duplicates(runtime, home):
     running, _, shim, _, _ = runtime
     async with running() as service:
         mandate = await ready(service, close_linkage=True)
@@ -224,24 +207,26 @@ async def test_schedule_write_failure_never_reports_success_or_duplicates_todo(r
         result = first["close_linkage_result"]
         assert first["phase"] == "finished" and schedules() == []
         assert result["schedule"] is None and result["skipped_schedule"] == "error"
-        assert [item["id"] for item in todos()] == [result["todo"]["id"]]
         path.with_suffix(".json.tmp").rmdir()
         replay = await act(service, mandate, "end", key="blocked", follow_ups=items)
         assert replay["close_linkage_result"] == result
-        assert len(todos()) == 1 and schedules() == [] and shim.sent == []
+        assert schedules() == [] and shim.sent == []
+
 
 async def test_linkage_failure_does_not_break_close(runtime, home):
     running, clock, shim, driver, _ = runtime
     async with running() as service:
         class Broken:
-            def list_todos(self):
+            def new_task_id(self):
                 raise RuntimeError("disk full")
 
-        service.linkage.todos = Broken()
+        service.linkage.schedules = Broken()
         mandate = await ready(service, close_linkage=True)
         ended = await act(service, mandate, "end", follow_ups=[{"title": TITLE, "due": DUE}])
-        assert ended["summary"] == "用户结束代聊" and ended["close_linkage_result"] is None
-        assert todos() == []
+        assert ended["summary"] == "用户结束代聊"
+        assert ended["close_linkage_result"]["schedule"] is None
+        assert ended["close_linkage_result"]["skipped_schedule"] == "error"
+        assert schedules() == []
 
 
 def test_resolve_at_and_coerce_items():
@@ -254,4 +239,3 @@ def test_resolve_at_and_coerce_items():
     with pytest.raises(cl.InvalidFollowUp):
         cl.coerce_items([{"title": ""}])
     assert cl.coerce_items([{"title": TITLE, "due": DUE}])[0].dump() == {"title": TITLE, "due": DUE}
-

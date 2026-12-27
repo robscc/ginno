@@ -10,7 +10,7 @@
  * and no runtime cycle exists even though `store.tsx` imports this module.
  */
 
-import { Activity, Bell, Brain, Code2, FileBox, ListTodo, Sparkles, Zap, type LucideIcon } from "lucide-react";
+import { Activity, Bell, Brain, Code2, FileBox, Sparkles, Zap, type LucideIcon } from "lucide-react";
 import type { RightTab } from "./store";
 
 /** 标签 key 的字面量联合（"tabs.<id>"），保住 useTranslations 的 key 类型检查。 */
@@ -30,7 +30,6 @@ export interface RightTabMeta {
  * 动作型 tab 的最前排。已存偏好经 canonicalTabOrder 兜底，不会错位。 */
 export const RIGHT_TABS: RightTabMeta[] = [
   { id: "artifacts", labelKey: "tabs.artifacts", icon: FileBox },
-  { id: "todo", labelKey: "tabs.todo", icon: ListTodo },
   { id: "running", labelKey: "tabs.running", icon: Activity },
   { id: "workflow", labelKey: "tabs.workflow", icon: Zap },
   { id: "memory", labelKey: "tabs.memory", icon: Brain },

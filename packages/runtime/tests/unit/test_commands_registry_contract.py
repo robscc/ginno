@@ -16,7 +16,7 @@ handler 签名）与用户面帮助文案（``/help`` 输出 + 各命令空参�
 
 快照生成环境与普通跑测一致（根 conftest 的 ``isolated_home`` autouse
 fixture：GINNO_HOME=临时目录），因此 ``/help`` 的 skills 段只含包内
-builtin skills（browser / todo），不含开发机的全局/项目 skills——快照
+builtin skills（browser），不含开发机的全局/项目 skills——快照
 与机器无关、CI 与本地逐字节一致。
 """
 

@@ -33,8 +33,7 @@ export interface Rect {
 
 /** Hover inspector for one artifact. Shows exactly what prompt injection
  *  would use (schema summary + provenance), and lets the user correct
- *  name / kinds / the summary — corrections persist and win over recomputation.
- *  Exported so other panels (e.g. TODO associations) can reuse the same card. */
+ *  name / kinds / the summary — corrections persist and win over recomputation. */
 export function ArtifactMetaCard({
   artifact,
   rect,

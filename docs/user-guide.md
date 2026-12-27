@@ -21,7 +21,7 @@
 4. [会话 Sessions](#4-会话-sessions)
 5. [对话 Chat](#5-对话-chat)
 6. [Agent](#6-agent)
-7. [右栏面板（TODO / Workflow / Artifacts）](#7-右栏面板)
+7. [右栏面板（Workflow / Artifacts / Memory）](#7-右栏面板)
 8. [知识库 Knowledge Base](#8-知识库-knowledge-base)
 9. [设置 Settings（逐标签）](#9-设置-settings)
 10. [高级：文件与配置（Power User）](#10-高级文件与配置)
@@ -72,7 +72,7 @@ pnpm build:desktop   # Tauri 产出 .dmg / .msi / .AppImage
 - 创建目录树（`memory/ projects/ skills/ mcp/ hooks/ agents/ workflows/ knowledge/ vectorstore/ logs/` 等）；
 - 写默认 `settings.json`（含模型 providers、permissions、hooks、knowledge 等空/默认块）；
 - 种子 **3 个 Agent**：`dev` / `research` / `writer`；
-- 种子 **7 条示例 TODO**、**1 个示例 Workflow**（`pr-triage`）；
+- 种子 **1 个示例 Workflow**（`pr-triage`）；
 - 写 `config.json`（主题）、`MEMORY.md`（记忆索引）、`mcp/mcp.json`（空 MCP 注册表）。
 
 > 旧版 `settings.json`（单一 `model`+`env` 形态）会被**就地迁移**为新的 `providers` 形态，**不会覆盖**你已填的 key/base_url。
@@ -93,7 +93,7 @@ pnpm build:desktop   # Tauri 产出 .dmg / .msi / .AppImage
 │ │                      │ │ │            文本框 · 📎🚧 🚧 “/” · 发送➤                        │ │
 │ ├──────────────────────┤ │ └────────────────────────────────────────────────────────────────┘ │
 │ │ 📖 Knowledge Base    │ │                                              │ 右栏 (w-380)         │
-│ │ ⚙ Settings           │ │                                              │ [TODO][Workflow][Artifacts]│
+│ │ ⚙ Settings           │ │                                            │ [Artifacts][Workflow][Memory]│
 │ └──────────────────────┘ │                                              └────────────────────┘
 └────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -141,7 +141,7 @@ pnpm build:desktop   # Tauri 产出 .dmg / .msi / .AppImage
 ### 5.3 文本的 Markdown 渲染 ✅
 Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1–h4）、**加粗** / *斜体* / ~~删除线~~、行内 `代码`、引用块、无序 / 有序列表、链接（新标签打开）、表格、分隔线，以及围栏代码块。
 - **代码块**：顶部带语言标签（如 `PYTHON`）与**复制**按钮，内容带语法高亮（高亮配色随深/浅主题自适应）。
-- **任务清单（TODO list）与普通列表区分**：`- [ ]` / `- [x]` 渲染成带勾选框的待办样式，已勾选项带删除线；普通 `-` / `1.` 列表则用常规的项目符号 / 编号，二者视觉明显不同。
+- **勾选框任务清单与普通列表区分**：`- [ ]` / `- [x]`（GFM task list）渲染成带勾选框的清单样式，已勾选项带删除线；普通 `-` / `1.` 列表则用常规的项目符号 / 编号，二者视觉明显不同。
 
 ### 5.4 思考面板 ✅
 支持“扩展思考”的模型（如带 `reasoning_content` 的 OpenAI 兼容网关）会把推理过程放进**独立面板**，与正文强力区分：
@@ -157,7 +157,7 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 - **Allow**：执行该工具，继续本轮；
 - **Deny**：拒绝，工具返回“被拒”，Agent 据此改口/换工具。
 - 何时会弹：见第 10.2 节权限策略（默认：`Bash`/`Write`/`Edit` 及“写 vault”的 MCP 工具会询问；`read/glob/grep` 及只读 vault 工具放行；`rm -rf *`/`sudo *`/写 `~/.ssh`、`~/.gnupg` 直接拒绝）。
-- 注：`todo_*` / `workflow_*` / `artifact_*` / `render_*` 这些“产品内”工具**从不弹权限**。
+- 注：`workflow_*` / `artifact_*` / `render_*` 这些“产品内”工具**从不弹权限**。
 - ⚠️ **特权模式默认开启**（见 9.6）：开启时**不会弹任何确认**，所有工具直接执行。要看到 Allow/Deny 弹窗，需先在 设置 → 通用 关闭特权模式。
 - 注：**工作流编辑的 diff 确认**（violet 卡片，见 9.5）复用同一通道但**不受权限/特权模式影响**——它由 `workflow_propose_edit` 的暂停触发，独立于权限策略。
 
@@ -220,11 +220,11 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 | Agent | 定位 | 工具范围（`tools_allow`） |
 |---|---|---|
 | **Dev** | 代码 / PR / 调试 / 仓库操作 | `*`（全部） |
-| **Research** | 搜集与综合信息、读文档/笔记、给来源；**不改文件** | `read_file, glob_files, grep_files, mcp_*, todo_list`（只读 TODO） |
-| **Writer** | 起草/润色文档与沟通 | `read_file, write_file, edit_file, glob_files, mcp_*, todo_*` |
+| **Research** | 搜集与综合信息、读文档/笔记、给来源；**不改文件** | `read_file, glob_files, grep_files, mcp_*, memory_recall, obsidian_recall` |
+| **Writer** | 起草/润色文档与沟通 | `read_file, write_file, edit_file, glob_files, mcp_*, memory_*, obsidian_recall` |
 | **Workflow Dev** | 用对话编辑某个 workflow 的版本化 DSL | `workflow_propose_edit, workflow_list`（改动经 diff 确认，见 9.5） |
 
-> `tools_allow` 支持 fnmatch 通配（如 `mcp_*`、`todo_*`、`*`）。**越权工具会被直接拦截**（不弹权限，直接告诉模型“该工具不可用”）。
+> `tools_allow` 支持 fnmatch 通配（如 `mcp_*`、`workflow_*`、`*`）。**越权工具会被直接拦截**（不弹权限，直接告诉模型“该工具不可用”）。
 
 ### 6.2 每个 Agent 的独立记忆 ✅
 每个 Agent 有自己的 `~/.ginno/agents/<id>/MEMORY.md` + `memory/`，会在该 Agent 回答时注入其 system prompt（“private to this agent”）。
@@ -236,23 +236,9 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 
 ## 7. 右栏面板
 
-切换标签：`TODO` / `Workflow` / `Artifacts`。
+切换标签：`Artifacts` / `Workflow` / `Memory`（默认顺序里还有 `Running` / `Synthesis` / `Code` / `Notices`；标签顺序与显隐可在 设置 → 通用 调整）。
 
-### 7.1 TODO ✅
-“Daily TODO”——全局每日清单：
-- **筛选**：All / High / Medium / Low + **标签筛选**（顶部 `#tag` chip，点行内标签也可筛选）+ 搜索（条目 >5 时出现）；
-- **勾选**：点方框切换完成（乐观更新 + 写回后端）；排序为「未完成在前 → 优先级 → 创建时间」；
-- **+ New**：行内编辑器——标题、**emoji 图标**（标题前显示，可从内置表情盘选择或自定义）、优先级、分类、截止时间、**标签**（回车/空格/逗号分隔，最多 8 个）；
-- **行内编辑/删除**：hover 条目出现 ✏️ / 🗑️（删除有确认弹窗）；底部 **Today's progress** 进度条 + **清除已完成**；
-- **点条目展开关联**：
-  - **相关会话**：TODO 在哪些会话里被提到/处理过——会话在对话中调用 `todo_*` 工具时**自动关联**；点会话行直接跳转该会话，可单条取消关联；
-  - **相关产物**：TODO 对应的交付物（由 Agent 用 `todo_link` 关联）；点产物行跳转到产物所在会话并自动切到 Artifacts 标签、高亮该产物；**hover 产物行**弹出与 Artifacts 面板一致的元数据卡片（路径/大小/Schema 摘要）；
-  - 行上的 💬/📦 角标提示关联数量；
-- **内置 `/todo` 技能**：聊天输入 `/todo` 即可让 Agent 快速增删改查/完成待办（见 9. 技能）；
-- **Agent 也能改**：对拥有 `todo_*` 的 Agent 说“加个待办/把 X 标记完成”，它会调用工具修改，右栏与聊天都会刷新；支持 `todo_link` 关联产物、`emoji`/`tags` 参数；
-- 首次启动种子了 7 条示例。
-
-### 7.2 Workflow ✅
+### 7.1 Workflow ✅
 - **右栏 Workflow 标签**：显示**实时运行**的进度树（每个 run 的步骤状态：pending/running/done/failed + 进度条）；空态提示；底部列出已有配方名称。聊天里点 `workflow` 块的标题可跳到工作流页。
 - **工作流页（左导航 Workflows）**：左侧配方列表，右侧**详情检查器**——
   - **执行图**：DSL 编译出的 DAG（拓扑分层），节点按运行状态着色；**点节点**可把下方执行日志过滤到该节点；
@@ -264,10 +250,10 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 - **从会话总结**（工作流页右上）：把**最近一次会话**的对话轨迹用 LLM 提炼成 DSL 草稿并直接创建为 v1（不经过编辑器，符合“所有调整走对话”的原则）。
 - 运行靠 LangGraph 图执行（`step`/`branch`/`loop` 节点），不再是 LLM 自报进度。
 
-### 7.3 Artifacts ✅（只读）
+### 7.2 Artifacts ✅（只读）
 自动登记的产物列表：你在对话里 `attach_ref` / `artifact_register`、或 Agent 写/引用文件时，会出现在这里（按 file/doc/workflow/link 显示图标）。当前为**只读展示**。
 
-### 7.4 Memory ✅（全局记忆）
+### 7.3 Memory ✅（全局记忆）
 显示 `~/.ginno/MEMORY.md` 的内容（由自动总结提炼而来）+ 当前 pool 计数（待总结的对话轮数）+ **总结**按钮。
 - **自动捕获**：每轮 Agent 回复结束后，其文本（经 sanitize 去除注入标记）自动追加到 `memory/pool/*.jsonl`；
 - **手动总结**：点「总结」按钮（或调 `POST /memory/summarize`），用 LLM 把 pool 摘录与现有 MEMORY.md 合并、提炼可复用知识，写回 MEMORY.md 并清空 pool；
@@ -361,7 +347,7 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 
 ### 9.2 Skills ✅
 “一次性指令模板”，三层存放，同名时 **内置 < 全局 < 项目**（用户副本可覆盖内置）：
-- **内置技能**：随 Ginno 打包发布（如 `/todo`——快速管理每日待办），列表带「内置」标记，**不可删除**；
+- **内置技能**：随 Ginno 打包发布（如 `/browser`——操作用户 Chrome 浏览器），列表带「内置」标记，**不可删除**；
 - **全局技能**：`~/.ginno/skills/<name>/SKILL.md`；
 - **项目级覆盖**：`~/.ginno/projects/<slug>/skills/`。
 
@@ -515,4 +501,4 @@ Agent 的文本块用完整 Markdown 渲染，覆盖以下特性：标题（h1�
 ---
 
 ### 一句话总结
-Ginno 现已可用：**多 Agent 对话 + 工具/权限/技能/MCP + TODO/Workflow/Artifacts 右栏 + 知识库检索注入 + 知识库编译/关联 + 全套设置（含知识库标签）**，全部本地、文件化、无账号（账号占位已移除，见第 11 节）。仍为占位/待接通的：**桌面通知真实推送、多项目（project slug）**——以本文图例为准。需要我把任意 🔮/🧩 项（例如语义召回 `memory.recall`、多项目、或账号登录骨架）落到代码里，告诉我即可。
+Ginno 现已可用：**多 Agent 对话 + 工具/权限/技能/MCP + Workflow/Artifacts 右栏 + 知识库检索注入 + 知识库编译/关联 + 全套设置（含知识库标签）**，全部本地、文件化、无账号（账号占位已移除，见第 11 节）。仍为占位/待接通的：**桌面通知真实推送、多项目（project slug）**——以本文图例为准。需要我把任意 🔮/🧩 项（例如语义召回 `memory.recall`、多项目、或账号登录骨架）落到代码里，告诉我即可。

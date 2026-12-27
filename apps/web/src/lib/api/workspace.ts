@@ -1,6 +1,6 @@
 /**
- * Context folders, artifacts, files (upload / preview), todo
- * providers, settings / MCP / skills and mods.
+ * Context folders, artifacts, files (upload / preview),
+ * settings / MCP / skills and mods.
  *
  * Split out of lib/runtime.ts, which re-exports every name unchanged.
  */
@@ -8,7 +8,6 @@ import { BASE, H, json, jsonStrict } from "./core";
 // 非 hook 层取已解析 locale（模块级镜像，provider 渲染期同步赋值）：随每个
 // API 请求/WS 连接下发给 runtime（i18n-design.md §1/§5）。
 import { currentLocale } from "../../i18n/provider";
-import type { Todo } from "../types";
 import type { LanguageSetting } from "../../i18n/config";
 
 // ---- context folders (docs/context-folders-design.md) ----
@@ -71,28 +70,6 @@ export async function putSessionContext(
     headers: H,
     body: JSON.stringify(body),
   });
-}
-
-// ---- todos ----
-export async function listTodos() {
-  return json<Todo[]>(`${BASE}/todos`);
-}
-export async function createTodo(data: Partial<Todo>) {
-  return json<{ ok: boolean; todo?: Todo; error?: string }>(`${BASE}/todos`, {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify(data),
-  });
-}
-export async function updateTodo(id: string, patch: Partial<Todo>) {
-  return json<{ ok: boolean; todo?: Todo; error?: string }>(`${BASE}/todos/${id}`, {
-    method: "PATCH",
-    headers: H,
-    body: JSON.stringify(patch),
-  });
-}
-export async function deleteTodo(id: string) {
-  return json<{ ok: boolean }>(`${BASE}/todos/${id}`, { method: "DELETE" });
 }
 
 /** 不带 agent/session = 公共库全量（设置 → 技能）；带了则走与运行时相同的技能决策
@@ -423,28 +400,6 @@ export function openFileExternal(fileId: string) {
 
 export function revealFileInFileManager(fileId: string) {
   return postFileAction(fileId, "reveal");
-}
-
-// ---- todo providers / sync (external TODO platforms) ----
-export async function listTodoProviders() {
-  return json<{ ok: boolean; providers: import("../types").TodoProvider[] }>(`${BASE}/todo-providers`);
-}
-export async function pullTodos(provider: string) {
-  return json<{ ok: boolean; error?: string; run?: { id: string } }>(`${BASE}/todos/pull`, {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ provider }),
-  });
-}
-export async function pushTodo(todoId: string, provider: string) {
-  return json<{ ok: boolean; error?: string; run?: { id: string } }>(`${BASE}/todos/${todoId}/push`, {
-    method: "POST",
-    headers: H,
-    body: JSON.stringify({ provider }),
-  });
-}
-export async function todoSyncStatus() {
-  return json<{ ok: boolean; entries: import("../types").TodoSyncEntry[] }>(`${BASE}/todos/sync-status`);
 }
 
 // ---- mods(Claude Code Mods 兼容层,claude-code-mods-design.md §7.5)----

@@ -3,7 +3,7 @@
 // ./store 的 RightTab 是 type-only import（构建期擦除，不拉 React 模块图）。
 
 import { describe, expect, it } from "vitest";
-import { Activity, Bell, Brain, Code2, FileBox, ListTodo, Sparkles, Zap } from "lucide-react";
+import { Activity, Bell, Brain, Code2, FileBox, Sparkles, Zap } from "lucide-react";
 import {
   ALL_RIGHT_TAB_IDS,
   RIGHT_TABS,
@@ -15,7 +15,6 @@ import type { RightTab } from "@/lib/store";
 
 const DEFAULT_ORDER: RightTab[] = [
   "artifacts",
-  "todo",
   "running",
   "workflow",
   "memory",
@@ -37,7 +36,6 @@ describe("注册表", () => {
   it("icon 是对应的 lucide 组件（同一引用）", () => {
     const expected = {
       artifacts: FileBox,
-      todo: ListTodo,
       running: Activity,
       workflow: Zap,
       memory: Brain,
@@ -71,13 +69,12 @@ describe("canonicalTabOrder", () => {
   });
 
   it("非字符串元素被过滤，其余保持相对顺序", () => {
-    expect(canonicalTabOrder(["code", 7, null, undefined, {}, "todo"])).toEqual([
+    expect(canonicalTabOrder(["code", 7, null, undefined, {}, "memory"])).toEqual([
       "code",
-      "todo",
+      "memory",
       "artifacts",
       "running",
       "workflow",
-      "memory",
       "synthesis",
       "notice",
     ]);
@@ -88,7 +85,6 @@ describe("canonicalTabOrder", () => {
     expect(out).toEqual([
       "notice",
       "artifacts",
-      "todo",
       "running",
       "workflow",
       "memory",
@@ -100,13 +96,12 @@ describe("canonicalTabOrder", () => {
   });
 
   it("重复 id 去重，保留首次出现位置", () => {
-    expect(canonicalTabOrder(["code", "code", "todo", "code"])).toEqual([
+    expect(canonicalTabOrder(["code", "code", "memory", "code"])).toEqual([
       "code",
-      "todo",
+      "memory",
       "artifacts",
       "running",
       "workflow",
-      "memory",
       "synthesis",
       "notice",
     ]);
@@ -116,7 +111,6 @@ describe("canonicalTabOrder", () => {
     expect(canonicalTabOrder(["notice", "artifacts"])).toEqual([
       "notice",
       "artifacts",
-      "todo",
       "running",
       "workflow",
       "memory",
@@ -137,21 +131,20 @@ describe("visibleTabOrder", () => {
   });
 
   it("按用户顺序渲染并过滤隐藏项（缺失 tab 仍先补齐再过滤）", () => {
-    expect(visibleTabOrder(["code", "notice", "todo"], ["notice"])).toEqual([
+    expect(visibleTabOrder(["code", "notice", "memory"], ["notice"])).toEqual([
       "code",
-      "todo",
+      "memory",
       "artifacts",
       "running",
       "workflow",
-      "memory",
       "synthesis",
     ]);
   });
 
   it("hidden 非数组 → 忽略；含非字符串 → 只过滤合法部分", () => {
-    expect(visibleTabOrder(undefined, "todo")).toEqual(DEFAULT_ORDER);
-    expect(visibleTabOrder(undefined, ["todo", 3, null])).toEqual(
-      DEFAULT_ORDER.filter((id) => id !== "todo"),
+    expect(visibleTabOrder(undefined, "memory")).toEqual(DEFAULT_ORDER);
+    expect(visibleTabOrder(undefined, ["memory", 3, null])).toEqual(
+      DEFAULT_ORDER.filter((id) => id !== "memory"),
     );
   });
 

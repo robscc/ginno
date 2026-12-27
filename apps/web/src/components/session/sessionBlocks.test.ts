@@ -170,7 +170,7 @@ describe("applyBlock — image.emit（Pin 超集；Dev 抽屉接入后获得）"
 describe("applyBlock — 未知事件", () => {
   it("usage / run.* 等子集外事件原样返回", () => {
     const b: Block[] = [{ kind: "text", text: "x" }];
-    for (const e of ["usage", "run.status", "goal.progress", "todos.changed"]) {
+    for (const e of ["usage", "run.status", "goal.progress", "memory.changed"]) {
       expect(applyBlock(b, ev(e))).toBe(b);
     }
   });

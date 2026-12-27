@@ -52,7 +52,6 @@ from . import workflows as wf_store
 from .hooks.dispatcher import HookDispatcher
 from .mcp.registry import MCPRegistry
 from .server_shared import _ensure_turn_log, _log
-from .todos import store as todo_store
 
 # --------------------------------------------------------------------------- #
 # 拆出的子模块（re-export：本模块对外符号面保持不变）
@@ -99,7 +98,6 @@ from .startup_tasks_bodies import (  # noqa: F401 — re-export
     _task_tasks_registry_start,
     _task_tasks_registry_stop,
     _task_team_recovery,
-    _task_todo_seed,
     _task_usage_cleanup,
     _task_web_permissions_migration,
     _task_worker_registry_reconcile,
@@ -336,13 +334,6 @@ STARTUP_TASKS: tuple[PhaseTask, ...] = (
         fail_policy=FAIL_CONTINUE,
         depends_on=("hooks_init",),
         run=_task_mods_classic_hooks,
-        timeout_s=60.0,
-    ),
-    PhaseTask(
-        name="todo_seed",
-        phase=PHASE_STARTUP,
-        fail_policy=FAIL_ABORT,
-        run=_task_todo_seed,
         timeout_s=60.0,
     ),
     PhaseTask(

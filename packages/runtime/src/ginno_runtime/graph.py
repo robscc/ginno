@@ -94,7 +94,6 @@ from .tools.tasks import build_task_tools
 from .tools.document_tools import ALL_DOCUMENT_TOOLS
 from .tools.render_tools import attach_ref, infer_missing_widget_kind, render_widget
 from .tools.skill_tools import build_skill_tools
-from .tools.todo_tools import ALL_TODO_TOOLS
 from .tools.workflow_tools import (
     ALL_WORKFLOW_DEV_TOOLS,
     ALL_WORKFLOW_TOOLS,
@@ -606,7 +605,6 @@ def build_all_tools(
         + build_image_tools(project_slug, session_id)
         + (mcp_tools or [])
         + [render_widget, attach_ref]
-        + ALL_TODO_TOOLS
         + goal_tools
         + (build_owner_tools(project_slug, session_id) if project_slug and session_id else [])
         + ALL_WORKFLOW_TOOLS

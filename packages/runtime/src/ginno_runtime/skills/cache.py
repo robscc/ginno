@@ -59,7 +59,6 @@ class SkillMeta:
     description: Any
     trigger: Any
     allowed_tools: Any
-    todo_provider: str
     sticky: bool
     background: bool
     version: str

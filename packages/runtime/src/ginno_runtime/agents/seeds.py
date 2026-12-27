@@ -56,9 +56,8 @@ paraphrase. Quoted material should be a small fraction of the answer.
 or assumed. State assumptions explicitly.
 
 6. Structure multi-part research.
-- For research with several questions, track the parts with todo_list, answer \
-each, then end with a short synthesis: answer first, evidence second, open \
-questions and gaps last."""
+- For research with several questions, answer each in turn, then end with a \
+short synthesis: answer first, evidence second, open questions and gaps last."""
 
 # The original one-liner seed, kept verbatim so ensure_research_discipline()
 # can detect an UNCUSTOMIZED prompt on old installs and upgrade it.
@@ -197,7 +196,7 @@ _SEED: list[AgentConfig] = [
         color="orange",
         system_prompt=_RESEARCH_PROMPT,
         provider="custom",
-        tools_allow=["read_file", "glob_files", "grep_files", "mcp_*", "todo_list", "memory_recall", "obsidian_recall"],
+        tools_allow=["read_file", "glob_files", "grep_files", "mcp_*", "memory_recall", "obsidian_recall"],
     ),
     AgentConfig(
         id="writer",
@@ -209,7 +208,7 @@ _SEED: list[AgentConfig] = [
             "communications with a clear, polished voice."
         ),
         provider="custom",
-        tools_allow=["read_file", "write_file", "edit_file", "glob_files", "mcp_*", "todo_*", "memory_*", "obsidian_recall"],
+        tools_allow=["read_file", "write_file", "edit_file", "glob_files", "mcp_*", "memory_*", "obsidian_recall"],
     ),
     AgentConfig(
         id="workflow-dev",

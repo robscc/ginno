@@ -42,7 +42,7 @@ Molly 有三个互相衔接的知识子系统，最终都汇聚到「注入 syst
 
 - **G1（LLMWiki）**：配置一个 Obsidian vault → 自动扫描建立内存索引 → 用户提问时检索 top-K 相关条目并注入 system prompt；提供编译（raw→wiki）、搜索、统计、关系发现等能力与对应 UI。
 - **G2（自动总结）**：每轮对话自动捕获 assistant 产出 → 达到阈值或用户触发时，用 LLM 提炼为长期记忆 → 回注所有 agent 的 prompt。
-- **G3（可选·经验循环）**：用 LLM 从会话中抽取结构化经验（knowledge/error/topic/todo），人工审核后晋升为长期记忆。
+- **G3（可选·经验循环）**：用 LLM 从会话中抽取结构化经验（knowledge/error/topic），人工审核后晋升为长期记忆。
 
 **非目标**：不引入数据库（沿用 Ginno「无 DB、全文件」原则）；默认不引入 embedding 依赖（语义检索作为可选增强）。
 
@@ -174,7 +174,7 @@ class WikiEntry:
 @dataclass
 class Experience:
     id: str
-    kind: str                 # error | knowledge | topic | todo
+    kind: str                 # error | knowledge | topic
     title: str                # 一句话摘要（去重/检索键）
     body: str
     tags: list[str]
@@ -443,10 +443,10 @@ Agent 可以主动管理和检索知识：
 
 ### 6.2 右侧面板新增 tab（`components/right/RightPanel.tsx`）
 
-在 `TODO | Workflow | Artifacts` 后增加 **`Knowledge`** 与 **`Memory`**：
+在 `Workflow | Artifacts` 后增加 **`Knowledge`** 与 **`Memory`**（当时右栏另有 TODO 标签，已随待办功能于 2026-12-27 移除）：
 
 ```
-[TODO] [Workflow] [Artifacts] [Knowledge] [Memory]
+[Workflow] [Artifacts] [Knowledge] [Memory]
 ─── Knowledge（当前会话注入的知识）──────────────
   本轮注入 3 条 · auto_inject: on
   📄 LangGraph 权限节点  92%

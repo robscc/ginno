@@ -1,7 +1,7 @@
 """Wiki citation usage ledger (docs/citations-design.md §3.2 / §6.1).
 
 ``~/.ginno/knowledge/usage.json`` — per-page counters, atomic writes (temp +
-os.replace, the todos/checkpointer pattern), an in-process lock (the sidecar
+os.replace, the checkpointer pattern), an in-process lock (the sidecar
 is a single process), and checksum binding so content drift can be detected
 (a page edited after its last use is marked ``drifted`` by readers).
 

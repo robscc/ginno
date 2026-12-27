@@ -1,7 +1,7 @@
-"""API integration tests for the CRUD endpoints (agents/todos/workflows/etc).
+"""API integration tests for the CRUD endpoints (agents/workflows/etc).
 
-Note: the FastAPI lifespan seeds default agents (dev/research/writer), 7 todos,
-and the pr-triage workflow into the isolated home on startup.
+Note: the FastAPI lifespan seeds default agents (dev/research/writer) and the
+pr-triage workflow into the isolated home on startup.
 """
 
 from __future__ import annotations
@@ -53,31 +53,6 @@ def test_agent_reorder_validates_payload(client):
     assert r["ok"] is False
     # 校验失败不得落盘
     assert [a["id"] for a in client.get("/api/agents").json()] == ids
-
-
-# ------------------------------ todos ------------------------------ #
-def test_todos_seeded_by_lifespan(client):
-    assert len(client.get("/api/todos").json()) == 7
-
-
-def test_todo_crud(client):
-    before = len(client.get("/api/todos").json())
-    todo = client.post("/api/todos", json={"title": "API task", "priority": "high"}).json()["todo"]
-    assert todo["id"]
-    assert len(client.get("/api/todos").json()) == before + 1
-    upd = client.patch(f"/api/todos/{todo['id']}", json={"done": True}).json()
-    assert upd["todo"]["done"] is True
-    assert client.delete(f"/api/todos/{todo['id']}").json()["ok"] is True
-
-
-def test_todo_create_requires_title(client):
-    r = client.post("/api/todos", json={"title": ""}).json()
-    assert r["ok"] is False
-
-
-def test_todo_patch_unknown(client):
-    r = client.patch("/api/todos/nope", json={"done": True}).json()
-    assert r["ok"] is False
 
 
 # ---------------------------- workflows ---------------------------- #

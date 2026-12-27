@@ -78,7 +78,7 @@ def test_build_index_prompt_lists_skills(isolated_home):
 def test_build_index_prompt_lists_only_builtin_when_no_user_skills(isolated_home):
     # No user-installed skills, but the builtin tier always ships with Ginno.
     prompt = SkillLoader().build_index_prompt()
-    assert "todo" in prompt  # builtin TODO skill is always present
+    assert "browser" in prompt  # builtin browser skill is always present
 
 
 def test_get_unknown_returns_none(isolated_home):
@@ -100,35 +100,35 @@ def test_get_handles_skill_removed_after_indexing(isolated_home, monkeypatch):
 
 
 # ------------------------------ builtin tier ------------------------------ #
-def test_builtin_todo_skill_always_present(isolated_home):
-    s = SkillLoader().get("todo")
+def test_builtin_browser_skill_always_present(isolated_home):
+    s = SkillLoader().get("browser")
     assert s is not None and s.builtin is True
-    assert "todo_list" in (s.allowed_tools or []) or "todo" in s.body
+    assert "browser_*" in (s.allowed_tools or []) or "browser" in s.body
 
 
 def test_global_copy_overrides_builtin(isolated_home):
     _write_skill(
         paths.global_skills_dir(),
-        "todo",
-        "---\nname: todo\ndescription: CUSTOM\ntrigger: both\n---\ncustom body\n",
+        "browser",
+        "---\nname: browser\ndescription: CUSTOM\ntrigger: both\n---\ncustom body\n",
     )
-    s = SkillLoader().get("todo")
+    s = SkillLoader().get("browser")
     assert s.builtin is False and s.description == "CUSTOM"
     assert s.body == "custom body"
     # Undeclared tools:/sticky: are inherited from the built-in — an old copy
-    # predating lazy activation must not orphan the todo_* family.
-    assert "todo_list" in s.allowed_tools
+    # predating lazy activation must not orphan the browser_* family.
+    assert "browser_*" in s.allowed_tools
     assert s.sticky is True
-    assert "todo_list" in s.effective_tools()
+    assert "browser_*" in s.effective_tools()
 
 
 def test_global_copy_with_own_tools_keeps_them(isolated_home):
     _write_skill(
         paths.global_skills_dir(),
-        "todo",
-        "---\nname: todo\ndescription: CUSTOM\ntools: [bash]\n---\ncustom body\n",
+        "browser",
+        "---\nname: browser\ndescription: CUSTOM\ntools: [bash]\n---\ncustom body\n",
     )
-    s = SkillLoader().get("todo")
+    s = SkillLoader().get("browser")
     # Explicit declarations in the copy win over builtin inheritance.
     assert s.allowed_tools == ["bash"]
     assert s.sticky is False
@@ -136,17 +136,17 @@ def test_global_copy_with_own_tools_keeps_them(isolated_home):
 
 def test_builtin_skill_dir_resolves(isolated_home, tmp_path, monkeypatch):
     d = paths.builtin_skills_dir()
-    assert (d / "todo" / "SKILL.md").exists()
+    assert (d / "browser" / "SKILL.md").exists()
     # dev：解析到包内 skills/builtin（与源码树同一份，不是用户目录）
     assert d == Path(paths.__file__).resolve().parent / "skills" / "builtin"
     # 打包：sys._MEIPASS 存在时以它为基（.md 走 spec datas，随包定位）
     meipass = tmp_path / "Meipass"
-    (meipass / "ginno_runtime" / "skills" / "builtin" / "todo").mkdir(parents=True)
-    (meipass / "ginno_runtime" / "skills" / "builtin" / "todo" / "SKILL.md").write_text(
-        "---\nname: todo\ndescription: BUNDLED\n---\n", encoding="utf-8"
+    (meipass / "ginno_runtime" / "skills" / "builtin" / "browser").mkdir(parents=True)
+    (meipass / "ginno_runtime" / "skills" / "builtin" / "browser" / "SKILL.md").write_text(
+        "---\nname: browser\ndescription: BUNDLED\n---\n", encoding="utf-8"
     )
     monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
     d = paths.builtin_skills_dir()
     assert d == meipass / "ginno_runtime" / "skills" / "builtin"
-    s = SkillLoader().get("todo")
+    s = SkillLoader().get("browser")
     assert s is not None and s.description == "BUNDLED"

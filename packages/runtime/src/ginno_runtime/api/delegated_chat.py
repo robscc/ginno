@@ -127,7 +127,7 @@ class CreateMandate(_Mutation):
     expires_at: AwareDatetime | None = None
     replace_token: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")] | None = None
     feedback: FeedbackPolicy | None = None
-    # P2 ⑬：结案联动本地 TODO/日程，默认关闭
+    # P2 ⑬：结案联动本地日程，默认关闭
     close_linkage: bool = False
 
 
@@ -139,7 +139,6 @@ class FollowUp(BaseModel):
 
 
 class CloseLinkageResult(BaseModel):
-    todo: dict[str, str] | None = None
     schedule: dict[str, str] | None = None
     skipped_schedule: str | None = None
 

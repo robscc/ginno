@@ -61,7 +61,6 @@ class StreamTurnCtx:
     usage_source: str
     stream: Any  # graph.astream(...) 三模式流
     _ka: Any  # keepalive task
-    _pre_turn_todos: list
     _steer_user_arrived: bool
     _r_limit: int
     _r_warned: bool

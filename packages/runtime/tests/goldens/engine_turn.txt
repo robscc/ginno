@@ -21,7 +21,6 @@ repl.inner.update {"argsPreview":"golden.txt","innerCallId":"repl-golden/1","nam
 repl.inner.end {"argsPreview":"golden.txt","innerCallId":"repl-golden/1","name":"write_file","outputPreview":"wrote it","parentToolCallId":"repl-parent","runId":"repl-golden","runRevision":4,"sequence":1,"status":"ok"}
 code.changed {"base_version":null,"op":"write","path":"<session>/golden.txt","root_id":"session","session_id":"<session>","version":"abc"}
 tool.end {"codeMode":{"detailAvailable":true,"innerCount":1,"revision":5,"runId":"repl-golden"},"content":"2","executionMode":"code_mode","id":"repl-parent","innerCount":1,"runId":"repl-golden","runRevision":5}
-todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
@@ -32,7 +31,6 @@ turn.start {"agent_id":"dev","name":"Dev Agent"}
 token.delta {"content":"Golden "}
 token.delta {"content":"chunk "}
 token.delta {"content":"stream!"}
-todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
@@ -41,7 +39,6 @@ message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"ela
 === scenario: plain_text ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
 token.delta {"content":"你好,Ginno!这是一条纯文本回复。"}
-todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
@@ -55,7 +52,6 @@ tool.args {"id":"<id1>","preview":"echo hello-golden"}
 tool.input {"id":"<id1>","input":{"command":"echo hello-golden"}}
 tool.end {"content":"[exit 0]\nhello-golden\n\n--- stderr ---\n","id":"<id1>"}
 token.delta {"content":"命令已执行,输出如上。"}
-todos.changed {}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}

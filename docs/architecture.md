@@ -5,8 +5,11 @@
 > 2026-11-21 增量核对：可维护性绞杀者重构终态（布局/stages 四阶段/前端 handlers 注册表）、worker ask_user
 > 中断透传 relay（§6.15）、运行中任务聚合面板、REST 面 ~275 端点、测试基数 4582(runtime)+1783(web)、v0.5.0 发布线）。
 > 2026-12-06 核对主图拓扑、桌面 IPC、构建和 CI，并补充新模块入口。
+> 2026-12-27：**TODO 待办功能整体移除**（`todos/` 子包、`todo_*` 工具、`/todo` 技能、
+> `/api/todos` 端点、`todo-pull` / `todo-push` 系统工作流、右栏 TODO 标签一并删除，
+> 相关章节随之删除并重排后续节号）。
 > Ginno 已从"单轮 ReAct 骨架"演进为：多 Agent 对话 + 工具/权限/技能/MCP/记忆/知识库
-> + Workflow DSL 引擎 + Goal 长程自主推进 + TODO 外部平台同步 + 内置 Web 搜索与引用溯源
+> + Workflow DSL 引擎 + Goal 长程自主推进 + 内置 Web 搜索与引用溯源
 > 的个人 AI Agent 桌面应用。
 >
 > 相关文档：
@@ -124,7 +127,7 @@ ginno/
 │           ├── session_meta.py  # sessions/_index.json 存取助手
 │           ├── api/             # 按域拆分的 router（31 文件，~275 端点）：sessions/
 │           │                    #   workflows(+runs/synthesis)/ files/ folders/ knowledge/
-│           │                    #   config/ todos/ usage/ memory/ messages_ui/ teams/
+│           │                    #   config/ usage/ memory/ messages_ui/ teams/
 │           │                    #   tasks/ plans/ schedule/ connectors/ code/ search/
 │           │                    #   tasks_overview(六源聚合)/ badge/ health/ …
 │           ├── api/stream/      # turn 执行/WS 流包：engine.py(薄壳) + stages/ 四阶段
@@ -159,7 +162,6 @@ ginno/
 │           ├── workflows/       # dsl/compiler/engine/nodes/supervisor/store/events/
 │           │                    #   synthesis/dryrun/doctor/expr/contracts/scripts
 │           ├── goals/           # goal store / 模板 / 事件桥
-│           ├── todos/           # TODO store / providers / sync_ledger
 │           ├── artifacts/ files/ tools/ testing/
 ├── docs/               # 本文 + 各子系统设计与使用文档（user-guide/faq/troubleshooting/upgrade/comparison）
 ├── .github/workflows/  # ci.yml（三栈 CI）+ release.yml（tag → dmg → Release）
@@ -259,7 +261,6 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 | 文件/shell | `read_file, write_file, edit_file, glob_files, grep_files, bash` |
 | 技能 | `use_skill, list_skills, install_skills, uninstall_skill` |
 | 结构化输出（静默） | `render_widget, attach_ref` |
-| TODO | `todo_list, todo_create, todo_update, todo_done, todo_delete, todo_link` |
 | Goal | `goal_get, goal_create, goal_update`（仅有 session 时绑定） |
 | Workflow | `workflow_list, workflow_get, workflow_create, workflow_run, workflow_run_status, workflow_step` |
 | Workflow-dev | `workflow_propose_edit, workflow_dry_run` |
@@ -355,14 +356,14 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
   每 Agent 一个 `~/.ginno/agents/<id>.json`。
 - **内置种子**：`dev`（`*` 全工具）、`research`（只读纪律）、`writer`、`workflow-dev`（仅
   `workflow_propose_edit/workflow_list`，走 diff 确认）。
-- **幂等迁移**：`ensure_todo_tools / ensure_goal_tools / ensure_web_tools / ensure_research_discipline`。
+- **幂等迁移**：`ensure_goal_tools / ensure_web_tools / ensure_research_discipline`。
 - **每 Agent 私有记忆**：`agents/<id>/MEMORY.md` + `memory/`，回答时注入其 prompt。
 - **路由**：`@agent` mention 产 `agent_override`；WS 优先级 `override > msg.agent_id > session.agent_id > 首个`。
 - Workflow 运行时 `fork_agent` fork 一次性 scratch agent，run 结束删除。
 
 ### 6.8 Skills / Commands / @mentions
 
-- **Skills**（`skills/`）：`SKILL.md` 带 frontmatter（`name, description, trigger, tools, todo_provider`）。
+- **Skills**（`skills/`）：`SKILL.md` 带 frontmatter（`name, description, trigger, tools`）。
   三层目录，同名覆盖 **内置 < 全局 < 项目**；索引注入走 WorldState `SkillsSection`（非旧式
   `build_index_prompt`）。安装 `skills.installer` 由 REST `import-dir` 与工具 `install_skills` 共享。
 - **Slash commands**（`commands/`）：消息**首 token** 形如 `/name` 且命中内置命令或
@@ -378,7 +379,7 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
   可 `block / inject / rewrite`。**当前主图只接线了 `PreToolUse`**（permission 节点）。
 - **permission 节点判定顺序**：
   1. `render_widget/attach_ref` 直接放行；
-  2. 产品内工具（todo/goal/workflow/artifact/skill + workflow-dev）**永不询问**；
+  2. 产品内工具（goal/workflow/artifact/skill + workflow-dev）**永不询问**；
   3. 非 bypass 下按 Agent `tools_allow` 拦截（越权直接拒，不弹框）；
   4. **PreToolUse hooks**（bypass 下仍执行，用户规则权威）；
   5. 非 bypass 下 `PermissionPolicy.decide`（匹配顺序 **deny → ask → allow**，默认 `ask`），
@@ -514,7 +515,6 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 | skills | `GET /skills` · `POST /skills` · `DELETE /skills/{name}` · `POST /skills/import-dir` |
 | workflows | CRUD + `/versions`、`/versions/diff`、`/rollback`、`/summarize-from-session` |
 | workflow_runs | `POST /workflow_runs`（绑定 session 后台跑，支持 `?workflow_id/status/supervisor_pending` 过滤）· `/{id}/cancel /pause /resume /decide /retry /retry_from_checkpoint /rerun_from /events /_await` |
-| todos | CRUD + `/todo-providers` · `/todos/sync-status` · `/todos/pull` · `/todos/{id}/push` |
 | artifacts | `GET /artifacts` · `/{id}/metadata` · `PUT /{id}` · `DELETE /{id}` |
 | files / session-files | `POST /files`（上传）· `/{id}/preview /download /save-to-downloads` · `attach-path` · session-files 浏览/reveal/删除 |
 | settings/providers/agents/mcp | `GET/PUT /settings` · `GET/PUT /providers`（保存清空 `_SESSIONS`）· `/providers/{id}/verify /search_probe` · agents CRUD · `GET /mcp` · `PUT /mcp` · `POST /mcp/reload` |
@@ -531,8 +531,8 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
   type ∈ `invoke / permission_response / turn_state / ping`。
 - **turn 生命周期事件**：`turn.start, token.delta, thinking.delta, tool.start, tool.end,
   permission.request, version.propose, widget.emit, ref.emit, image.emit, workflow.emit, usage,
-  message.end, error, keepalive(15s)`。`image.emit` 见 §11 代码生成图片（inline-images）。
-- **面板/资源同步事件**：`todos.changed / workflows.changed / artifacts.changed / skills.changed /
+  message.end, error, keepalive(15s)`。`image.emit` 见 §10 代码生成图片（inline-images）。
+- **面板/资源同步事件**：`workflows.changed / artifacts.changed / skills.changed /
   agents.changed`、`preview.emit / preview.invalidate`、`run.bind / run.event / run.status`、
   `context.updated / context.microcompacted / context.compacted`、`goal.updated / goal.cleared`、
   `notice / turn.state / pong`。
@@ -613,23 +613,7 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 
 ---
 
-## 10. TODO 与外部平台同步（`todos/`）
-
-- **store**：全局单文件 `todos.json`；item 含 `priority/category/due/done/emoji/tags/session_ids/
-  artifact_ids/links/ext`。`ext` 是松散外部平台引用列表，去重键 `(provider,id)`。
-- **工具**：`todo_list/create/update/done/delete/link`，按 Agent `tools_allow` 门控。
-- **provider 抽象**：provider 是**自由字符串 id**（如 DingTalk），能力来自 SKILL.md
-  `todo_provider` 声明 + `settings.todo_providers`。**同步本身是 LLM 驱动的**（注入 provider 的 skill
-  + MCP 工具），新增平台**零适配器代码**。
-- **双向同步 workflow**：内置 system workflow `todo-pull`（拉取平台未完成镜像到本地）与
-  `todo-push`（本地完成态回写平台），是通用模板（`{{skill}}/{{provider}}/{{mcp}}` 经 context_override 注入）。
-  PATCH todo `done` 置真自动触发 auto_push 的 push。
-- **sync_ledger**（`todo_sync.json`）：append-only 事件台账（谁/何时/哪个 run/什么结果），
-  与 todo 上的 `ext`（关系）分工明确，供面板显示状态与重试。
-
----
-
-## 11. Artifacts 与 Files
+## 10. Artifacts 与 Files
 
 - **Artifacts**（`artifacts/`）：`projects/<slug>/artifacts.json`；`{id, kind, name, ref, session_id}`；
   按 `(kind, ref or name)` 去重；登记来自 `artifact_register`/`attach_ref`（WS 层真正写库）。
@@ -650,7 +634,7 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 
 ---
 
-## 12. Web 前端（`apps/web`）
+## 11. Web 前端（`apps/web`）
 
 - **静态导出**（`output:"export"`）；路由 `/`（工作区）、`/kb`、`/workflows`、`/settings/[tab]`
   （14 tab：model-api/skills/mcp/agents/workflows/knowledge/web/permissions/hooks/session-files/
@@ -666,7 +650,7 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
   （chips/SourcesBlock/**WorkerQuestionCard**——worker 代答信封折卡片，双路径接入
   UserBlocks 与 SteerBand）。
 - **状态管理**：单一 React Context（`store.tsx` 的 `GinnoProvider`，无 Zustand）。全局态
-  （agents/skills/sessions/todos/workflows/artifacts/providers/goalBySession/…）+ 乐观更新+失败回滚；
+  （agents/skills/sessions/workflows/artifacts/providers/goalBySession/…）+ 乐观更新+失败回滚；
   **聊天消息态不在 Context**，而在 `ChatStream` 的 per-session refs（后台会话续流、切回即见）。
 - **API 客户端**（`runtime.ts`，~70 函数）：BASE 取**同源** `window.location.origin + "/api"`，
   绝不写死端口；WS `openSessionSocket(sid)`。
@@ -676,12 +660,12 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 - **组件**：blocks（10 种块——含 `sources` 引用来源块；d3 只做数学、SVG 由 React 渲染；流式文本里的
   `<ginno_citations>` 块渲染时解析/遮罩并折叠为 `SourcesBlock`，web 条目经 `POST /open-external`
   开系统浏览器）、RunBlocks（对话内 workflow 实时块）、
-  commandMenu（`/` 与 `@` 补全）、SheetViewer（全屏文件预览）、right/（Artifacts/TODO/Workflow/Memory 面板；可收起为右缘悬停 Dock，宽度可拖拽 280–560px，开合/宽度持久化于 `ginno-right-panel`，`⌘\` 切换；见 design/right-panel-redesign.md）、
+  commandMenu（`/` 与 `@` 补全）、SheetViewer（全屏文件预览）、right/（Artifacts/Running/Workflow/Memory/Synthesis/Code/Notices 面板；可收起为右缘悬停 Dock，宽度可拖拽 280–560px，开合/宽度持久化于 `ginno-right-panel`，`⌘\` 切换；见 design/right-panel-redesign.md）、
   workflow/（**自绘 SVG DAG**，无 reactflow/d3；Inspector/ContextEditor/DiffView/LogTimeline）、
   kb/（**手写力导向图谱**于 SVG；PageViewer 三态 read/edit/create）、settings/（逐 tab 接 API；
   含 WebSearchSettings：引擎配置 + 测试搜索 + 引擎被引率遥测）。
 
-### 12.1 文本可选中策略（2026-10-25，v3）
+### 11.1 文本可选中策略（2026-10-25，v3）
 
 桌面端（WKWebView）里"能不能选中文字"必须是一条规则，而不是零散的 `select-none`。
 演进：**v1 "默认全可选" → 拖选把 flex/grid 容器整块刷成大片色块（设置页整屏紫色）；
@@ -704,7 +688,7 @@ KnowledgeSettings 顶部说明段落因此不再产生色块。
 
 ---
 
-## 13. Desktop 壳（`apps/desktop`）
+## 12. Desktop 壳（`apps/desktop`）
 
 - [`lib.rs`](../apps/desktop/src/lib.rs) 注册桌面原生命令，包括自启、置顶、文件打开与定位、图片保存、开发热切换和代聊窗口。聊天与会话数据通过 sidecar 的 HTTP 和 WebSocket 交换。
 - Release 启动并监督 sidecar 后加载 WebView。运行时冷启动时先显示 splash，待 `/api/health` 就绪后导航。原生拖放也由桌面壳转发给 Web 前端。
@@ -715,15 +699,13 @@ KnowledgeSettings 顶部说明段落因此不再产生色块。
 
 ---
 
-## 14. `~/.ginno` 目录布局
+## 13. `~/.ginno` 目录布局
 
 ```
 ~/.ginno/                        # GINNO_HOME 可覆盖
 ├── settings.json                # providers/default_provider/permissions/hooks/context/knowledge/web/bypass_permissions
 ├── config.json                  # UI 配置（theme 等）
 ├── MEMORY.md                    # 全局长期记忆索引
-├── todos.json                   # 全局 TODO 列表
-├── todo_sync.json               # TODO 外部平台同步台账（append-only，上限 200 条）
 ├── agents/<id>.json + <id>/     # Agent 定义 + 私有记忆（MEMORY.md + memory/）
 ├── skills/<name>/SKILL.md       # 全局技能（内置 < 全局 < 项目）
 ├── mcp/mcp.json                 # MCP 注册表（默认含 playwright）
@@ -750,7 +732,7 @@ KnowledgeSettings 顶部说明段落因此不再产生色块。
 
 ---
 
-## 15. 打包（`make app`）
+## 14. 打包（`make app`）
 
 ```
 web（next build → apps/web/out）
@@ -764,7 +746,7 @@ web（next build → apps/web/out）
   稳定签名路径只扫一次，重复启动 ~1–2s。
 - `make e2e-ui`：打包 UI 的 Playwright 真浏览器 e2e。
 
-### 15.1 发布流水线（`release.yml`，2026-11-03 起）
+### 14.1 发布流水线（`release.yml`，2026-11-03 起）
 
 推 `v*` tag → GitHub **macOS runner** 全自动：`make app TAURI_ARGS="--config …"`（本地自签
 identity 覆盖为 ad-hoc `"-"`）→ `make smoke` 闸门 → dmg 附到 GitHub Release（实测首跑
@@ -774,7 +756,7 @@ identity 覆盖为 ad-hoc `"-"`）→ `make smoke` 闸门 → dmg 附到 GitHub 
 
 ---
 
-## 16. 开发与测试
+## 15. 开发与测试
 
 ```bash
 pnpm install && (cd packages/runtime && uv sync)   # 装依赖
@@ -811,7 +793,7 @@ pnpm test:e2e      # runtime 端到端用例
 
 ---
 
-## 17. 关键"反直觉"事实（写代码/文档前必读）
+## 16. 关键"反直觉"事实（写代码/文档前必读）
 
 1. `bypass_permissions` **默认 ON**——开箱即特权模式，权限策略默认形同虚设，只有 hooks 始终生效。
 2. 会话 `workspace` 是 `sessions/<sid>/` 会话目录，**非用户传入路径**。
@@ -852,7 +834,7 @@ pnpm test:e2e      # runtime 端到端用例
 
 ---
 
-## 18. 路线图（现状快照）
+## 17. 路线图（现状快照）
 
 | 阶段 | 范围 | 状态 |
 |---|---|---|
@@ -860,7 +842,7 @@ pnpm test:e2e      # runtime 端到端用例
 | P3 | PyInstaller + Tauri 打包 | ✅ |
 | P4 | MEMORY.md + 语义检索（LanceDB） | ✅ |
 | P5 | Sessions/Skills/MCP/Memory/Settings UI | ✅ |
-| + | 多 Agent 路由、知识库编译/关联、Workflow DSL 引擎、TODO 外部同步 | ✅ |
+| + | 多 Agent 路由、知识库编译/关联、Workflow DSL 引擎 | ✅ |
 | + | WorldState 上下文工程 + 失败重试加固 | ✅ |
 | + | Goal 长程自主推进（P0/P1） | ✅ |
 | + | 聊天内联图表 widget（render_widget chart） | ✅ |

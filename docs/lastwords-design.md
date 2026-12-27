@@ -37,12 +37,12 @@ dev_swap.sh（switch 前）
   "user_request_head": "…原始请求前 500 字",
   "last_agent_message": "…最后一条回复前 500 字（含进行中工具卡上下文）",
   "running_tools": ["dev-swap-force"],   // bg 任务 id：重启后 bg_logs 可收割
-  "pending_intent_hint": null,      // P1：plan/todo 提炼
+  "pending_intent_hint": null,      // P1：plan 提炼
   "ts": 1794023094
 }
 ```
 
-MVP 不调 LLM 组装遗言（重启窗口宝贵）；P1 用 turn 内已有的 plan/TODO 状态增强摘要质量。
+MVP 不调 LLM 组装遗言（重启窗口宝贵）；P1 用 turn 内已有的 plan 状态增强摘要质量。
 
 ## 3. 注入机制（复用既有基建）
 
@@ -61,7 +61,7 @@ MVP 不调 LLM 组装遗言（重启窗口宝贵）；P1 用 turn 内已有的 p
 | 期 | 内容 | 量 |
 |---|---|---|
 | P0 | prepare API + SIGTERM 兜底 + 快照落盘 + 启动扫描 + notify 注入 + exactly-once/TTL + dev_swap.sh 接线 + 单测（fastapi TestClient 优雅关闭模拟） | ~4h ✅ |
-| P1 | auto 模式 headless 续跑 + setting 开关（设置页）+ plan/todo 摘要增强 + `[lastwords]` 折叠族 | ~4h ✅ |
+| P1 | auto 模式 headless 续跑 + setting 开关（设置页）+ plan 摘要增强 + `[lastwords]` 折叠族 | ~4h ✅ |
 | P2 | 崩溃半遗言（SIGKILL 前 flush 尽力而为）、多 session 待恢复列表进通知中心 | 挂起 ✅ |
 
 ## 6. 边界（不做的）
@@ -98,7 +98,7 @@ MVP 不调 LLM 组装遗言（重启窗口宝贵）；P1 用 turn 内已有的 p
 - **SIGTERM 兜底**：挂在 lifespan finally 首段（uvicorn 优雅关闭
   timeout_graceful_shutdown=3s 窗口内），同步快速 IO（checkpoint JSONL 读
   + 原子写）；prepare API 的写走 `asyncio.to_thread` 不阻塞事件循环。
-- **P1 偏差**：plan/todo 摘要增强（§5 P1 行）未做——快照已含
+- **P1 偏差**：plan 摘要增强（§5 P1 行；原拟还提炼 TODO，待办功能已移除）未做——快照已含
   user_request_head/last_agent_message/running_tools/bg_tasks 四元组，
   续跑模板据此已足够定位中断点；plan 提炼需 turn 内状态快照通道（侵入
   graph state），收益边际，挂起待真实使用反馈。

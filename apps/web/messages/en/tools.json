@@ -471,7 +471,7 @@
       "removeTitle": "Remove",
       "addPatternPlaceholder": "Add pattern…",
       "emptyAllowsAll": "Empty = allow all tools",
-      "globsNote": "Globs are supported (e.g. mcp_*, todo_*); render / workflow / artifact tools are always available regardless of this list.",
+      "globsNote": "Globs are supported (e.g. mcp_*, read_*); render / workflow / artifact tools are always available regardless of this list.",
       "connectorsNote": "Restricts only this agent (hard rule: not bypassed by tool patterns or skills); the global switch, install and status live on the Connectors page.",
       "followDefault": "Follow default ({provider})",
       "disabledSuffix": " (disabled)",

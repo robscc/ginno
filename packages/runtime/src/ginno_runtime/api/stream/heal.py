@@ -52,7 +52,6 @@ from ...server_shared import (
 )
 from ...session_meta import _find_meta, _session_meta_patch
 from ...session_unread import note_turn_finished
-from ...todos import store as todo_store
 from ...tools.artifact_tools import ARTIFACT_TOOL_NAMES
 from ...tools.ask_tools import begin_ask_budget
 from ...tools.render_tools import (

@@ -29,8 +29,6 @@
       "pause": "Pause",
       "resume": "Resume",
       "edit": "Edit",
-      "archive": "Archive as TODO",
-      "archiveTitle": "Archive the achieved goal as a completed TODO",
       "clear": "Clear"
     },
     "blockedCard": {

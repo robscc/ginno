@@ -68,7 +68,7 @@
 
 - `workflow upgrade <wf_id>`：LLM 一次性读 DSL + 各步 goal → 产出 writes 声明
   补丁 → doctor 校验 → 走正常版本机制（新版本，可 rollback）。
-- 内置 seed（todo-sync 等）升级走代码内 seed 更新，不走 CLI。
+- 内置 seed 升级走代码内 seed 更新，不走 CLI。
 - 顺手引入 `dsl.schema_version` 字段 + normalize 内迁移钩子（为 v2 subflow 铺路）。
 
 ## 6. 评测引擎（P2，质量方案 P4 的执行体）

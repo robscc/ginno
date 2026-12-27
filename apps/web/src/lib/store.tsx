@@ -13,7 +13,7 @@ import * as api from "./runtime";
 import type { SynthesisCaseSummary } from "./runtime";
 import { loadNotifyPrefs } from "./notifyPrefs";
 import { createScopedSkillsLoader, type ChatSkillScope } from "./chatSkillScope";
-import type { AgentConfig, Artifact, ArtifactPatch, Goal, GoalStatus, Plan, Providers, SessionMeta, SkillSummary, SubagentSpawnEvent, SubagentStatusEvent, Team, Todo, WorkflowDef, WorkflowRun } from "./types";
+import type { AgentConfig, Artifact, ArtifactPatch, Goal, GoalStatus, Plan, Providers, SessionMeta, SkillSummary, SubagentSpawnEvent, SubagentStatusEvent, Team, WorkflowDef, WorkflowRun } from "./types";
 import { useRightPanel, type RightTab } from "./store/useRightPanel";
 import {
   useCodePanel,
@@ -28,7 +28,6 @@ import { useSessions } from "./store/useSessions";
 import { useSidebarTree } from "./store/useSidebarTree";
 import { useSubagents } from "./store/useSubagents";
 import { useArtifacts } from "./store/useArtifacts";
-import { useTodos } from "./store/useTodos";
 import { useProviders } from "./store/useProviders";
 import { useGoals } from "./store/useGoals";
 import { useTeams } from "./store/useTeams";
@@ -58,7 +57,6 @@ interface GinnoState {
   agents: AgentConfig[];
   skills: SkillSummary[];
   sessions: SessionMeta[];
-  todos: Todo[];
   workflows: WorkflowDef[];
   workflowRuns: WorkflowRun[];
   artifacts: Artifact[];
@@ -155,7 +153,6 @@ interface GinnoState {
   reloadSkills: (scope?: ChatSkillScope) => Promise<void>;
   reloadMemoryBadge: () => Promise<void>;
   reloadSessions: () => Promise<void>;
-  reloadTodos: () => Promise<void>;
   reloadProviders: () => Promise<void>;
   reloadWorkflows: () => Promise<void>;
   reloadWorkflowRuns: () => Promise<void>;
@@ -248,10 +245,7 @@ interface GinnoState {
   notifySubagentSpawned: (ev: SubagentSpawnEvent) => void;
   // subagent.status：回填子会话的 status / result_summary。
   notifySubagentStatus: (ev: SubagentStatusEvent) => void;
-  patchTodo: (id: string, patch: Partial<Todo>) => Promise<void>;
-  addTodo: (data: Partial<Todo>) => Promise<void>;
-  removeTodo: (id: string) => Promise<void>;
-  // Pulse-highlight artifacts (e.g. after jumping to a session from a TODO).
+  // Pulse-highlight artifacts (e.g. after jumping to a session from a notice).
   flashArtifacts: (ids: string[]) => void;
   // ---- session goal (goal-design.md) ----
   goalBySession: Record<string, Goal | null>;
@@ -492,7 +486,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
   const { previewFile, previewNonce, openPreview, closePreview, notifyPreviewInvalidate } =
     usePreview();
 
-  const { todos, reloadTodos, patchTodo, addTodo, removeTodo } = useTodos();
   const { providers, defaultProvider, reloadProviders } = useProviders();
   const { goalBySession, notifyGoal, loadGoal, setGoalObjective, setGoalStatus, clearGoal } =
     useGoals();
@@ -557,7 +550,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
         reloadAgents(),
         reloadSkills(),
         reloadSessions(),
-        reloadTodos(),
         reloadProviders(),
         reloadWorkflows(),
         reloadWorkflowRuns(),
@@ -577,7 +569,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadAgents,
     reloadSkills,
     reloadSessions,
-    reloadTodos,
     reloadProviders,
     reloadWorkflows,
     reloadWorkflowRuns,
@@ -613,7 +604,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     defaultAgentId,
     skills,
     sessions,
-    todos,
     workflows,
     workflowRuns,
     artifacts,
@@ -682,7 +672,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadSkills,
     reloadMemoryBadge,
     reloadSessions,
-    reloadTodos,
     reloadProviders,
     reloadWorkflows,
     reloadWorkflowRuns,
@@ -713,9 +702,6 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     applySessionPatch,
     notifySubagentSpawned,
     notifySubagentStatus,
-    patchTodo,
-    addTodo,
-    removeTodo,
     flashArtifacts,
     goalBySession,
     notifyGoal,

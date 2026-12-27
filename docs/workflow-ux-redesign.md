@@ -1,6 +1,8 @@
 # Workflow UX 全面优化设计方案
 
 > 覆盖 13 项改进，从核心执行体验到辅助功能。
+>
+> 说明：文中 UI 稿用的示例是当时的系统工作流「TODO 同步」（`todo-pull` / `todo-push`）。TODO 待办功能已于 2026-12-27 整体移除，示例仅用于示意界面形态。
 > 遵循现有设计语言：lucide-react 图标、自定义 CSS 变量（`text-txt / text-muted / text-faint`、`bg-panel / bg-card`、`text-violet / text-red / text-yellow / text-green / text-blue`）、无 `dark:` 前缀。
 
 ---

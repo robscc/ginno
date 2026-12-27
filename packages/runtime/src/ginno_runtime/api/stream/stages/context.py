@@ -121,9 +121,6 @@ class StreamTurnCtx:
     ``DeltaCoalescer``，33ms 窗口；非 delta 事件前 flush 保序）。"""
     keepalive_task: asyncio.Task | None = None
     """15s 保活协程（原局部 ``_ka``：前端 watchdog 45s 线内重置 lastSeen）。"""
-    pre_turn_todos: list = field(default_factory=list)
-    """turn 前 TODO 快照（原局部 ``_pre_turn_todos``：turn 后 diff 出本
-    turn 创建/触碰的条目并自动关联本会话）。"""
 
     # ── code 图片统一化（image-emit-universal）────────────────────────────
     baseline_image_mtimes: dict = field(default_factory=dict)

@@ -66,8 +66,8 @@ def test_update_step_completes_running_run(isolated_home):
 
 
 def _templated_wf():
-    # Mirrors the seeded todo-push shape: a single agent node whose goal is a
-    # {{template}} resolved per run from context_override.
+    # A single agent node whose goal is a {{template}} resolved per run from
+    # context_override.
     return {
         "name": "tpl",
         "dsl": {
@@ -78,7 +78,7 @@ def _templated_wf():
                     "type": "agent",
                     "agent": "dev",
                     "goal": (
-                        "把外部 TODO 平台 {{provider}} 上 id={{ext_id}} 的待办「{{title}}」"
+                        "把 {{provider}} 上 id={{ext_id}} 的任务「{{title}}」"
                         "标记为已完成（mcp={{mcp}}）。来源 {{upstream.summary}}。"
                     ),
                 }
@@ -148,25 +148,6 @@ def test_create_run_prefers_explicit_title_over_goal(isolated_home):
     )
     run = store.create_run(wf, context_override={"provider": "dingtalk"})
     assert run["steps"][0]["title"] == "同步 dingtalk"
-
-
-def test_seeded_todo_sync_titles_render_concise(isolated_home):
-    """The built-in todo-push/pull runs show a short, filled-in label in the run
-    panel (their verbose agent goal stays in the definition, not the run card)."""
-    store.ensure_seeded()
-
-    push = store.get_def("todo-push")
-    assert push is not None
-    run = store.create_run(
-        push,
-        context_override={"provider": "dingtalk", "ext_id": "1", "title": "写周报", "skill": "dws", "mcp": ""},
-    )
-    assert run["steps"][0]["title"] == "把待办「写周报」标记为完成（dingtalk）"
-
-    pull = store.get_def("todo-pull")
-    assert pull is not None
-    run2 = store.create_run(pull, context_override={"provider": "dingtalk", "skill": "dws", "mcp": ""})
-    assert run2["steps"][0]["title"] == "拉取 dingtalk 的未完成待办"
 
 
 

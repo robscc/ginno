@@ -414,7 +414,7 @@ export function PinStream({
         break;
       }
       default:
-        // usage / goal.* / run.* / preview.* / todos.changed / … — ignored by
+        // usage / goal.* / run.* / preview.* / skills.changed / … — ignored by
         // design (floating-window-design.md §2.4).
         break;
     }

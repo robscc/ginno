@@ -327,10 +327,10 @@ def _agent_allowed_names(agent, all_tool_names: list[str]) -> list[str]:
             out.append(name)
             continue
         # Mirror the lazy tool families (graph.tool_allowed /
-        # _LAZY_TOOL_PREFIXES): browser_* / todo_* never pre-bind via
-        # tools_allow — only skill activation exposes them, which this
-        # persona-level snapshot doesn't model.
-        if name.startswith(("browser_", "todo_")):
+        # _LAZY_TOOL_PREFIXES): browser_* never pre-binds via tools_allow —
+        # only skill activation exposes it, which this persona-level
+        # snapshot doesn't model.
+        if name.startswith("browser_"):
             continue
         if "*" in allow or any(fnmatch.fnmatch(name, p) for p in allow):
             out.append(name)

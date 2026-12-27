@@ -29,8 +29,6 @@
       "pause": "暂停",
       "resume": "继续",
       "edit": "编辑",
-      "archive": "存为 TODO",
-      "archiveTitle": "把已达成的目标归档为一条已完成 TODO",
       "clear": "清除"
     },
     "blockedCard": {

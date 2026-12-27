@@ -50,16 +50,16 @@ def test_mcp_tool_allowed():
 
 
 def test_skill_visible_builtin_exempt():
-    sess = {"tool_policy": {"mode": "custom", "skills_disabled": ["todo", "browser"]}}
+    sess = {"tool_policy": {"mode": "custom", "skills_disabled": ["notes", "browser"]}}
     assert tp.skill_visible("browser", sess) is True   # 内置豁免（拍板②）
-    assert tp.skill_visible("todo", sess) is False
-    assert tp.skill_denial("todo", sess) is not None
+    assert tp.skill_visible("notes", sess) is False
+    assert tp.skill_denial("notes", sess) is not None
     assert tp.skill_denial("browser", sess) is None
 
 
 def test_minimal_hides_non_builtin_skills_only():
     sess = {"tool_policy": {"mode": "minimal"}}
-    assert tp.skill_visible("todo", sess) is False
+    assert tp.skill_visible("notes", sess) is False
     assert tp.skill_visible("browser", sess) is True
 
 

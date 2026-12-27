@@ -21,7 +21,6 @@ legacy 行号       内容                          本文位置
 218-224          ws_closed=False                _setup_identity
 225-252          safe_send/DeltaCoalescer      _setup_io
 254-269          keepalive                     streamio.keepalive + _setup_io
-271-274          _pre_turn_todos               _setup_io
 280-288          _steer_user_arrived           _setup_stream
 289-345          _steer_absorbed 闭包           streamio.make_steer_absorbed
 346-354          steer 注入/stream 建立         _setup_stream
@@ -35,7 +34,7 @@ legacy 行号       内容                          本文位置
 728-759          custom 段                     streamio.handle_custom
 760-1118         updates(agent/tools/perm)     toolloop.handle_updates
 1119-1152        __interrupt__                 permission.handle_interrupt
-1153-1181        attach 尾片/todo/changed      finalize.post_stream_flush
+1153-1181        attach 尾片/changed           finalize.post_stream_flush
 1182-1440        completed / parked            finalize.finalize_completed + 主函数
 1441-1467        except TurnStopped            closeout.handle_turn_stopped
 1468-1744        except Exception              closeout.handle_turn_error
@@ -175,7 +174,7 @@ def _setup_identity(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
 
 
 def _setup_io(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
-    """legacy engine.py:225-274 — safe_send、合帧器、keepalive、TODO 快照。
+    """legacy engine.py:225-274 — safe_send、合帧器、keepalive。
 
     批次 5-3 栈登记顺序契约：E5(keepalive) 先压、E6(合帧器) 后压——
     LIFO 弹出序 coal.close → _ka.cancel 与 legacy finally 首两句对位
@@ -196,11 +195,6 @@ def _setup_io(ctx: StreamTurnCtx, stack: AsyncExitStack) -> None:
     # （先弹）→ 弹出序 = coal.close → ka.cancel = legacy finally 序。
     stack.callback(_cancel_keepalive, ctx)
     stack.push_async_callback(_close_coalescer, ctx)
-
-    # Snapshot the global TODO list before the turn: afterwards we diff it
-    # to find the items the agent created/touched, and auto-link THIS
-    # session to them (TODO panel → sessions association, docs "TODO 特性").
-    ctx._pre_turn_todos = eng.todo_store.list_todos()
 
 
 def _setup_stream(ctx: StreamTurnCtx) -> None:

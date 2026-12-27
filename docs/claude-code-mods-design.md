@@ -527,7 +527,7 @@ hooks(`hooks/dispatcher.py` 的 `plugin_hooks=False`)与整条 mods 总线
   | `AskUserQuestion` | `ask`(P1) |
   | `Skill` | `skill`(P1) |
   | `Task` | `subagent`(P1) |
-  | `TodoWrite` | `todo`(P1) |
+  | `TodoWrite` | —（Ginno 已无 todo 工具族，待办功能 2026-12-27 移除，无对应） |
 
   未映射名原样透传。
 - **mod 注册工具名**:`mcp__<plugin>__<tool>`(照抄)。

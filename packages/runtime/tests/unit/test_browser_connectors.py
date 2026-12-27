@@ -709,13 +709,12 @@ def test_slash_browser_passthrough_when_disabled(ginno_home):
 
 
 def test_sticky_frontmatter_parsed():
-    """The builtin browser/todo skills declare `sticky: true` — the flag that
-    keeps their lazily-gated tool families bound for the whole session."""
+    """The builtin browser skill declares `sticky: true` — the flag that
+    keeps its lazily-gated tool family bound for the whole session."""
     from ginno_runtime.skills.loader import SkillLoader
 
     loader = SkillLoader(project_slug="default")
     assert loader.get("browser").sticky is True
-    assert loader.get("todo").sticky is True
 
 
 def test_slash_sticky_appends(isolated_home, monkeypatch, tmp_path):
@@ -726,7 +725,6 @@ def test_slash_sticky_appends(isolated_home, monkeypatch, tmp_path):
     from ginno_runtime.api.stream.turn import _slash_sticky
 
     assert _slash_sticky("browser", "default") == ["browser"]
-    assert _slash_sticky("todo", "default") == ["todo"]
     assert _slash_sticky(None, "default") == []
     # a non-sticky user skill (or unknown name) contributes nothing
     d = tmp_path / "skills" / "plain"

@@ -12,7 +12,7 @@
 {
   "mode": "custom",            // "all"(默认) | "minimal" | "custom"
   "mcp_disabled": ["srv_x"],   // server id 黑名单
-  "skills_disabled": ["todo"]
+  "skills_disabled": ["browser"]
 }
 ```
 

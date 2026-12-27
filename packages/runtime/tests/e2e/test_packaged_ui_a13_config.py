@@ -863,7 +863,7 @@ def test_p04_03_clone_identity_boundary(a13):
         copies = [a for a in env.api("GET", "/api/agents") if a["id"].startswith("research")]
         assert len(copies) == 2, copies
         c1 = next(a for a in copies if a["id"] != "research")
-        assert c1["id"] != "research" and c1["tools_allow"] == ["read_file", "glob_files", "grep_files", "todo_*"]
+        assert c1["id"] != "research" and c1["tools_allow"] == ["read_file", "glob_files", "grep_files"]
         assert not (env.home / "agents" / c1["id"] / "memory").exists()
         assert not (env.home / "agents" / c1["id"] / "skills").exists()
         v = env.api("GET", f"/api/agents/{c1['id']}/skills")

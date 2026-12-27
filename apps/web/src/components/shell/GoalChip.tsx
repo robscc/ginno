@@ -244,18 +244,6 @@ export function GoalChip({ sessionId }: { sessionId: string | null }) {
                   {tr("actions.edit")}
                 </button>
               )}
-              {goal.status === "complete" && (
-                <button
-                  onClick={() => {
-                    setPop(false);
-                    void g.addTodo({ title: goal.objective, done: true, tags: ["goal"] });
-                  }}
-                  title={tr("actions.archiveTitle")}
-                  className="rounded border border-line2 px-2 py-1 text-muted hover:text-txt"
-                >
-                  {tr("actions.archive")}
-                </button>
-              )}
               <button
                 onClick={() => {
                   setPop(false);

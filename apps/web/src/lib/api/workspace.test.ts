@@ -1,5 +1,5 @@
 /**
- * api/workspace.ts（context folders / todos / artifacts / files / mods /
+ * api/workspace.ts（context folders / artifacts / files / mods /
  * settings / MCP / skills / Tool Policy API 客户端）单元测试。
  *
  * 打桩策略：桩 globalThis.fetch，**不 mock ./core 的 json**——真实走
@@ -29,11 +29,9 @@ import {
   createFolder,
   confirmSkill,
   createSkill,
-  createTodo,
   deleteArtifact,
   deleteFolder,
   deleteSkill,
-  deleteTodo,
   downloadFile,
   ensureFileRegistered,
   fileDownloadUrl,
@@ -50,13 +48,9 @@ import {
   listFolders,
   listMods,
   listSkills,
-  listTodoProviders,
-  listTodos,
   mcpStatus,
   openFileExternal,
   probeFolder,
-  pullTodos,
-  pushTodo,
   putMcp,
   putSessionContext,
   putSettings,
@@ -68,12 +62,10 @@ import {
   saveFileToDownloads,
   setToolPolicy,
   testMcp,
-  todoSyncStatus,
   uninstallMod,
   updateArtifact,
   updateFolder,
   updateMod,
-  updateTodo,
   uploadFile,
   validateMod,
 } from "./workspace";
@@ -257,69 +249,6 @@ describe("putSessionContext", () => {
     reply({ ok: true });
     await putSessionContext("s2", { folder_ids: ["f3"] });
     expectWrite("PUT", "/sessions/s2/context", { folder_ids: ["f3"] });
-  });
-});
-
-// ---- todos ----
-
-describe("listTodos", () => {
-  it("GET /todos，数组原样透传", async () => {
-    const todos = [
-      {
-        id: "t1",
-        title: "补测",
-        priority: "high",
-        category: "dev",
-        due: "",
-        done: false,
-        links: {},
-        created: 1,
-        completed_at: null,
-      },
-    ];
-    reply(todos);
-    await expect(listTodos()).resolves.toEqual(todos);
-    expectGet(`${API}/todos`, {});
-  });
-
-  it("空清单 → []", async () => {
-    reply([]);
-    await expect(listTodos()).resolves.toEqual([]);
-  });
-});
-
-describe("createTodo", () => {
-  it("POST /todos，Partial<Todo> 原样序列化", async () => {
-    const data = { title: "写测试", priority: "high" as const, tags: ["cov"] };
-    const body = { ok: true, todo: { id: "t9", ...data } };
-    reply(body);
-    await expect(createTodo(data)).resolves.toEqual(body);
-    expectWrite("POST", "/todos", data);
-  });
-});
-
-describe("updateTodo", () => {
-  it("PATCH /todos/{id}，patch 原样序列化", async () => {
-    const body = { ok: true, todo: { id: "t1", done: true } };
-    reply(body);
-    await expect(updateTodo("t1", { done: true })).resolves.toEqual(body);
-    expectWrite("PATCH", "/todos/t1", { done: true });
-  });
-
-  it("ok:false 错误信封原样透传", async () => {
-    reply({ ok: false, error: "todo 不存在" });
-    await expect(updateTodo("ghost", { done: true })).resolves.toEqual({
-      ok: false,
-      error: "todo 不存在",
-    });
-  });
-});
-
-describe("deleteTodo", () => {
-  it("DELETE /todos/{id}，无 body、仅 locale 头", async () => {
-    reply({ ok: true });
-    await expect(deleteTodo("t1")).resolves.toEqual({ ok: true });
-    expectNoBody("DELETE", "/todos/t1", false);
   });
 });
 
@@ -781,43 +710,6 @@ describe("revealFileInFileManager", () => {
     reply({ ok: true });
     await expect(revealFileInFileManager("file1")).resolves.toEqual({ ok: true });
     expectNoBody("POST", "/files/file1/reveal", true);
-  });
-});
-
-// ---- todo providers / sync ----
-
-describe("listTodoProviders", () => {
-  it("GET /todo-providers，providers 透传（含空清单）", async () => {
-    const body = { ok: true, providers: [{ id: "obsidian", name: "Obsidian" }] };
-    reply(body);
-    await expect(listTodoProviders()).resolves.toEqual(body);
-    expectGet(`${API}/todo-providers`, {});
-  });
-});
-
-describe("pullTodos", () => {
-  it("POST /todos/pull，body {provider}", async () => {
-    const body = { ok: true, run: { id: "run1" } };
-    reply(body);
-    await expect(pullTodos("obsidian")).resolves.toEqual(body);
-    expectWrite("POST", "/todos/pull", { provider: "obsidian" });
-  });
-});
-
-describe("pushTodo", () => {
-  it("POST /todos/{todoId}/push，body {provider}", async () => {
-    const body = { ok: true, run: { id: "run2" } };
-    reply(body);
-    await expect(pushTodo("t1", "obsidian")).resolves.toEqual(body);
-    expectWrite("POST", "/todos/t1/push", { provider: "obsidian" });
-  });
-});
-
-describe("todoSyncStatus", () => {
-  it("GET /todos/sync-status，entries 透传（含空清单）", async () => {
-    reply({ ok: true, entries: [] });
-    await expect(todoSyncStatus()).resolves.toEqual({ ok: true, entries: [] });
-    expectGet(`${API}/todos/sync-status`, {});
   });
 });
 

@@ -139,7 +139,7 @@ compile 时自动注入隐式抽取节点，由它产出严格 JSON（array 一�
    （倾向 tool error + 事件，配合 ① 的失败归因足够）
 3. **bash 工具**：文件边界管不住 bash（`cat ~/.ssh/...` 防不了）。选项：workflow 步骤
    默认禁 bash / bash 也走 allowlist 前缀检查（弱）/ 维持现状但记录风险。怎么定？
-4. 存量 workflow（内置 todo-sync 等）是否需要迁移？（todo-sync 走 MCP 不走文件工具，
+4. 存量 workflow（原内置 todo-sync 等，已随 TODO 功能移除）是否需要迁移？（todo-sync 走 MCP 不走文件工具，
    预计不受影响，需验证）
 
 ---

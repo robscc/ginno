@@ -98,7 +98,6 @@ export type WikiProbe = {
       raw_dir: string;
       research_dir: string;
       memory_dir: string;
-      todo_dir: string;
     };
     wiki_pages?: number;
     raw_pages?: number;

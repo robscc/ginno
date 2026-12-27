@@ -15,7 +15,7 @@ import { addToolRules, matchingRule } from "@/lib/agents/toolRules";
 import { toolLabel } from "@/lib/toolLabels";
 import { SubagentTypesEditor } from "./SubagentTypesEditor";
 
-const TOOL_SUGGESTIONS = ["*", "mcp_*", "todo_*", "read_*", "write_*", "grep_*", "bash"];
+const TOOL_SUGGESTIONS = ["*", "mcp_*", "read_*", "write_*", "grep_*", "bash"];
 const BROWSER_IDS = ["chrome-extension", "browser-profile"];
 type ConnGroup = { key: string; label: string; ids: string[]; conns: ConnectorInfo[] };
 

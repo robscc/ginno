@@ -38,7 +38,6 @@ locale.en: |
 
   Skills (invoke with `/skill-name [prompt]`):
   - `/browser` — 操作用户的 Chrome 浏览器（打开/切换标签页、点击、输入、截图、读页面、跑 JS、抓网络请求）。Use when the user asks to browse/open/scrape/automate a web page.
-  - `/todo` — 快速管理用户的每日 TODO 清单（增删改查、完成、关联产物）。Use when the user wants to add/list/edit/complete/delete TODO items.
 
 locale.zh-CN: |
   **可用命令**
@@ -68,7 +67,6 @@ locale.zh-CN: |
 
   技能（用 `/技能名 [提示]` 调用）：
   - `/browser` — 操作用户的 Chrome 浏览器（打开/切换标签页、点击、输入、截图、读页面、跑 JS、抓网络请求）。Use when the user asks to browse/open/scrape/automate a web page.
-  - `/todo` — 快速管理用户的每日 TODO 清单（增删改查、完成、关联产物）。Use when the user wants to add/list/edit/complete/delete TODO items.
 
 == 命令清单（按名称排序）==
 
@@ -181,7 +179,6 @@ no_args_reply.en: |
 
   Skills (invoke with `/skill-name [prompt]`):
   - `/browser` — 操作用户的 Chrome 浏览器（打开/切换标签页、点击、输入、截图、读页面、跑 JS、抓网络请求）。Use when the user asks to browse/open/scrape/automate a web page.
-  - `/todo` — 快速管理用户的每日 TODO 清单（增删改查、完成、关联产物）。Use when the user wants to add/list/edit/complete/delete TODO items.
 no_args_reply.zh-CN: |
   **可用命令**
 
@@ -210,7 +207,6 @@ no_args_reply.zh-CN: |
 
   技能（用 `/技能名 [提示]` 调用）：
   - `/browser` — 操作用户的 Chrome 浏览器（打开/切换标签页、点击、输入、截图、读页面、跑 JS、抓网络请求）。Use when the user asks to browse/open/scrape/automate a web page.
-  - `/todo` — 快速管理用户的每日 TODO 清单（增删改查、完成、关联产物）。Use when the user wants to add/list/edit/complete/delete TODO items.
 
 [/mount]
 channel_policy: all

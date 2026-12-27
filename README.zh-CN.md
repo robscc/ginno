@@ -33,7 +33,7 @@ Ginno 把"AI Agent 该有的能力"做成一个**完整的桌面应用**，而�
 - 🛠️ **工具 · 权限 · 技能 · MCP · Hooks** —— 对齐 Claude Code 的形态，全套内置
 - 🔀 **可视化 Workflow Studio** —— 版本化 DSL 编译成 LangGraph 状态图，带实时运行观察台
 - 📚 **本地知识库** —— 直接索引你的 Obsidian Vault，回答带引用溯源
-- 🎯 **Goal 长程推进 + TODO 同步** —— 让 Agent 盯着一个长期目标持续跑
+- 🎯 **Goal 长程推进** —— 让 Agent 盯着一个长期目标持续跑
 - 🌐 **内置浏览器 + 网页搜索** —— 带来源标注的检索，不瞎编
 
 > 完整功能见 [`docs/user-guide.md`](docs/user-guide.md)。

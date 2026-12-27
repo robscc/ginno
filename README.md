@@ -35,7 +35,7 @@ instead of scattering them across a terminal and a dozen browser tabs.
 - 🛠️ **Tools · permissions · skills · MCP · hooks** — Claude Code's shape, all built in
 - 🔀 **Visual Workflow Studio** — a versioned DSL you compile into a LangGraph state graph, with a live run observer
 - 📚 **Local knowledge base** — index your Obsidian vault; answers come back with citations
-- 🎯 **Long-horizon goals + TODO sync** — let the agent keep working toward a standing objective
+- 🎯 **Long-horizon goals** — let the agent keep working toward a standing objective
 - 🌐 **Embedded browser + web search** — retrieval with source attribution, not vibes
 
 > Full feature walkthrough: [`docs/user-guide.md`](docs/user-guide.md).

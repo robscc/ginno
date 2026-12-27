@@ -19,7 +19,7 @@ from .world_state import SessionCtx, WorldState
 # Tool families that bind ONLY through skill activation (see tool_allowed).
 # Each family's builtin SKILL.md declares `sticky: true` + `tools: <prefix>*`,
 # so one use_skill("<skill>") binds the family for the whole session.
-_LAZY_TOOL_PREFIXES = ("browser_", "todo_")
+_LAZY_TOOL_PREFIXES = ("browser_",)
 
 
 def tool_allowed(agent, tool_name: str, extra_allow: list[str] | None = None) -> bool:
@@ -57,7 +57,7 @@ def tool_allowed(agent, tool_name: str, extra_allow: list[str] | None = None) ->
         return _within_role_allow(agent, tool_name)
     # Lazy toolset families (browser-skill design): these tool prefixes bind
     # ONLY through skill activation — extra_allow, which carries the family
-    # once a `sticky: true` skill (browser, todo) has been activated via
+    # once a `sticky: true` skill (browser) has been activated via
     # use_skill or a slash invoke. A persona's tools_allow (even "*") never
     # pre-binds them; several thousand schema tokens per request would
     # otherwise ride every session that merely has the features enabled.
@@ -230,30 +230,6 @@ def build_stable_system(
             "Skip intermediates (.~* lock files, .DS_Store, "
             "scratch/temp files)."
         )
-    if any(n.startswith("todo_") for n in allowed):
-        parts.append(
-            "The user's TODO list is shown in the right panel. Use todo_list to read "
-            "it (each line starts with the item id), and todo_create / todo_update / "
-            "todo_done / todo_delete to change it. New items look better with an emoji icon "
-            "and 1-3 tags (todo_create/todo_update accept emoji and tags). If a TODO has a "
-            "deliverable you produced, link it with todo_link(todo_id, artifact_id=...) so "
-            "the user can jump to it. When you add or complete items, say so briefly. If you "
-            "only have todo_list, you may read but not modify it."
-        )
-        from .todos import providers as todo_providers
-
-        provs = todo_providers.list_todo_providers(project_slug)
-        if provs:
-            names = t(", ", "、").join(str(p.get("label") or p["id"]) for p in provs)
-            parts.append(
-                f"External TODO platforms ({names}) mirror the local list via ext refs. "
-                "When you CREATE a todo on an external platform (via its MCP/skill tools), "
-                "ALSO call todo_create locally with ext=[{\"provider\": \"<provider id>\", "
-                "\"id\": \"<platform todo id>\", \"title\": <same title>}] so the two stay "
-                "linked (badge in the panel). When you complete a todo on the platform, "
-                "mirror it with todo_done on the local item whose ext matches. Completing a "
-                "local ext item auto-syncs back to the platform — no manual platform call."
-            )
     if "spawn_subagent" in allowed:
         # 2026-10-13 真机回归（d08f4500）：prompt 未点名工具时模型默认逐个
         # spawn_subagent，「编排 + 依赖」场景不再走清单。路由判据必须上系统

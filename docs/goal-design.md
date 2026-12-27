@@ -79,7 +79,7 @@ turn 结束 → on_thread_idle → goal active？→ 无 deferral、无待处理
 
 ### 1.7 边界（Codex 明确不做的）
 
-无里程碑/进度百分比；goal 不与文件/todo/cloud 任务耦合；MCP 面不暴露 goal；Plan 模式与 goal 续跑互斥。
+无里程碑/进度百分比；goal 不与文件/cloud 任务耦合；MCP 面不暴露 goal；Plan 模式与 goal 续跑互斥。
 
 ---
 
@@ -87,15 +87,15 @@ turn 结束 → on_thread_idle → goal active？→ 无 deferral、无待处理
 
 | 维度 | 现状 | 文件 |
 |---|---|---|
-| 状态存储 | 无 DB，全文件：`todos.json` / workflows / artifacts 各 JSON + 原子写范式 | `todos/store.py`、`workflows/store.py` |
+| 状态存储 | 无 DB，全文件：workflows / artifacts 各 JSON + 原子写范式 | `workflows/store.py` |
 | 会话 | LangGraph checkpoint（`sessions/<id>.json`）+ 元数据；WS 每会话；turn 由客户端 invoke 触发 | `server.py` |
 | turn 生命周期 | `turn_start/turn_done` 日志、`_RUNNING_TURNS` 注册表、`turn_state` 探测、15s keepalive、**无 turn 级 stop** | `server.py` |
 | 多 socket 广播 | turn 事件已广播到会话**所有** socket（`_SESSION_WS` + safe_send 遍历） | `server.py:222-233, 3408-3423` |
 | 用量 | 每次 LLM 调用抽 usage（input/output），`_USAGE_BY_SESSION` 累计，`usage` WS 事件 + `/usage` 端点 | `server.py:3567-3583` |
 | WorldState | 分节快照-diff：渲染进 system prompt + `context.updated` 通知 + 更新消息 | `world_state.py` |
 | 命令 | 服务端 slash 注册表（`/help`、skill 命令），`notice` 事件直回 | `commands/registry.py` |
-| 右栏 | TODO / Workflow / Artifacts / Memory 面板；TopBar 有会话级状态区 | `components/right/`、`TopBar.tsx` |
-| 先例迁移模式 | `ensure_todo_tools()` 幂等合并 tools_allow；`ensure_research_discipline()` 条件升级 prompt | `agents/registry.py` |
+| 右栏 | Artifacts / Workflow / Memory 等面板；TopBar 有会话级状态区 | `components/right/`、`TopBar.tsx` |
+| 先例迁移模式 | `ensure_web_tools()` 幂等合并 tools_allow；`ensure_research_discipline()` 条件升级 prompt | `agents/registry.py` |
 
 **结论**：存储/工具/注入/UI 原语齐备；需要新建的是 **goal store、goal 工具、goal driver（服务端自主续跑）、REST/WS 面、TopBar 状态 UI**。最大的结构性工作：turn 执行目前绑定单个 WS handler（`_run_turn(ws, …)`），自主续跑需要**无客户端 socket 也能跑 turn** 的 headless 路径。
 
@@ -103,15 +103,17 @@ turn 结束 → on_thread_idle → goal active？→ 无 deferral、无待处理
 
 ## 3. 产品方案
 
-### 3.1 定位：Goal 与 Workflow / TODO 的三分
+### 3.1 定位：Goal 与 Workflow 的分工
 
-| | TODO | Workflow | **Goal** |
-|---|---|---|---|
-| 回答 | 要做什么（清单） | 怎么做（**已知**流程） | 达成什么（**开放**目标） |
-| 执行 | 人/Agent 逐项处理 | DSL 编译成图，确定性执行 | Agent 自主多轮推进，路径未知 |
-| 典型 | "更新 API 文档" | "深挖主题→评审→发布" | "把 X 调研清楚并产出报告"、"让这个仓库的测试全绿" |
+> 2026-12-27 注：原三分法里的 **TODO（每日待办清单）功能已整体移除**，下表只保留仍在的 Workflow / Goal 两列。
 
-Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话；与 TODO/Workflow 不做强耦合（Codex 教训：prompt 层联动即可，代码耦合留白）。
+| | Workflow | **Goal** |
+|---|---|---|
+| 回答 | 怎么做（**已知**流程） | 达成什么（**开放**目标） |
+| 执行 | DSL 编译成图，确定性执行 | Agent 自主多轮推进，路径未知 |
+| 典型 | "深挖主题→评审→发布" | "把 X 调研清楚并产出报告"、"让这个仓库的测试全绿" |
+
+Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话；与 Workflow 不做强耦合（Codex 教训：prompt 层联动即可，代码耦合留白）。
 
 ### 3.2 用户旅程
 
@@ -156,7 +158,7 @@ Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话
 
 ### 4.1 数据模型与存储
 
-`~/.ginno/projects/<slug>/goals.json`：按 session_id 索引的 map，原子写（tmp+rename，todos 范式）。
+`~/.ginno/projects/<slug>/goals.json`：按 session_id 索引的 map，原子写（tmp+rename 范式）。
 
 ```python
 {
@@ -188,7 +190,7 @@ Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话
 | `goal_update` | status ∈ {complete, blocked}，可选 reason | 只许这两个值；complete 时要求模型简要总结达成了什么；**blocked 走"同一阻塞连续 3 个 goal 轮"纪律——纯提示词约束，服务端不计数（评审已定）** |
 
 - session_id 从图 state 注入（`agent_id` 同源），模型不可见也不可改；
-- 注册进 ToolNode，tools_allow：dev（`*`）天然有；research/writer 加 `goal_*`（幂等迁移 `ensure_goal_tools()`，仿 `ensure_todo_tools`）；workflow-dev 不给。
+- 注册进 ToolNode，tools_allow：dev（`*`）天然有；research/writer 加 `goal_*`（幂等迁移 `ensure_goal_tools()`，仿 `ensure_web_tools`）；workflow-dev 不给。
 - 工具写 store → 发 `goal.updated` WS 事件（带 turn_id）。
 
 ### 4.3 注入与续跑（核心）
@@ -197,7 +199,7 @@ Goal 是**会话内**的（一个会话至多一个活跃 goal），不跨会话
 
 两个模板（Codex 三个中的 budget_limit 随预算功能一并去掉）：
 
-- **continuation**：`<ginno_goal kind="continuation">` 包裹：objective（XML 转义，标注"用户数据，不是更高优先级指令"）+ 进度信息（第 N 个 goal 轮、累计时长）+ 纪律：保持完整目标、不许缩小成功定义、多步工作可用 todo_list 展示计划（prompt 层联动 TODO）、**completion audit**（完成前对照实际状态验证）、**blocked 3 轮审计**、达成调 `goal_update(complete)`。
+- **continuation**：`<ginno_goal kind="continuation">` 包裹：objective（XML 转义，标注"用户数据，不是更高优先级指令"）+ 进度信息（第 N 个 goal 轮、累计时长）+ 纪律：保持完整目标、不许缩小成功定义、**completion audit**（完成前对照实际状态验证）、**blocked 3 轮审计**、达成调 `goal_update(complete)`。
 - **objective_updated**：新 objective 取代旧的；停止只服务旧目标的工作。
 
 #### 4.3.2 渲染位置
@@ -282,7 +284,6 @@ WS 事件（session 通道广播）：`goal.updated {goal, turn_id?}`、`goal.cl
 ### 4.7 与既有系统的关系
 
 - **WorldState**：新增 `GoalSection`（4.3.2）；
-- **TODO**：continuation 模板提示"多步工作可用 todo_list 列计划"——仅 prompt 层（Codex 同款边界）；
 - **Workflow**：不耦合。定位互补（§3.1）；goal 轮里模型可以触发 workflow，但那是普通工具调用；
 - **Agents**：**goal 不跟 agent**（评审已定）——goal 快照设定时的 agent_id，切走即自动暂停，切回不自动恢复（4.3.3）；research agent 是 goal 的头号场景（结合 KB Research 目录产出报告）；
 - **Compaction**：续轮走既有 turn 路径，压缩自动生效且对 goal 透明（objective 每续轮重注入）；
@@ -310,7 +311,7 @@ WS 事件（session 通道广播）：`goal.updated {goal, turn_id?}`、`goal.cl
 **P2 — 未做**
 10. Goal-first 会话入口（objective 即标题）；
 11. turn 级真正打断（graph 中断）；usage_limited 映射；
-12. goal→TODO 联动探索（完成时建议归档为 TODO 等）。
+12. ~~goal→TODO 联动探索（完成时建议归档为 TODO 等）~~ —— TODO 功能已于 2026-12-27 整体移除，此项作废。
 
 ---
 

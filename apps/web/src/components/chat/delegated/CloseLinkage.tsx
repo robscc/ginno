@@ -45,11 +45,10 @@ export function EndControls({ enabled, pending, submit }: { enabled: boolean; pe
 export function LinkageResult({ result }: { result: DelegatedSnapshot["close_linkage_result"] }) {
   const t = useTranslations("delegatedChat.linkage");
   const reason = result?.skipped_schedule;
+  const confirmed = !!result && (!!result.schedule || reason != null);
   return <div role="status" className={`${card} ${plain} grid gap-1 text-sm text-txt`}>
-    {result?.todo ? <>
-      <p>{t("todo", { title: result.todo.title })}</p>
-      <p>{result.schedule ? t("scheduled", { at: result.schedule.at.replace("T", " ") })
-        : t(reason === "no_due_time" ? "noDue" : reason === "due_in_past" ? "past" : reason === "error" ? "failed" : "unknownSchedule")}</p>
-    </> : t("unknown")}
+    {confirmed ? <p>{result?.schedule ? t("scheduled", { at: result.schedule.at.replace("T", " ") })
+      : t(reason === "no_due_time" ? "noDue" : reason === "due_in_past" ? "past" : reason === "error" ? "failed" : "unknownSchedule")}</p>
+      : t("unknown")}
   </div>;
 }

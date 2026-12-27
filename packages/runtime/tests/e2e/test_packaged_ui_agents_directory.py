@@ -195,7 +195,7 @@ def test_clone_defaults_and_readonly_copy(agents_page):
     copies = [a for a in agents if a["id"].startswith("research")]
     assert len(copies) == 2, [a["id"] for a in agents]
     copy = next(a for a in copies if a["id"] != "research")
-    assert copy["tools_allow"] == ["read_file", "glob_files", "grep_files", "todo_*"]
+    assert copy["tools_allow"] == ["read_file", "glob_files", "grep_files"]
     assert copy["subagent_models"] == {} and copy["is_default"] is False
     assert not (home / "agents" / copy["id"]).exists()  # 记忆目录不带入
 
@@ -276,7 +276,7 @@ _DRAFT_FIXTURE = {
         "system_prompt": "You prepare and ship releases.",
         "icon": "rocket",
         "color": "violet",
-        "tools_allow": ["read_file", "glob_files", "grep_files", "todo_*"],
+        "tools_allow": ["read_file", "glob_files", "grep_files"],
         "suggested_tools": [
             {"tool": "read_file", "write": False},
             {"tool": "git_push", "write": True},
@@ -363,12 +363,12 @@ def test_describe_draft_preview_cancel_then_create_without_write_tools(agents_pa
     assert len(creates) == 1, creates
     body = json.loads(creates[0])
     assert body["name"] == "Release Helper" and body["description"] == "Runs the weekly release"
-    assert body["tools_allow"] == ["read_file", "glob_files", "grep_files", "todo_*"]
+    assert body["tools_allow"] == ["read_file", "glob_files", "grep_files"]
     assert "git_push" not in body["tools_allow"] and "bash" not in body["tools_allow"]
     agents = _get(port, "/api/agents")
     assert len(agents) == n0 + 1
     made = next(a for a in agents if a["id"] == "release-helper")
-    assert made["tools_allow"] == ["read_file", "glob_files", "grep_files", "todo_*"]
+    assert made["tools_allow"] == ["read_file", "glob_files", "grep_files"]
 
 
 # ---------------------------------------------------------------------------

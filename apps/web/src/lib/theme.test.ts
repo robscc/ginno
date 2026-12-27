@@ -1,16 +1,8 @@
-// theme 单测：agent/优先级/分类三套配色的查表与兜底。
-// 零 DOM、仅 type import，node 环境直测。基线 83.33%（agentHex 与
-// categoryStyle 函数体未覆盖），本文件补齐全部分支并固化原型链 quirk。
+// theme 单测：agent 配色的查表与兜底。
+// 零 DOM、仅 type import，node 环境直测。本文件补齐全部分支并固化原型链 quirk。
 
 import { describe, expect, it } from "vitest";
-import {
-  AGENT_HEX,
-  CATEGORY_HEX,
-  PRIORITY_HEX,
-  PRIORITY_LABEL,
-  agentHex,
-  categoryStyle,
-} from "@/lib/theme";
+import { AGENT_HEX, agentHex } from "@/lib/theme";
 
 describe("AGENT_HEX / agentHex", () => {
   it("正典 8 色表逐值核对", () => {
@@ -48,49 +40,5 @@ describe("AGENT_HEX / agentHex", () => {
     expect(agentHex("toString")).toBe(Object.prototype.toString);
     expect(typeof agentHex("toString")).toBe("function");
     expect(agentHex("constructor")).toBe(Object);
-  });
-});
-
-describe("PRIORITY_HEX / PRIORITY_LABEL", () => {
-  it("三档优先级颜色与文案逐值核对", () => {
-    expect(PRIORITY_HEX).toEqual({ high: "#ef4444", medium: "#eab308", low: "#22c55e" });
-    expect(PRIORITY_LABEL).toEqual({ high: "High", medium: "Medium", low: "Low" });
-  });
-
-  it("两表键集一致且恰为 high/medium/low", () => {
-    expect(Object.keys(PRIORITY_HEX).sort()).toEqual(["high", "low", "medium"]);
-    expect(Object.keys(PRIORITY_LABEL).sort()).toEqual(Object.keys(PRIORITY_HEX).sort());
-  });
-});
-
-describe("CATEGORY_HEX / categoryStyle", () => {
-  it("正典 3 类逐值核对", () => {
-    expect(CATEGORY_HEX).toEqual({ Dev: "#3b82f6", PM: "#f97316", Design: "#a855f7" });
-  });
-
-  it("已知分类：前景色 + 22 透明度底色", () => {
-    expect(categoryStyle("Dev")).toEqual({ color: "#3b82f6", bg: "#3b82f622" });
-    expect(categoryStyle("PM")).toEqual({ color: "#f97316", bg: "#f9731622" });
-    expect(categoryStyle("Design")).toEqual({ color: "#a855f7", bg: "#a855f722" });
-  });
-
-  it("未知分类 / 空串 → indigo 兜底，底色同惯例", () => {
-    expect(categoryStyle("Ops")).toEqual({ color: "#6366f1", bg: "#6366f122" });
-    expect(categoryStyle("")).toEqual({ color: "#6366f1", bg: "#6366f122" });
-    expect(categoryStyle("dev")).toEqual({ color: "#6366f1", bg: "#6366f122" }); // 大小写敏感
-  });
-
-  it("底色格式恒为 #RRGGBB22", () => {
-    for (const c of ["Dev", "PM", "Design", "Ops", ""]) {
-      expect(categoryStyle(c).bg).toMatch(/^#[0-9a-f]{6}22$/);
-    }
-  });
-
-  it("quirk：categoryStyle(\"toString\") 的 color 是函数，bg 是函数字符串拼 22", () => {
-    // CATEGORY_HEX[category] || "#6366f1" 对继承键取到 truthy 函数 → 不兜底。
-    const style = categoryStyle("toString");
-    expect(style.color).toBe(Object.prototype.toString);
-    expect(style.bg).toBe(`${String(Object.prototype.toString)}22`);
-    expect(style.bg.endsWith("22")).toBe(true);
   });
 });

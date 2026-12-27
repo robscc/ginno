@@ -755,8 +755,8 @@ async def _run_stream(
         "project_slug": session["project_slug"],
         "agent_id": effective_agent,
         "active_skills": [skill_name] if skill_name else [],
-        # Slash-invoked sticky skills (sticky: true in SKILL.md — browser,
-        # todo) also enter the session-persistent sticky channel. Append-only
+        # Slash-invoked sticky skills (sticky: true in SKILL.md — browser)
+        # also enter the session-persistent sticky channel. Append-only
         # reducer: [] is a no-op, and prior entries from earlier turns are
         # never cleared. use_skill activations append from the tools node.
         "sticky_skills": _sticky_now,

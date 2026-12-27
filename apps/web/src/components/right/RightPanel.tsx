@@ -20,7 +20,6 @@ import {
 import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
 import { CodePanel } from "./code/CodePanel";
 import { ModPaneHost } from "./ModPaneHost";
-import { TodoPanel } from "./TodoPanel";
 import { TasksOverviewPanel } from "./TasksOverviewPanel";
 import { SessionResources } from "./SessionResources";
 import { SessionWorkSection } from "./SessionWorkSection";
@@ -316,7 +315,6 @@ export function RightPanel({
           className={tab === "code"
             ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}
           style={tab === "running" ? { overflowAnchor: "none" } : undefined}>
-          {tab === "todo" && <TodoPanel />}
           <PanelVisible.Provider value={panelVisible}>
           {tab === "running" && <>
             {g.activeSessionId && <SessionWorkSection key={g.activeSessionId} sessionId={g.activeSessionId}

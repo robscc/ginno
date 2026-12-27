@@ -136,20 +136,6 @@
        }
       ],
       "title": "Skipped Schedule"
-     },
-     "todo": {
-      "anyOf": [
-       {
-        "additionalProperties": {
-         "type": "string"
-        },
-        "type": "object"
-       },
-       {
-        "type": "null"
-       }
-      ],
-      "title": "Todo"
      }
     },
     "title": "CloseLinkageResult",

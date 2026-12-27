@@ -26,7 +26,7 @@ const mocks = {
   '@/components/chat/FileViewer': 'export const FILE_MISSING_EVENT = "missing"',
   '@/components/ConfirmModal': 'export const ConfirmModal = null, hasOpenConfirmModal = () => false',
 };
-for (const path of ['./code/CodePanel', './ModPaneHost', './McpAppPreviewPanel', './TodoPanel', './TasksOverviewPanel',
+for (const path of ['./code/CodePanel', './ModPaneHost', './McpAppPreviewPanel', './TasksOverviewPanel',
   './SessionResources', './SessionWorkSection', './WorkflowPanel', './MemoryPanel', './SynthesisPanel',
   '@/components/notice/NoticeInboxPanel', '@/components/workflow/studio/PanelResizer']) {
   mocks[path] = `export const ${path.split('/').at(-1)} = () => null`;

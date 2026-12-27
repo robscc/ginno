@@ -31,7 +31,6 @@ def test_plain_answer_streams_tokens_and_ends(create_session, ws_conv):
     deltas = "".join(e.get("content", "") for e in events_of(events, "token.delta"))
     assert "Hello from Ginno." in deltas
     # per-turn housekeeping events fire before message.end
-    assert "todos.changed" in names
     assert "workflows.changed" in names
     assert "artifacts.changed" in names
     assert names[-1] == "message.end"

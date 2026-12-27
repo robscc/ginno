@@ -66,7 +66,7 @@ export const ICON: Record<string, typeof FileText> = {
 };
 
 // kind → 文案 key 的固定映射（值是 right.artifacts 下的 key，翻译在渲染时按
-// locale 取——模块层不能调用 hook）。TodoPanel 等外部引用同一映射。
+// locale 取——模块层不能调用 hook）。
 export const KIND_LABEL: Record<
   string,
   "kind.file" | "kind.doc" | "kind.link" | "kind.workflow" | "kind.image"

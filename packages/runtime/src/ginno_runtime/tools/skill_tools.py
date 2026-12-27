@@ -3,7 +3,7 @@
 ``use_skill`` is how the model auto-invokes a skill (the user can still
 slash-invoke via ``/<name>``). The other three manage Ginno-owned storage
 (~/.ginno/skills and the project skills dir) so the permission node treats
-them like the todo/workflow tools — never prompts (writes to the user's
+them like the workflow tools — never prompts (writes to the user's
 own files/shell stay gated by the regular policy via bash/write_file).
 
 Current-agent installs use normal permission checks and the bound role only.

@@ -13,7 +13,7 @@ import * as api from "@/lib/runtime";
 import type { SubagentTypeInfo, SubagentTypeImpact } from "@/lib/runtime";
 import { ConfirmModal } from "@/components/ConfirmModal";
 
-const TOOL_SUGGESTIONS = ["*", "mcp_*", "todo_*", "read_*", "write_*", "grep_*", "bash"];
+const TOOL_SUGGESTIONS = ["*", "mcp_*", "read_*", "write_*", "grep_*", "bash"];
 
 type Feedback = { text: string; ok: boolean };
 

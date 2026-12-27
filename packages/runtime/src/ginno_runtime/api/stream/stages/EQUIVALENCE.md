@@ -32,7 +32,6 @@ E1→E6、弹出序 = legacy finally 逐行清理序（见第六节）。
 | 225-247 | safe_send 闭包 | streamio.py `make_safe_send` |
 | 249-252 | DeltaCoalescer 装配 | run.py `_setup_io` |
 | 254-269 | keepalive + `_ka` | streamio.py `keepalive` + run.py `_setup_io` |
-| 271-274 | `_pre_turn_todos` 快照 | run.py `_setup_io` |
 | 280-288 | `_steer_user_arrived` | run.py `_setup_stream` |
 | 289-345 | `_steer_absorbed` 闭包 | streamio.py `make_steer_absorbed` |
 | 346-354 | steer 注入 config + stream 建立 | run.py `_setup_stream` |
@@ -49,7 +48,7 @@ E1→E6、弹出序 = legacy finally 逐行清理序（见第六节）。
 | 996-1058 | updates/tools（tool.end/workflow/effects） | toolloop.py `_updates_tools` |
 | 1059-1118 | updates/permission（denial 收口） | toolloop.py `_updates_permission` |
 | 1119-1152 | `__interrupt__` 三种停车 | permission.py `handle_interrupt` |
-| 1153-1181 | attach 尾片 + TODO 关联 + `*.changed` | finalize.py `post_stream_flush` |
+| 1153-1181 | attach 尾片 + `*.changed` | finalize.py `post_stream_flush` |
 | 1182-1433 | completed 分支（memory/title/goal/team/mods/message.end/linked） | finalize.py `finalize_completed` |
 | 1434-1440 | parked 分支（paused_at_interrupt log） | run.py 主函数 |
 | 1441-1467 | except TurnStopped（heal + turn.stopped） | closeout.py `handle_turn_stopped` |

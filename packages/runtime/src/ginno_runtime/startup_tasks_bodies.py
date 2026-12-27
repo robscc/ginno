@@ -19,7 +19,6 @@ from .hooks.dispatcher import HookDispatcher
 from .mcp.registry import MCPRegistry
 from .server_shared import _ensure_turn_log, _log
 from .startup_tasks_core import LifespanHandles
-from .todos import store as todo_store
 
 
 async def _watch_shell_pid(poll_s: float = 2.0, fire=None) -> None:
@@ -339,11 +338,6 @@ def _task_mods_classic_hooks(handles: LifespanHandles) -> None:
     register_classic_plugin_hooks(shared._hooks)
 
 
-def _task_todo_seed(handles: LifespanHandles) -> None:
-    # 原块 20（无 try → abort）。
-    todo_store.ensure_seeded()
-
-
 def _task_connector_seed(handles: LifespanHandles) -> None:
     # 原块 21。Connector registry (connector-module-design.md): seed the
     # built-in connectors so /api/connectors answers from the very first
@@ -372,7 +366,6 @@ def _task_browser_connector_setup(handles: LifespanHandles) -> None:
 
 def _task_agents_registry_seed(handles: LifespanHandles) -> None:
     # 原块 23（无 try → abort）。
-    agents_reg.ensure_todo_tools()
     agents_reg.ensure_research_discipline()
     agents_reg.ensure_goal_tools()
     agents_reg.ensure_web_tools()

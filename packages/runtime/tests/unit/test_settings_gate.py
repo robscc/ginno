@@ -77,7 +77,7 @@ def _seed_due_task() -> str:
         "id": schedule_store.new_task_id(),
         "name": "corrupt-mode-probe",
         "enabled": True,
-        "agent_id": "todo",
+        "agent_id": "notes",
         "target": {"type": "prompt", "prompt": "hello"},
         "schedule": {"kind": "once", "at": due},
         "created": 1,

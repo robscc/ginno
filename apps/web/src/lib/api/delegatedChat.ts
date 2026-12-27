@@ -161,7 +161,6 @@ export interface DelegatedSnapshot extends DelegatedHost, DelegatedBinding {
   summary: string | null;
   close_linkage?: boolean;
   close_linkage_result?: {
-    todo?: { id: string; title: string; due: string } | null;
     schedule?: { id: string; name: string; at: string } | null;
     skipped_schedule?: string | null;
   } | null;

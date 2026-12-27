@@ -87,16 +87,6 @@ def test_delete(isolated_home):
     assert registry.delete_agent("tmp") is False
 
 
-def test_ensure_todo_tools_migration(isolated_home):
-    registry.ensure_seeded()
-    registry.ensure_todo_tools()
-    research = registry.get_agent("research")
-    # research is non-"*" so it should gain a read-only todo pattern
-    assert "todo_list" in research.tools_allow
-    # dev already has "*" -> left untouched
-    assert registry.get_agent("dev").tools_allow == ["*"]
-
-
 def test_seed_research_has_discipline_prompt(isolated_home):
     registry.ensure_seeded()
     prompt = registry.get_agent("research").system_prompt

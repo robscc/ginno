@@ -9,7 +9,6 @@ import pytest
 
 from ginno_runtime import paths, server
 from ginno_runtime.testing.fake_model import ScriptedChatModel, script
-from ginno_runtime.todos import sync_ledger
 from ginno_runtime.workflows import events as wf_events
 from ginno_runtime.workflows import store
 
@@ -249,20 +248,17 @@ def test_cleanup_respects_status_filter(client, monkeypatch):
     assert store.get_run(done["id"]) is None
 
 
-# --- cancel records event + ledger ---
+# --- cancel records event ---
 
 
-def test_cancel_writes_event_and_ledger(client, monkeypatch):
+def test_cancel_writes_event(client, monkeypatch):
     _patch_model(monkeypatch)
     wf = store.create_def(_human_wf())
     run_id = client.post("/api/workflow_runs", json={"workflow_id": wf["id"]}).json()["run"]["id"]
-    sync_ledger.append("todo-1", "prov", "ext-1", "push", run_id)
     client.post(f"/api/workflow_runs/{run_id}/_await")  # pause
     assert client.post(f"/api/workflow_runs/{run_id}/cancel").status_code == 200
     kinds = [e["kind"] for e in wf_events.read_events(run_id)]
     assert "cancelled" in kinds
-    entry = next(e for e in sync_ledger.latest() if e["run_id"] == run_id)
-    assert entry["status"] == "cancelled"
     assert store.get_run(run_id)["error"] == "cancelled by user"
 
 

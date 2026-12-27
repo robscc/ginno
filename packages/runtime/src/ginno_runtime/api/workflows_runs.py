@@ -302,7 +302,6 @@ async def _mark_run_failed(run_id: str, exc: BaseException, present_in: str | No
     _set_run_status(
         run_id, "failed", error=err, error_detail={"node_id": None, "traceback": tb}
     )
-    _base.sync_ledger.set_status(run_id, "failed", err)
     await _base._push_session_event(
         present_in, "run.status",
         {"run_id": run_id, "status": "failed", "error": err, "node_id": None},
@@ -566,7 +565,7 @@ async def _run_workflow_bg_inner(
         if present_in:
             await _base._push_session_event(present_in, "run.bind", {"run_id": run_id, "workflow_id": workflow_id, "present_in_session_id": present_in})
         else:
-            # Headless run (todo-sync et al.): there is no chat to carry run.*
+            # Headless run: there is no chat to carry run.*
             # events, and the completion push below only fires when the run
             # finishes. Announce the run at START too, so the Workflow panel
             # lists it as running immediately instead of materialising late.
@@ -591,7 +590,6 @@ async def _run_workflow_bg_inner(
         )
         await _drive_run_events(run_id, present_in, wf, agen)
         _persist_budget_spent(run_id, budget_out)
-        _base.sync_ledger.set_status(run_id, "ok")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -605,7 +603,7 @@ async def _run_workflow_bg_inner(
                 _base.agents_reg.delete_agent(fork_id)
             except Exception:
                 pass
-        # Headless runs (todo sync et al.) have no present_in session; push
+        # Headless runs have no present_in session; push
         # globally so the Workflow panel lists them without a manual refresh.
         await _base._push_global_event("workflows.changed", {})
 
@@ -678,7 +676,6 @@ def _fail_run_last_resort(run_id: str, exc: BaseException | None) -> None:
         return
     _base._log.error("workflow_run_last_resort run=%s err=%s", run_id, err)
     for label, write in (
-        ("ledger", lambda: _base.sync_ledger.set_status(run_id, "failed", err)),
         ("event", lambda: _base.wf_events.append_event(run_id, "error", error=err)),
     ):
         try:
@@ -720,7 +717,6 @@ def _spawn_run_task(run_id: str, coro) -> asyncio.Task:
                 traceback=(detail or {}).get("traceback"),
             )
             _set_run_status(run_id, "failed", error=err, error_detail=detail)
-            _base.sync_ledger.set_status(run_id, "failed", err)
             _base._log.error("workflow_run_guard_healed run=%s err=%s", run_id, err)
         except Exception:
             _base._log.exception("workflow_run_guard_failed run=%s", run_id)
@@ -751,7 +747,6 @@ def _reconcile_orphan_runs() -> None:
             reason = "sidecar restarted during run (orphaned)"
             _base.wf_events.append_event(rid, "interrupted", error=reason)
             _set_run_status(rid, "interrupted", error=reason)
-            _base.sync_ledger.set_status(rid, "interrupted", reason)
             interrupted += 1
         elif status == "failed" and not run.get("error"):
             errs = _base.wf_events.read_events(rid, kind="error")
@@ -795,7 +790,6 @@ async def _shutdown_run_tasks() -> None:
             reason = "sidecar shut down during run"
             _base.wf_events.append_event(rid, "interrupted", error=reason)
             _set_run_status(rid, "interrupted", error=reason)
-            _base.sync_ledger.set_status(rid, "interrupted", reason)
 
 
 def _run_checkpoint_path(run_id: str) -> Path:
@@ -850,7 +844,6 @@ async def _continue_run_bg(run_id: str, workflow_id: str, present_in: str | None
         )
         await _drive_run_events(run_id, present_in, wf, agen)
         _persist_budget_spent(run_id, budget_out)
-        _base.sync_ledger.set_status(run_id, "ok")
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -940,7 +933,6 @@ async def _rerun_from_bg(
             transcript_session=(_base.wf_store.get_run(run_id) or {}).get("transcript_session"),
         )
         await _drive_run_events(run_id, present_in, wf, agen)
-        _base.sync_ledger.set_status(run_id, "ok")
     except asyncio.CancelledError:
         raise
     except Exception as exc:

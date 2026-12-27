@@ -167,7 +167,6 @@ def _detect_wiki_layout(vault) -> dict:
         "raw_dir": _sister(ns_dir, "Raw"),
         "research_dir": _sister(ns_dir, "Research"),
         "memory_dir": _sister(ns_dir, "Memory"),
-        "todo_dir": _sister(ns_dir, "Todo"),
     }
 
 

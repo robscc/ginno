@@ -1,5 +1,3 @@
-export type Priority = "high" | "medium" | "low";
-
 // Long-running per-session goal (goal-design.md). One goal per session.
 export type GoalStatus = "active" | "paused" | "blocked" | "usage_limited" | "complete";
 
@@ -13,54 +11,6 @@ export interface Goal {
   agent_id?: string | null;
   created_at: number;
   updated_at: number;
-}
-
-export interface Todo {
-  id: string;
-  title: string;
-  priority: Priority;
-  category: string;
-  due: string;
-  done: boolean;
-  emoji?: string; // optional icon rendered before the title
-  tags?: string[]; // free-form labels
-  session_ids?: string[]; // sessions where the item was mentioned/worked on
-  artifact_ids?: string[]; // deliverables linked to the item
-  links: { session_id?: string; workflow_id?: string };
-  // Loose external refs — one entry per attached TODO platform. Unknown keys
-  // preserved; see runtime todo-providers for the provider registry.
-  ext?: TodoExtRef[];
-  created: number;
-  completed_at: number | null;
-}
-
-export interface TodoExtRef {
-  provider?: string;
-  id?: string;
-  url?: string;
-  title?: string;
-  due?: string;
-  [k: string]: unknown;
-}
-
-export interface TodoProvider {
-  id: string;
-  label: string;
-  skill?: string | null;
-  mcp?: string | null;
-  auto_push?: boolean;
-  source?: string;
-}
-
-export interface TodoSyncEntry {
-  todo_id: string;
-  provider: string;
-  ext_id: string;
-  direction: string;
-  run_id: string;
-  status: "running" | "ok" | "failed" | string;
-  error?: string;
-  at: number;
 }
 
 export interface AgentConfig {

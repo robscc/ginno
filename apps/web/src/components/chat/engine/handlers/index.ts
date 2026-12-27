@@ -52,7 +52,6 @@ export const EVENT_HANDLERS: ReadonlyMap<string, EventHandler> = new Map<string,
   // ── 03 弹层请求与 store reload ──
   ["permission.request", storeReload.onPermissionRequest],
   ["version.propose", storeReload.onVersionPropose],
-  ["todos.changed", storeReload.onTodosChanged],
   ["skills.changed", storeReload.onSkillsChanged],
   ["memory.changed", storeReload.onMemoryChanged],
   ["agents.changed", storeReload.onAgentsChanged],

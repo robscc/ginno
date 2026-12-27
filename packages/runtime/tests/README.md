@@ -72,8 +72,8 @@ Fixture files a scripted tool should read/write belong under
 | Tier | Marker | Style | What it covers |
 |------|--------|-------|----------------|
 | Unit | `-m unit` | sync + some `async` | `paths`, permission policy, skills, stores, agents, providers, checkpointer, hooks, built-in & agent tools, graph helpers, `build_model` seam |
-| API | `-m api` | sync `TestClient` | `/sessions`, agents/todos/workflows/providers/skills/mcp/artifacts CRUD, health |
-| E2E | `-m e2e` | sync `TestClient` WebSocket | the real graph via `/ws/sessions/{id}`: chat happy path, permission ask→resume, agent routing & `tools_allow`, structured output, todos, persistence, hooks |
+| API | `-m api` | sync `TestClient` | `/sessions`, agents/workflows/providers/skills/mcp/artifacts CRUD, health |
+| E2E | `-m e2e` | sync `TestClient` WebSocket | the real graph via `/ws/sessions/{id}`: chat happy path, permission ask→resume, agent routing & `tools_allow`, structured output, persistence, hooks |
 
 **Sync vs async:** API/E2E tests are sync and use `TestClient` (as a context
 manager, so the FastAPI lifespan runs and seeds the home). Unit tests that drive

@@ -64,7 +64,6 @@ from ginno_runtime.startup_tasks import (
 #   17 session_files_migration  try/except (continuing)
 #   18 hooks_init               无 try → abort（shared._hooks 赋值）
 #   19 mods_classic_hooks       try/except (continuing)；读 18 的 _hooks → depends_on
-#   20 todo_seed                无 try → abort
 #   21 connector_seed           try/except (continuing)
 #   22 browser_connector_setup  try/except (continuing)
 #   23 agents_registry_seed     七连 ensure_*（无 try → abort）
@@ -119,7 +118,6 @@ STARTUP_SNAPSHOT: list[tuple[str, str, tuple[str, ...]]] = [
     ("session_files_migration", FAIL_CONTINUE, ()),
     ("hooks_init", FAIL_ABORT, ()),
     ("mods_classic_hooks", FAIL_CONTINUE, ("hooks_init",)),
-    ("todo_seed", FAIL_ABORT, ()),
     ("connector_seed", FAIL_CONTINUE, ()),
     ("browser_connector_setup", FAIL_CONTINUE, ()),
     ("agents_registry_seed", FAIL_ABORT, ()),
@@ -192,7 +190,6 @@ TIMEOUT_SNAPSHOT: dict[str, float] = {
     "session_files_migration": 120.0,
     "hooks_init": 60.0,
     "mods_classic_hooks": 60.0,
-    "todo_seed": 60.0,
     "connector_seed": 60.0,
     "agents_registry_seed": 60.0,
     "web_permissions_migration": 60.0,

@@ -79,7 +79,7 @@ def test_hung_tool_fails_node_and_run_recovers(client, monkeypatch):
     class _ToolCallModel(ScriptedChatModel):
         def __init__(self):
             super().__init__(scripts=[
-                script(tool_calls=[script_tool_call("todo_list")]),
+                script(tool_calls=[script_tool_call("glob_files", {"pattern": "**/*.txt"})]),
                 script(text="done"),
             ])
 

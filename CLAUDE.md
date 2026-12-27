@@ -229,7 +229,7 @@ fmt/ruff 已在 CI 连红过五次（都是提交前没跑）——**装了它�
 
 - `packages/runtime/src/ginno_runtime/` — Python 运行时全部源码
   - `api/` — 按域拆分的 router（sessions/stream/workflows/files/knowledge/config/
-    todos/usage/memory/teams/tasks/plans/schedule/connectors/…，31 文件 ~275 端点）；
+    usage/memory/teams/tasks/plans/schedule/connectors/…）；
     `api/stream/` 是 turn 执行/WS 流的**包**（`resume.py` 含 interrupt 公共恢复入口
     `resume_question`——WS 直答/steer 即答/relay_answer 三路同源）；`stages/` 是
     staged 四阶段引擎（permission/toolloop/streamio/finalize，唯一引擎，等价性

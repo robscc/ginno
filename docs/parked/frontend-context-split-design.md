@@ -6,7 +6,7 @@
 
 前端全局状态集中在 `apps/web/src/lib/store.tsx` 的单一 Context：`Ctx`（:287）包住整个 `WorkspaceShell`（`AppShell.tsx:65-69`），Provider 每次渲染都新建 `value` 对象（`store.tsx:593`）且未 `useMemo`，`Ctx.Provider` 直接下发（:721）。因此 Provider 内任一状态变更都会让全部消费者重渲染——`useGinno()` 被 75 个文件、84 处调用，集中在 chat(20)/settings(14)/right(12)/shell(7)/team(6)。
 
-状态逻辑已按域拆成 hooks（`lib/store/useSessions.ts`、`useRightPanel.ts`、`useCodePanel.ts`、`useWorkflows.ts`、`useArtifacts.ts`、`useGoals.ts`、`usePlans.ts`、`useTeams.ts`、`useTodos.ts`、`useProviders.ts`、`usePreview.ts`、`useSidebarTree.ts`、`useSubagents.ts`），但仍在 `GinnoProvider` 里拼回一个大对象。部分 hooks 通过 ref 共享可变状态（如 `sessionsRef`、`activeSessionRef`、`rightPanelOpenRef`），跨域耦合真实存在。
+状态逻辑已按域拆成 hooks（`lib/store/useSessions.ts`、`useRightPanel.ts`、`useCodePanel.ts`、`useWorkflows.ts`、`useArtifacts.ts`、`useGoals.ts`、`usePlans.ts`、`useTeams.ts`、`useProviders.ts`、`usePreview.ts`、`useSidebarTree.ts`、`useSubagents.ts`（原 `useTodos.ts` 已随 TODO 功能移除）），但仍在 `GinnoProvider` 里拼回一个大对象。部分 hooks 通过 ref 共享可变状态（如 `sessionsRef`、`activeSessionRef`、`rightPanelOpenRef`），跨域耦合真实存在。
 
 ## 为什么暂缓
 

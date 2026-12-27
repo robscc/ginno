@@ -76,7 +76,7 @@ def _skill_extra_allow(state: dict | None) -> list[str]:
     # Lazy toolset activation (browser-skill design, generalized): a skill
     # marked `sticky: true` rides sticky_skills for the whole session (the WS
     # layer resets active_skills every turn but never re-sends sticky_skills),
-    # so ONE use_skill keeps its `tools:` family — browser_*, todo_* — bound.
+    # so ONE use_skill keeps its `tools:` family — browser_* — bound.
     # connectors_deny still outranks all of this (tool_allowed checks it
     # BEFORE extra_allow).
     slug = (state or {}).get("project_slug") or None

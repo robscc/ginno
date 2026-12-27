@@ -1,4 +1,4 @@
-"""Chinese Chromium, local model, two mock accounts, isolated TODO and scheduled task files."""
+"""Chinese Chromium, local model, two mock accounts, isolated scheduled task files."""
 
 import json
 import re
@@ -20,10 +20,8 @@ DUE = "2098-06-12T15:47"
 
 def records(app):
     home = app.workspace.parent / "ginno"
-    todos = home / "todos.json"
     tasks = home / "schedules.json"
-    return ({row["id"]: row for row in json.loads(todos.read_text())} if todos.exists() else {},
-            {row["id"]: row for row in json.loads(tasks.read_text())["tasks"]} if tasks.exists() else {})
+    return {row["id"]: row for row in json.loads(tasks.read_text())["tasks"]} if tasks.exists() else {}
 
 
 def test_linkage_controls(chinese_app):  # noqa: F811
@@ -37,7 +35,7 @@ def test_linkage_controls(chinese_app):  # noqa: F811
     selector = panel.get_by_label("联系人与发送账号")
     goal = panel.get_by_label("目标与完成条件")
     scope = panel.get_by_label("Ginno 可以讨论或承诺的范围")
-    toggle = panel.get_by_label("仅此委托结束时创建本地待办")
+    toggle = panel.get_by_label("仅此委托结束时创建本地提醒")
     submit = panel.get_by_test_id("create-submit")
     settings = panel.locator("[data-delegated-settings]")
     item = settings.get_by_label("本地后续事项")
@@ -146,10 +144,9 @@ def test_linkage_controls(chinese_app):  # noqa: F811
     assert len(ends) == 1 and records(app) == before
     body, fallback = chat.action(app, confirm, "end")
     assert "follow_ups" not in body and fallback["close_linkage_result"]["skipped_schedule"] == "no_due_time"
-    expect(panel.get_by_text("已创建本地待办 · 归档确认单")).to_be_visible()
     expect(panel.get_by_text("未设截止时间，已跳过提醒。")).to_be_visible()
-    todos, tasks = records(app)
-    assert len(todos) == len(before[0]) + 1 and tasks == before[1]
+    tasks = records(app)
+    assert tasks == before
 
     click("委托列表")
     panel.get_by_role("button", name=re.compile("核对报价")).click()
@@ -165,14 +162,10 @@ def test_linkage_controls(chinese_app):  # noqa: F811
     assert sent.value.ok and len(ends) == 3
     assert ends[-1]["follow_ups"] == [{"title": "复核本地报价", "due": DUE}]
     linked = sent.value.json()["close_linkage_result"]
-    expect(panel.get_by_text("已创建本地待办 · 复核本地报价")).to_be_visible()
     expect(panel.get_by_text("已创建本地定时任务 · 2098-06-12 15:47")).to_be_visible()
     after = records(app)
-    assert after[0].keys() - todos.keys() == {linked["todo"]["id"]}
-    assert after[1].keys() - tasks.keys() == {linked["schedule"]["id"]}
-    todo = after[0][linked["todo"]["id"]]
-    task = after[1][linked["schedule"]["id"]]
-    assert todo["links"]["mandate_id"] == first["id"] and todo["due"] == DUE and todo["title"] == "复核本地报价"
+    assert after.keys() - tasks.keys() == {linked["schedule"]["id"]}
+    task = after[linked["schedule"]["id"]]
     assert task["schedule"] == {"kind": "once", "at": DUE}
     assert task["next_run_at"] == datetime.fromisoformat(DUE).timestamp()
     with httpx.Client(trust_env=False) as client:
@@ -181,27 +174,7 @@ def test_linkage_controls(chinese_app):  # noqa: F811
         assert client.post(sent.value.url, json={**ends[-1], "request_id": "another-end"}).status_code == 409
     assert records(app) == after
 
-    # Force a real TODO read failure only inside this fixture's disposable home.
-    click("委托列表")
-    form("mock")
-    toggle.check()
-    goal.fill("验证待办不可用")
-    scope.fill("仅拟稿")
-    create()
-    begin()
-    path = app.workspace.parent / "ginno" / "todos.json"
-    saved = path.rename(path.with_suffix(".saved"))
-    path.mkdir()
-    try:
-        _, failed = chat.action(app, confirm, "end")
-        assert failed["phase"] == "finished" and failed["close_linkage_result"] is None
-        expect(panel.get_by_text(re.compile("未能确认本地待办"))).to_be_visible()
-        expect(panel.get_by_text(re.compile("已创建本地"))).to_have_count(0)
-    finally:
-        path.rename(path.with_suffix(".blocked"))
-        saved.rename(path)
-    assert records(app) == after and not chat.submits(app)
-    # A saved TODO must not make an unpersisted reminder look successful.
+    # An unsaved reminder must not look successful.
     click("委托列表")
     form("mock")
     toggle.check()
@@ -209,19 +182,18 @@ def test_linkage_controls(chinese_app):  # noqa: F811
     scope.fill("仅拟稿")
     create()
     begin()
-    item.fill("待办保留，定时任务写入失败")
+    item.fill("定时任务写入失败")
     due.fill(DUE)
     blocked = app.workspace.parent / "ginno" / "schedules.json.tmp"
     blocked.mkdir()
     _, result = chat.action(app, confirm, "end")
     assert result["phase"] == "finished"
     receipt = result["close_linkage_result"]
-    actual_todos, actual_tasks = records(app)
-    assert actual_tasks == after[1] and actual_todos.keys() - after[0].keys() == {receipt["todo"]["id"]}
+    assert records(app) == after
     assert receipt["schedule"] is None and receipt["skipped_schedule"] == "error"
     expect(panel.get_by_text("本地定时任务创建失败。", exact=True)).to_be_visible()
     expect(panel.get_by_text(re.compile("已创建本地定时任务"))).to_have_count(0)
     assert not chat.submits(app)
     with sqlite3.connect(app.db.with_name("shim-second.sqlite3")) as db:
         assert db.execute("SELECT count(*) FROM submits").fetchone() == (0,)
-    print(page.viewport_size, "baseline", tuple(map(len, before)), "final", tuple(map(len, records(app))), "submits=0")
+    print(page.viewport_size, "baseline", len(before), "final", len(records(app)), "submits=0")

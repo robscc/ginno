@@ -26,7 +26,7 @@ import test_packaged_ui_tasks_overview as smoke
 
 pytestmark = pytest.mark.e2e
 
-ORDER = ['running', 'todo', 'workflow', 'memory', 'synthesis', 'notice', 'artifacts']
+ORDER = ['running', 'workflow', 'memory', 'synthesis', 'notice', 'artifacts']
 STOP_URL = '/api/tasks/overview/stop'
 
 
@@ -291,7 +291,7 @@ def test_tab_order_and_selection_survive_panel_header_change(app, tmp_path):
     from playwright.sync_api import expect
 
     page, port, base, _ = app
-    order = ['memory', 'artifacts', 'running', 'todo', 'workflow', 'synthesis', 'notice']
+    order = ['memory', 'artifacts', 'running', 'workflow', 'synthesis', 'notice']
     sid = smoke._api(port, 'POST', '/api/sessions', {
         'project_slug': 'default', 'title': 'compact right tabs', 'workspace': str(tmp_path / 'ws'),
     })['id']

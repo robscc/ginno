@@ -84,43 +84,51 @@ def test_skill_extra_allow_widens_after_activation(isolated_home):
     assert tool_allowed(a, "bash") is False
     # 对照：角色本身允许 bash → 技能激活后照常绑定（同一 extra，证明不是空转）
     assert tool_allowed(_agent(["read_file", "bash"]), "bash", extra) is True
-    t = isolated_home / "skills" / "todo-like"
+    t = isolated_home / "skills" / "bills-like"
     t.mkdir(parents=True)
     (t / "SKILL.md").write_text(
-        "---\nname: todo-like\ndescription: t\ntrigger: both\n"
-        "tools: [todo_list]\n---\n\nlist\n",
+        "---\nname: bills-like\ndescription: t\ntrigger: both\n"
+        "tools: [aliyun_bill_list]\n---\n\nlist\n",
         encoding="utf-8",
     )
-    extra2 = _skill_extra_allow({"active_skills": ["todo-like"], "project_slug": "default"})
-    assert extra2 == ["todo_list"]
+    extra2 = _skill_extra_allow({"active_skills": ["bills-like"], "project_slug": "default"})
+    assert extra2 == ["aliyun_bill_list"]
     assert "bash" not in extra2
 
 
 # ------------------- lazy tool families (skill ladder) ------------------- #
 def test_browser_tools_lazily_gated():
-    """Lazily-gated families (browser_*, todo_*) never pre-bind via
-    tools_allow (even "*") — their schema tokens ride a session only after
-    use_skill activated the family's sticky skill."""
+    """The lazily-gated family (browser_*) never pre-binds via tools_allow
+    (even "*") — its schema tokens ride a session only after use_skill
+    activated the family's sticky skill."""
     a = _agent(["*"])
     assert tool_allowed(a, "browser_computer") is False
-    assert tool_allowed(a, "todo_create") is False
     # activation surface: the pattern lands in extra via the skill ladder
     assert tool_allowed(a, "browser_computer", ["browser_*"]) is True
-    assert tool_allowed(a, "todo_create", ["todo_*"]) is True
 
 
-def test_sticky_channel_widens_extra():
+def test_sticky_channel_widens_extra(isolated_home):
     from ginno_runtime.graph import _skill_extra_allow
 
     # active_skills is empty (reset by the WS layer each turn) yet the sticky
     # session channel keeps the toolsets bound after the first activation
     extra = _skill_extra_allow({"active_skills": [], "sticky_skills": ["browser"]})
     assert "browser_*" in extra
-    extra = _skill_extra_allow({"active_skills": [], "sticky_skills": ["todo"]})
-    assert "todo_list" in extra and "todo_create" in extra
+    # a second sticky skill (user-installed) widens the same channel
+    d = isolated_home / "skills" / "notes"
+    d.mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        "---\nname: notes\ndescription: n\ntrigger: both\ntools: [notes_list]\n"
+        "sticky: true\n---\n\nbody\n",
+        encoding="utf-8",
+    )
+    state = {"active_skills": [], "sticky_skills": ["browser", "notes"], "project_slug": "default"}
+    extra = _skill_extra_allow(state)
+    assert "browser_*" in extra and "notes_list" in extra
     # and it merges with live skills
-    extra = _skill_extra_allow({"active_skills": ["browser"], "sticky_skills": ["todo"]})
-    assert "browser_*" in extra and "todo_link" in extra
+    extra = _skill_extra_allow({"active_skills": ["browser"], "sticky_skills": ["notes"],
+                                "project_slug": "default"})
+    assert "browser_*" in extra and "notes_list" in extra
 
 
 async def test_use_skill_browser_sets_sticky_channel(isolated_home):
@@ -524,7 +532,7 @@ async def test_rate_limited_invoke_retries_a_429(monkeypatch):
 def test_skill_tools_never_restore_revoked_role_permission():
     """撤销角色写权限后，已激活技能（active/sticky）的 ``tools: [write_file]``
     不得把 write_file 放回工具清单——无论新旧会话、惰性族与否。"""
-    revoked = _agent(["read_file", "glob_files", "grep_files", "todo_*"])
+    revoked = _agent(["read_file", "glob_files", "grep_files", "memory_*"])
     assert tool_allowed(revoked, "write_file", ["write_file"]) is False
     assert tool_allowed(revoked, "edit_file", ["edit_file", "bash"]) is False
     assert tool_allowed(revoked, "bash", ["*"]) is False  # 技能声明通配也不能越过角色
@@ -542,7 +550,7 @@ def test_skill_tools_legal_controls_within_role_allow():
     # 显式白名单含该工具 / 同形模式
     assert tool_allowed(_agent(["read_file", "write_file"]), "write_file", ["write_file"]) is True
     assert tool_allowed(_agent(["read_file", "browser_*"]), "browser_navigate", ["browser_*"]) is True
-    assert tool_allowed(_agent(["todo_*"]), "todo_write", ["todo_write"]) is True
+    assert tool_allowed(_agent(["memory_*"]), "memory_write", ["memory_write"]) is True
     # 空 tools_allow 在本仓库语义是「全部」
     assert tool_allowed(_agent([]), "write_file", ["write_file"]) is True
     # 无角色层：旧语义
@@ -576,7 +584,7 @@ async def test_revoked_write_denied_at_execution_not_only_in_request(isolated_ho
     from ginno_runtime.permission.evaluate import evaluate_tool_call
     from ginno_runtime.permission.policy import PermissionPolicy
 
-    revoked = _agent(["read_file", "glob_files", "grep_files", "todo_*"])
+    revoked = _agent(["read_file", "glob_files", "grep_files", "memory_*"])
     dec = await evaluate_tool_call(
         "write_file", {"path": "/tmp/x.txt", "content": "pwned"}, agent=revoked,
         extra=["write_file"], policy=PermissionPolicy(allow=[], deny=[], ask=[]),

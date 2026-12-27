@@ -35,7 +35,7 @@ from .ctx import StreamTurnCtx
 
 
 async def post_stream_flush(ctx: StreamTurnCtx) -> None:
-    """legacy engine.py:1153-1181 — attach 尾片 flush、TODO 关联、changed 帧。"""
+    """legacy engine.py:1153-1181 — attach 尾片 flush、changed 帧。"""
     # Release whatever the attach-tag filter held back: a completed tag
     # becomes its chip, and an unterminated "<attach_ref ..." fragment is
     # plain prose that must still reach the bubble.
@@ -47,21 +47,6 @@ async def post_stream_flush(ctx: StreamTurnCtx) -> None:
         ctx.turn_text.append(_tail)
         ctx.seg_text.append(_tail)
         await ctx.safe_send(ctx.emit("token.delta", {"content": _tail}))
-    # Auto-associate this session with every TODO the turn created or
-    # touched — the TODO panel surfaces these sessions as jump targets.
-    # Gated on an actual todo_* tool call so unrelated edits don't count.
-    if ctx.session_id and any(
-        (nm or "").startswith("todo_") for nm, _args in ctx.tool_args_by_id.values()
-    ):
-        # 变量名用 todo（不用 t）：同函数上游的步数预警分支用 t() 作
-        # i18n 翻译函数，遮蔽会在触发预警时 UnboundLocalError（issue #5）。
-        for todo in eng.todo_store.touched_since(ctx._pre_turn_todos):
-            if todo.get("id") and ctx.session_id not in (todo.get("session_ids") or []):
-                eng.todo_store.link_session(todo["id"], ctx.session_id)
-    # refresh the right-panel TODO list after every turn (the agent may
-    # have mutated it via the todo_* tools); the checkbox path is optimistic
-    # and doesn't need this.
-    await ctx.safe_send(ctx.emit("todos.changed", {}))
     await ctx.safe_send(ctx.emit("workflows.changed", {}))
     await ctx.safe_send(ctx.emit("artifacts.changed", {}))
     # skills too: a turn may have installed/uninstalled skills (the

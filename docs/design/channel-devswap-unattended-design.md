@@ -148,7 +148,7 @@ pending_question 被答复时回执一句「已授权切换，结果见桌面」
 
 - `BuiltinCommand` 新增字段 `channel_policy: "all" | "admin" | "none"`
   （缺省 `"all"`，兼容现状）：
-  - `all`：channel 可触发（/clear /fork /help /todos 等既有可用集）；
+  - `all`：channel 可触发（/clear /fork /help 等既有可用集）；
   - `admin`：仅 `admin_users` 内的 userid 可经 channel 触发（/dev-swap）；
   - `none`：channel 一律拒绝（桌面专属，预留给未来高危命令）。
 - 配置：`channels.wecom.admin_users: ["userid", ...]`（settings.json，
@@ -180,7 +180,7 @@ if plan.builtin or plan.builtin_async:
 | 命令 | channel_policy | 备注 |
 |---|---|---|
 | dev-swap | **admin** | 本方案主对象 |
-| clear / fork / help / goal / todos / compact … | all | 维持现状 |
+| clear / fork / help / goal / compact … | all | 维持现状 |
 | （无新增 none 项） | — | 字段先落，语义预留 |
 
 ### 2.4 判定粒度说明

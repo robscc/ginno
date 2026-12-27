@@ -61,7 +61,7 @@ steer 照常可用（e2e：`test_side_question_and_steering_do_not_interfere`）
 | `glob_files` | ✅ | 纯枚举 |
 | `grep_files` | ✅ | 纯搜索 |
 | `write_file` / `edit_file` / `bash` | ❌ | 写 / 执行 |
-| MCP、浏览器、web_search、渲染输出（render_widget 等）、ask_user、goal/todo/workflow、子代理、委派、mods | ❌ | 外部副作用 / 交互 / 会改变会话状态 |
+| MCP、浏览器、web_search、渲染输出（render_widget 等）、ask_user、goal/workflow、子代理、委派、mods | ❌ | 外部副作用 / 交互 / 会改变会话状态 |
 
 执行前每个调用仍过既有权限系统 `evaluate_tool_call`（persona `tools_allow`、
 权限规则、PreToolUse hooks、mod 拦截），并**强制 `bypass=False`**：

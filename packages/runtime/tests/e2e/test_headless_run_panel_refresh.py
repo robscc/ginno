@@ -1,10 +1,10 @@
-"""Repro: a HEADLESS workflow run (the kind TODO-sync triggers, present_in=None)
+"""Repro: a HEADLESS workflow run (scheduler/workflow triggered, present_in=None)
 must surface in the client's Workflow panel immediately — not only after it
 finishes.
 
 The panel refreshes whenever the session WS receives ``workflows.changed``.
 Previously that event was only pushed when a headless run *completed*, so a slow
-todo-pull/todo-push run sat invisible in the Workflow tab for its whole life and
+headless runs sat invisible in the Workflow tab for their whole life and
 only materialised on some later refresh (which users perceived as "after I switch
 sessions"). The fix announces headless runs at START as well.
 """

@@ -5,7 +5,7 @@ retry/delete/cleanup + orphan reconciliation).
 The synthesis loop lives in ``workflows_synthesis.py`` and the run-engine
 drivers in ``workflows_runs.py`` (both imported at the BOTTOM of this module —
 they must not be imported directly). This module keeps the whole REST surface:
-every helper name remains an attribute here, so server.py / todos.py /
+every helper name remains an attribute here, so server.py /
 stream.engine / scheduler.py imports and the tests' monkeypatching of
 ``ginno_runtime.api.workflows.*`` (build_model, build_all_tools, _SYNTH_TASKS)
 keep working unchanged."""
@@ -42,7 +42,6 @@ from ..server_shared import (
 )
 from ..schedule_store import missing_required_inputs
 from ..session_meta import _session_slug
-from ..todos import sync_ledger
 from ..workflows import dsl as wf_dsl  # noqa: F401  (kept: _base consumers)
 from ..workflows import events as wf_events
 from ..workflows import store as wf_storemod
@@ -568,7 +567,6 @@ async def cancel_workflow_run_endpoint(run_id: str) -> dict:
     ev = wf_events.append_event(run_id, "cancelled")
     _set_run_pending_interrupt(run_id, None)
     _set_run_status(run_id, "cancelled", error="cancelled by user")
-    sync_ledger.set_status(run_id, "cancelled", "cancelled by user")
     # the cancelled event is a real run event like any engine event — push it
     # to the run channel too (studio e2e test_studio_run_ws: the channel must
     # be complete without a REST refetch).
@@ -733,7 +731,7 @@ async def retry_workflow_run_endpoint(run_id: str) -> dict:
     Carries over the original's context_override and session binding (an
     in-chat run re-appears in the same conversation; a headless run stays
     headless) and pins the CURRENT DSL version. Retry is always a deliberate,
-    manual action — there is no automatic retry anywhere (todo-push safety).
+    manual action — there is no automatic retry anywhere.
     """
     run = wf_store.get_run(run_id)
     if not run:
@@ -758,7 +756,6 @@ async def retry_workflow_run_endpoint(run_id: str) -> dict:
     run["retry_run_id"] = new["id"]
     run["updated"] = time.time()
     wf_storemod._write_json(wf_storemod._run_path(run_id), run)
-    sync_ledger.clone_for_retry(run_id, new["id"])
     _spawn_run_task(
         new["id"],
         _run_workflow_bg(new["id"], run.get("workflow_id", ""), override, run.get("present_in_session_id")),
@@ -813,7 +810,6 @@ async def retry_from_checkpoint_endpoint(run_id: str) -> dict:
     run["retry_run_id"] = new["id"]
     run["updated"] = time.time()
     wf_storemod._write_json(wf_storemod._run_path(run_id), run)
-    sync_ledger.clone_for_retry(run_id, new["id"])
     _spawn_run_task(
         new["id"],
         _continue_run_bg(new["id"], run.get("workflow_id", ""), run.get("present_in_session_id")),
@@ -881,7 +877,6 @@ async def rerun_from_endpoint(run_id: str, data: dict) -> dict:
     run["retry_run_id"] = new["id"]
     run["updated"] = time.time()
     wf_storemod._write_json(wf_storemod._run_path(run_id), run)
-    sync_ledger.clone_for_retry(run_id, new["id"])
     _spawn_run_task(
         new["id"],
         _rerun_from_bg(
@@ -909,7 +904,6 @@ async def delete_workflow_run_endpoint(run_id: str) -> dict:
             task.cancel()
     _remove_run_artifacts(run_id)
     _WF_RUN_TASKS.pop(run_id, None)
-    sync_ledger.set_status(run_id, "deleted")
     await _push_global_event("workflows.changed", {})
     return {"ok": True}
 
@@ -942,9 +936,9 @@ async def cleanup_workflow_runs_endpoint(data: dict) -> dict:
 
 
 # Re-export surface: the synthesis loop and the run-engine drivers were split
-# into sibling modules (imported here at the BOTTOM so the api.workflows ↔
-# api.todos module-level cycle keeps its current resolution order). Every name
-# below stays an attribute of THIS module — server.py, todos.py,
+# into sibling modules (imported here at the BOTTOM so the module-level cycle
+# keeps its current resolution order). Every name
+# below stays an attribute of THIS module — server.py,
 # stream/engine.py and scheduler.py import them from here, and the tests
 # monkeypatch ``ginno_runtime.api.workflows.build_model`` / ``build_all_tools``
 # expecting the drivers to see the patch.

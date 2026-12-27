@@ -153,17 +153,6 @@ async def _run_agent_turn(node, cctx, state, render_ctx, emit) -> tuple[str, dic
 
     agent, agent_warning = ah.resolve_agent(node.get("agent"))
 
-    mcp_prefix = ""
-    prov_id = str(render_ctx.get("provider") or "")
-    if prov_id:
-        from ...todos import providers as todo_providers
-
-        _prov = todo_providers.get_todo_provider(prov_id)
-        if _prov and _prov.get("mcp"):
-            # 前缀必须走 naming.py：服务器名可能是中文，图面向工具名是 ASCII slug。
-            from ...mcp.naming import server_prefix
-
-            mcp_prefix = server_prefix(_prov["mcp"])
     skill_names = [
         wf_expr.render(s, render_ctx)
         for s in (node.get("skills") or [])
@@ -175,7 +164,6 @@ async def _run_agent_turn(node, cctx, state, render_ctx, emit) -> tuple[str, dic
         for t in tools
         if (
             tool_allowed(agent, t.name, _skill_extra_for(skill_names, getattr(agent, "id", None)))
-            or (mcp_prefix and t.name.startswith(mcp_prefix))
         )
         and not t.name.startswith("workflow_")
         and (allowlist is None or (isinstance(allowlist, list) and t.name in allowlist))
@@ -488,8 +476,8 @@ class AgentNode(BaseNode):
             "goal": {"type": "string"},
             "agent": {"type": "string"},
             # Optional skill names injected into the system prompt (chat-style
-            # <skill> wrappers) — lets a step carry platform know-how (e.g. the
-            # dws skill for todo-provider sync). Entries may be {{templates}}.
+            # <skill> wrappers) — lets a step carry platform know-how.
+            # Entries may be {{templates}}.
             "skills": {"type": "array", "items": {"type": "string"}},
             "tool_allowlist": {"type": "array", "items": {"type": "string"}},
             # 团队成员执行模式（backlog P2-4）：带此字段时节点不跑进程内

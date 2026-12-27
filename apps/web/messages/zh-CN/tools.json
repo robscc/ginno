@@ -471,7 +471,7 @@
       "removeTitle": "移除",
       "addPatternPlaceholder": "添加匹配规则…",
       "emptyAllowsAll": "留空 = 允许全部工具",
-      "globsNote": "支持通配符（如 mcp_*、todo_*）；render / workflow / artifact 类工具不受此清单限制，始终可用。",
+      "globsNote": "支持通配符（如 mcp_*、read_*）；render / workflow / artifact 类工具不受此清单限制，始终可用。",
       "connectorsNote": "仅限制该智能体（硬规则，不会被工具匹配或技能绕过）；总开关、安装与状态在「连接器」页管理。",
       "followDefault": "跟随默认（{provider}）",
       "disabledSuffix": "（已停用）",

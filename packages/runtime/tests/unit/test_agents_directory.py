@@ -683,7 +683,7 @@ def test_draft_from_description_previews_without_creating_or_granting(client, mo
     assert len(client.get("/api/agents?include_archived=true").json()) == n0
     assert agents_admin._clean_draft({"name": "x", "color": "violet"}, "d")["color"] == "violet"
     assert agents_admin.draft_write_tool("write_file") and agents_admin.draft_write_tool("browser_navigate")
-    assert not agents_admin.draft_write_tool("read_file") and not agents_admin.draft_write_tool("todo_list")
+    assert not agents_admin.draft_write_tool("read_file") and not agents_admin.draft_write_tool("glob_files")
 
 
 # --------------------------------------------------------------------------- #

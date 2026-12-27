@@ -95,7 +95,7 @@ iframe API。ego-lite 的集成分三层，由浅到深：
 └──────────────┴──────────────────────────────────────────┘
 ```
 
-- 右栏现有 Artifacts / TODO / Workflow / Memory **不动**，浏览器是工作区分栏，不是第五个 tab
+- 右栏现有面板（Artifacts / Workflow / Memory 等）**不动**，浏览器是工作区分栏，不是第五个 tab
 - TopBar **Browser chip**：当前 Space 名、URL、三态所有权
 - **handoff 卡**：独立样式（不是权限 ask），带「去浏览器」按钮、超时倒计时
 - 任务结束 `keep: true`：Space 留着，人可以点进去审计
@@ -401,7 +401,7 @@ run 结束
 
 `BrowserNode` 解决可重跑脚本。有些 step 目标是「看完再判断」，脚本写不死。
 
-- 给 `browser_*` 做产品内工具（和 todo / goal 一样，**不弹权限**）
+- 给 `browser_*` 做产品内工具（和 goal 一样，**不弹权限**）
 - `ensure_browser_tools`：dev / research / writer 的 `tools_allow` 加上 `browser_*`（workflow-dev 不加，它只编 DSL）
 - AgentNode 过滤时放行 `browser_*`（今天 MCP 有 `mcp_` 前缀特例，浏览器走同一模式）
 - step 的系统提示补一句：有浏览器任务用 `browser_eval`，不要 `web_fetch`，不要 `mcp_playwright_*`
@@ -455,7 +455,7 @@ Goal driver 调 workflow run 时，run 里的 browser 节点照走 interrupt 路
 ### 11.1 默认策略
 
 - `bypass_permissions` 默认 ON（现有 Ginno 默认）仍有效，但浏览器工具走产品内工具路径，**永不弹权限**
-- `bypass_permissions` OFF 时：`browser_eval` = `allow`（和 todo/goal/workflow 同级）；高风险域名见 11.2
+- `bypass_permissions` OFF 时：`browser_eval` = `allow`（和 goal/workflow 同级）；高风险域名见 11.2
 
 ### 11.2 高风险域
 

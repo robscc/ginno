@@ -72,8 +72,6 @@ the objective to what fits right now.
 - Keep the full objective intact. If it cannot be finished in this turn, make \
 concrete progress toward the real requested end state and leave the goal active. \
 Do not redefine success around a smaller or easier task.
-- If the next work is meaningfully multi-step, use todo_list to lay out a \
-concise plan tied to the real objective.
 
 Progress so far: goal turn #{turn_no}, elapsed {elapsed}.
 

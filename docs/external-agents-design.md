@@ -23,7 +23,7 @@
 | 工具为 LangChain `@tool`，返回纯 `str`，错误 `[error]` 前缀、绝不 raise | `tools/builtin.py` | 契约照抄 |
 | bash 工具：`subprocess.run([$SHELL,-lc,cmd], cwd=workspace, timeout)`，workspace 构造期闭包绑定 | `tools/builtin.py:413` | 委托工具的范式来源；`-lc` 的原因（GUI PATH 裸露）直接催生了 `_resolve_cli`（§5） |
 | 工具输出统一在 `_tools_node_factory` 中段截断（`tool_output_max_chars` 默认 20000） | `graph.py:752` | 委托结果不用自己管截断 |
-| 权限节点：豁免集合（RENDER/TODO/GOAL/WORKFLOW/ARTIFACT/SKILL）放行，其余走 `PermissionPolicy.decide`；但 `is_bypass_permissions()` 默认 `True` | `graph.py:587`、`permission/policy.py:90` | 「默认 ask」对多数用户形同虚设 → 需要独立门控（§3） |
+| 权限节点：豁免集合（RENDER/GOAL/WORKFLOW/ARTIFACT/SKILL）放行，其余走 `PermissionPolicy.decide`；但 `is_bypass_permissions()` 默认 `True` | `graph.py:587`、`permission/policy.py:90` | 「默认 ask」对多数用户形同虚设 → 需要独立门控（§3） |
 | 用量账本：`usage_store.record()` 写 JSONL，是设置→用量统计页的唯一事实源；TopBar 实时值另走 `_USAGE_BY_SESSION` 累加器 + WS `usage` 事件 | `usage_store.py`、`api/stream.py:1388` | 双写方案（§6） |
 | 设置白名单合并：`_CONTEXT_DEFAULTS` + `context_settings()`；`workflow_parallel_loops` 是 opt-in 门控先例 | `world_state.py` | 门控模板 |
 | 禁用即不注册先例：`build_web_tools` 关闭时返回 `[]` | `tools/web_tools.py` | 门控落点 |

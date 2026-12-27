@@ -10,7 +10,7 @@ lighter rung below E3 in the ladder (Codex/Claude-Code style microcompact):
 * Selection: ``ToolMessage`` s before the compaction split point, i.e. outside
   the most recent ``compact_keep_turns`` user turns. Outputs that were never
   large (≤ ``microcompact_min_chars``) are cheap to keep and often carry state
-  ("ok", todo confirmations) — they are skipped, as are already-cleared ones
+  ("ok", short acknowledgements) — they are skipped, as are already-cleared ones
   and ``ask_user`` receipts that carry recorded decisions.
 * Rewrite: delete-all + re-add in original order, every message re-added with
   a NEW id (same pattern as E3's ``_copy_with_new_id``). New ids are required

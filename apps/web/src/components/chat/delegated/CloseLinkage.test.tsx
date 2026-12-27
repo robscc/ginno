@@ -11,18 +11,23 @@ function render(result: DelegatedSnapshot["close_linkage_result"]) {
   </NextIntlClientProvider>);
 }
 
-it.each([null, { todo: null, schedule: null }])("does not claim success for an unconfirmed close (%j)", (result) => {
+it.each([null, { schedule: null }])("does not claim success for an unconfirmed close (%j)", (result) => {
   const html = render(result);
   expect(html).toContain("未能确认");
   expect(html).not.toContain("已创建");
 });
 
+it("reports the local scheduled task when the reminder was created", () => {
+  const html = render({ schedule: { id: "s1", name: "核对报价", at: "2026-12-27T09:00" } });
+  expect(html).toContain("已创建本地定时任务 · 2026-12-27 09:00");
+  expect(html).not.toContain("未能确认");
+});
+
 it.each([
   ["error", "本地定时任务创建失败"], ["due_in_past", "截止时间已过"],
   ["no_due_time", "未设截止时间"], ["unrecognized", "未能确认提醒结果"],
-])("keeps the actual to-do when the reminder is skipped (%s)", (reason, text) => {
-  const html = render({ todo: { id: "1", title: "核对报价", due: "" }, schedule: null, skipped_schedule: reason });
-  expect(html).toContain("已创建本地待办 · 核对报价");
+])("keeps the actual reason when the reminder is skipped (%s)", (reason, text) => {
+  const html = render({ schedule: null, skipped_schedule: reason });
   expect(html).toContain(text);
   expect(html).not.toContain("已创建本地定时任务");
 });

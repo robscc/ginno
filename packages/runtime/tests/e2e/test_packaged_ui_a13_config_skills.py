@@ -405,7 +405,7 @@ def test_p05_04_session_narrow_then_role_write_revoked(a13):
             "合法对照不成立：撤销前激活 K 后 write_file 未进入工具清单")
         assert probe_ok.exists() and probe_ok.read_text(encoding="utf-8") == "before-revoke", _fresh_tool_msgs(env)
         # 撤销角色写权限 → 会话二重试：两边均不可写，显示依赖缺口，未新增授权
-        r = env.api("PUT", "/api/agents/dev", {"tools_allow": ["read_file", "glob_files", "grep_files", "todo_*"]})
+        r = env.api("PUT", "/api/agents/dev", {"tools_allow": ["read_file", "glob_files", "grep_files"]})
         assert r["ok"], r
         view = env.api("GET", "/api/agents/dev/skills")
         k = next(i for i in view["items"] if i["name"] == "K")
@@ -570,7 +570,7 @@ def _st_gap(env, page):
     reset_agents(env)
     _install(env, "K", K_WRITE)
     _policy(env, "dev", {"mode": "selected", "refs": [{"scope": "global", "source_id": "local", "name": "K"}], "deny": []})
-    env.api("PUT", "/api/agents/dev", {"tools_allow": ["read_file", "glob_files", "grep_files", "todo_*"]})
+    env.api("PUT", "/api/agents/dev", {"tools_allow": ["read_file", "glob_files", "grep_files"]})
     _open_skills_tab(env, page)
     page.get_by_test_id("agent-skills-gap-K").wait_for(state="visible", timeout=10_000)
     return "P05-04", "tool-gap", page.get_by_test_id("agent-skills-save")

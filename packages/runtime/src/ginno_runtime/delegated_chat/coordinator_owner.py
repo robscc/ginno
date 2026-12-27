@@ -354,7 +354,7 @@ class _OwnerActionsMixin:
         self._invalidate(state, policy=True)
         seq = self._event(state, "result", summary)
         if linkage and phase == "finished" and state.get("close_linkage"):
-            # P2 ⑬：结案联动本地 TODO/日程（幂等键 = mandate_id；失败不影响结案）
+            # P2 ⑬：结案联动本地日程（幂等键 = mandate_id；失败不影响结案）
             self.linkage.apply(self.store, state, items=items)
         if self.feedback and state.get("feedback_policy") and not state.get("owner_retired"):
             self.store.add_feedback(state["id"], f"terminal:{state['id']}", {

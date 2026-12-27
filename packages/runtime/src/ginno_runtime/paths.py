@@ -355,10 +355,6 @@ def ensure_layout() -> None:
     if not mcp.exists() or mcp.stat().st_size == 0:
         mcp.write_text(json.dumps(_DEFAULT_MCP, indent=2, ensure_ascii=False))
 
-    todos = root / "todos.json"
-    if not todos.exists():
-        todos.write_text(json.dumps([], indent=2, ensure_ascii=False))
-
     # seed default agents (dev / research / writer)
     from .agents.registry import ensure_seeded  # local import: paths is imported by registry
 
@@ -457,10 +453,6 @@ def memory_dir() -> Path:
 
 def agents_dir() -> Path:
     return home() / "agents"
-
-
-def todos_path() -> Path:
-    return home() / "todos.json"
 
 
 def teams_dir() -> Path:

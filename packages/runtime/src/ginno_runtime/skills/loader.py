@@ -87,9 +87,6 @@ class Skill:
     description: str
     trigger: str = "both"  # user-invocable | model-invocable | both
     allowed_tools: list[str] = field(default_factory=list)
-    # Declares this skill as the sync adapter for an external TODO platform
-    # (todo-provider design); makes it show up in todo provider discovery.
-    todo_provider: str = ""
     # Lazy toolset activation (browser-skill design): the skill's `tools:`
     # family binds only through skill activation, and ONE use_skill keeps it
     # bound for the REST OF THE SESSION (the sticky_skills state channel —
@@ -175,7 +172,6 @@ def _meta_from_yaml(p: Path, yaml_text: str) -> _SkillMeta:
         description=meta.get("description", ""),
         trigger=meta.get("trigger", "both"),
         allowed_tools=tools,
-        todo_provider=str(meta.get("todo_provider") or ""),
         sticky=bool(meta.get("sticky", False)),
         background=meta.get("background", True) is True,
         version=str(meta.get("version") or "").strip(),
@@ -190,7 +186,6 @@ def _skill_from_meta(p: Path, meta: _SkillMeta, builtin: bool = False, *, body: 
         description=meta.description,
         trigger=meta.trigger,
         allowed_tools=list(tools) if isinstance(tools, tuple) else tools,
-        todo_provider=meta.todo_provider,
         sticky=meta.sticky,
         background=meta.background,
         body=body,
@@ -324,8 +319,7 @@ def _inherit_binding(s: Skill, prev: Skill) -> None:
     not silently drop the built-in's tool bindings: the lazy families
     (graph._LAZY_TOOL_PREFIXES) bind only through a `sticky: true` skill's
     `tools:` declaration, and an old copy predating those frontmatter keys
-    would orphan the whole family (a user-installed Obsidian-style `todo` did
-    exactly that). The binding is inherited as a WHOLE: a copy that omits
+    would orphan the whole family. The binding is inherited as a WHOLE: a copy that omits
     `tools:` takes the built-in's tools+sticky; one that declares its own
     `tools:` owns the entire binding (no inherited stickiness for a
     self-declared toolset)."""

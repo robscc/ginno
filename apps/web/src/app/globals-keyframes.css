@@ -115,11 +115,6 @@
   5%, 15% { transform: rotate(-17deg); }
   10%, 20% { transform: rotate(17deg); }
 }
-@keyframes todo-rainbow-flash {
-  0% { opacity: 0; transform: scale(0.6); }
-  25% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.5); }
-}
 @keyframes ginno-wave {
   0%, 60%, 100% {
     transform: translateY(0);

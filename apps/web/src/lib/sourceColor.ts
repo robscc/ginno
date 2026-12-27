@@ -4,9 +4,9 @@
 // 加一条配色。策略：
 // * 已知来源 → 正典表固定色（历史观感不变）；
 // * 未知来源 → 名称 hash 从 **Ginno 色板**（tailwind.config 的语义色 400
-//   档，与 agentHex/categoryStyle 同一家族）确定性取色——同名永远同色，
+//   档，与 agentHex 同一家族）确定性取色——同名永远同色，
 //   风格与全局一致，不引入外来色相；
-// * 底色沿用 theme.ts categoryStyle 的 `hex + "22"` 透明度惯例。
+// * 底色沿用全局 `hex + "22"` 透明度惯例。
 
 /** 已知来源的正典前景色（保持既有 SRC_STYLE/SOURCE_META 观感，不再外扩）。 */
 const CANONICAL_FG: Record<string, string> = {

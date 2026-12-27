@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ALL_RIGHT_TAB_IDS, canonicalTabOrder, visibleTabOrder } from "../rightTabs";
 
 export type RightTab =
-  | "todo"
   | "running"
   | "workflow"
   | "artifacts"
@@ -26,7 +25,6 @@ export const PANEL_WIDTH_MAX_CODE = 1100;
  *  width instead of forcing one global number. */
 export function defaultPanelWidths(): Record<RightTab, number> {
   return {
-    todo: PANEL_WIDTH_DEFAULT,
     running: PANEL_WIDTH_DEFAULT,
     workflow: PANEL_WIDTH_DEFAULT,
     artifacts: PANEL_WIDTH_DEFAULT,

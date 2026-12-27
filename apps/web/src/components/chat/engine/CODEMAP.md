@@ -62,7 +62,6 @@
 |---|---|---|
 | permission.request | 工具审批弹层数据源（React 同步在 engine 层读 ref） | permsRef[sid] |
 | version.propose | workflow 版本提案弹层数据源 | proposeRef[sid] |
-| todos.changed | 刷 TODO 面板 | ctx.g.reloadTodos |
 | skills.changed | 刷 slash 菜单技能表 | ctx.g.reloadSkills |
 | memory.changed | 刷 Memory 角标 + 转发 `ginno:memory-changed`（记忆 P1：面板刷新、聊天内联「已记住」） | ctx.g.reloadMemoryBadge |
 | agents.changed | 刷 picker/mention 列表 | ctx.g.reloadAgents |

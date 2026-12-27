@@ -146,7 +146,7 @@ def agent_impact(agent_id: str) -> dict[str, Any]:
     blocks += [{"kind": "running_session", "id": s["id"], "name": s["title"]} for s in running]
     blocks += [{"kind": "schedule", "id": str(s["id"]), "name": s["name"]} for s in enabled]
     # 工作流定义里的引用只列出不阻塞：定义不是自动执行，运行中的工作流已体现在
-    # running 会话里；内置系统工作流（todo/wiki）引用 dev，阻塞会让默认人永远
+    # running 会话里；内置系统工作流（wiki）引用 dev，阻塞会让默认人永远
     # 无法归档。
     return {
         "is_default": registry.default_agent_id() == agent_id,

@@ -20,7 +20,6 @@ from ..tools.ask_tools import ASK_TOOL_NAMES
 from ..tools.goal_tools import GOAL_TOOL_NAMES
 from ..tools.render_tools import RENDER_TOOL_NAMES
 from ..tools.skill_tools import SKILL_TOOL_NAMES
-from ..tools.todo_tools import TODO_TOOL_NAMES
 from ..tools.workflow_tools import WORKFLOW_DEV_TOOL_NAMES, WORKFLOW_TOOL_NAMES
 from .policy import PermissionPolicy
 
@@ -73,8 +72,7 @@ async def evaluate_tool_call(
         name == "install_skills" and str(args.get("target") or "") in ("repo", "agent")
     )
     if skill_owned or name in (
-        TODO_TOOL_NAMES
-        | GOAL_TOOL_NAMES
+        GOAL_TOOL_NAMES
         | WORKFLOW_TOOL_NAMES
         | ARTIFACT_TOOL_NAMES
         | WORKFLOW_DEV_TOOL_NAMES

@@ -26,10 +26,6 @@ export function onVersionPropose(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   };
 }
 
-export function onTodosChanged(ctx: EngineCtx, sid: string) {
-  ctx.g.reloadTodos();
-}
-
 export function onSkillsChanged(ctx: EngineCtx, sid: string) {
   // A turn (install_skills tool, bash) or the Settings page mutated
   // ~/.ginno/skills — refresh the slash menu's skill list live (reloads under

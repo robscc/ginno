@@ -5,6 +5,7 @@
   切换器）直接开始，§9.2 改造清单里的文件级定位仍然有效。挂起期间不受
   CHANGELOG 约束，勿删。
 - 日期：2026-11-17 ~ 2026-11-18
+- **2026-12-27 注**：TODO 待办功能已整体移除，本文里「TODO 清单按项目拆分」「右栏 TODO 标签」等相关条目随之作废（下文保留原文并就地标注）。
 - 关联：`byom-remote-machines-design.md`（多机会话调度）、team 模板 API、`design-mocks/project-redesign-*.html`（三份交互演示）
 - 2026-12-27 注：§9.4「worktree 隔离」暂不做条目已被
   [`git-worktree-session-design.md`](git-worktree-session-design.md) 推翻（独立设计、独立实现，
@@ -30,7 +31,7 @@ session 与小队归属项目，智能体全局共享，界面支持多路并行
 
 | 概念 | 归属 | 说明 |
 |---|---|---|
-| **Project 项目** | 顶层 | 工作空间：拥有自己的会话列表、小队、挂载目录、记忆（GINNO.md）、项目级 skills、TODO |
+| **Project 项目** | 顶层 | 工作空间：拥有自己的会话列表、小队、挂载目录、记忆（GINNO.md）、项目级 skills |
 | **Session 会话** | 绑定项目 | 创建即归属、不可迁移（跨项目引用靠 artifact/attach_ref） |
 | **Agent 智能体** | **全局** | 注册表全局共享（现状即如此，零改动）；skills 分全局/项目两级 |
 | **Team 小队** | 绑定项目 | 小队成员、派活树、模板实例化结果都存在项目内（Multica 式常驻编制） |
@@ -100,7 +101,7 @@ session 与小队归属项目，智能体全局共享，界面支持多路并行
 
 ### 4.2 通用规则
 
-- 面板头部：项目图标+名字+彩色描边；聚焦面板决定右栏（代码/产物/TODO/通知）与
+- 面板头部：项目图标+名字+彩色描边；聚焦面板决定右栏（代码/产物/通知；原文另有 TODO，功能已移除）与
   输入框快捷条的绑定 session；面板内可随时「切换会话」。
 - 多面板并发 turn 调度上限见 §9.3 风险。
 
@@ -115,7 +116,7 @@ session 与小队归属项目，智能体全局共享，界面支持多路并行
 ## 6. 迁移与兼容
 
 - default 项目一切原地不动；首启扫描 `~/.ginno/projects/` 已有 slug 自动纳入。
-- TODO 清单按项目拆分（顺带修并发覆盖 bug）；A2A/worker 寻址保持全局。
+- ~~TODO 清单按项目拆分（顺带修并发覆盖 bug）~~（TODO 功能已移除，此项作废）；A2A/worker 寻址保持全局。
 
 ## 7. 分期路线
 
@@ -181,8 +182,8 @@ skills/goals/instincts/session-files 已 per-slug 隔离；team 已绑 slug（ro
 
 **暂不做**：~~worktree 隔离~~（2026-12-27 用户决策推翻，改为独立设计
 [`git-worktree-session-design.md`](git-worktree-session-design.md)：每会话可选 Git worktree
-工作区，锚点=目录库 git 仓库条目 + 全局兜底）；WORKBENCH.md 人机共读任务文件（与 TODO
-按项目拆分时一并考虑）。
+工作区，锚点=目录库 git 仓库条目 + 全局兜底）；WORKBENCH.md 人机共读任务文件（后续按项目
+拆分时一并考虑）。
 
 **反面教训**：GUI 与 headless 必须同源（Ginno 桌面/CLI 共享 sidecar 天然满足）；
 功能堆叠会流失 Tauri 轻量优势。

@@ -104,7 +104,7 @@ def test_original_directory_index_and_isolation(tmp_path):
 
 def test_precedence_and_builtin_binding(tmp_path, monkeypatch):
     builtin = tmp_path / "builtin"
-    skill(builtin, bindings="tools: [todo_list]\nsticky: true\n")
+    skill(builtin, bindings="tools: [browser_*]\nsticky: true\n")
     monkeypatch.setattr(paths, "builtin_skills_dir", lambda: builtin)
     skill(paths.global_skills_dir(), body="GLOBAL")
     skill(paths.project_skills_dir("default"), body="PROJECT")
@@ -113,7 +113,7 @@ def test_precedence_and_builtin_binding(tmp_path, monkeypatch):
     loader = SkillLoader("default", (str(one), str(two)))
     selected = loader.get("local-demo")
     assert selected.body == "TWO"
-    assert selected.allowed_tools == ["todo_list"] and selected.sticky
+    assert selected.allowed_tools == ["browser_*"] and selected.sticky
     assert SkillLoader("default").get("local-demo").body == "PROJECT"
     assert SkillLoader().get("local-demo").body == "GLOBAL"
 

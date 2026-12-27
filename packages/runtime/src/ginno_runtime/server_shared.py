@@ -399,7 +399,7 @@ _DEVSWAP_PROGRESS: dict[str, Any] = {}
 # which session the run is presented in, unlike _SESSION_WS. Self-cleans on send
 # failure, same as the session registry. Every push that goes to the presenting
 # session also goes here (the driver calls both), so a run always has a live
-# channel even when present_in_session_id is None (todo-sync / headless).
+# channel even when present_in_session_id is None (headless).
 _RUN_WS: dict[str, list[Any]] = {}
 
 

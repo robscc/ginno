@@ -1,6 +1,8 @@
 # 右栏改版方案（right-panel-redesign）
 
-> 状态：**已实施（2026-08 落地；2026-11-04 核实）**，且已超出本方案演进：右栏现含 6 个 tab（新增 synthesis / code，`lib/rightTabs.ts`），宽度从「单值持久化」演进为**按 tab 分别记忆**（`rightPanelWidthByTab`）。原方案 §3 各项（tab 重排/Dock/⌘\/拖拽/角标）均已实现。
+> 状态：**已实施（2026-08 落地；2026-11-04 核实）**，且已超出本方案演进：右栏现含 7 个 tab——Artifacts / Running / Workflow / Memory / Synthesis / Code / Notices（注册表见 `lib/rightTabs.ts`），宽度从「单值持久化」演进为**按 tab 分别记忆**（`rightPanelWidthByTab`）。原方案 §3 各项（tab 重排/Dock/⌘\/拖拽/角标）均已实现。
+>
+> **2026-12-27**：TODO 待办功能整体移除，右栏 `todo` 标签（`TodoPanel` / `TodoInputs`）随之删除。下文凡提到 `todo` tab 的内容都是当时的设计/现状记录，保留作历史。
 > 日期：2026-08-08
 > 关联代码：`apps/web/src/components/right/`、`components/shell/AppShell.tsx`、`lib/store.tsx`
 
@@ -38,16 +40,17 @@
 
 ### 3.1 Tab 顺序与默认值
 
-- 顺序：**Artifacts → TODO → Workflow → Memory**。
+- 顺序：**Artifacts → TODO → Workflow → Memory**（TODO 已移除，现顺序见 `lib/rightTabs.ts`）。
 - 首次打开的默认 tab：`artifacts`（与新顺序首位一致）。
 - tab 文案旁增加图标，与 Dock 图标一致：
 
   | tab | 图标（lucide） |
   |---|---|
   | Artifacts | `FileBox` |
-  | TODO | `ListTodo` |
   | Workflow | `Zap` |
   | Memory | `Brain` |
+
+  （原表还有 TODO → `ListTodo` 一行；TODO 功能已整体移除，该 tab 不再存在。）
 
 - 既有自动跟随逻辑不变：新 Artifact 到达 → 后台 `rightTab` 切为 `artifacts`
   （这样无论面板开合，下次展开都落在 Artifacts 上并触发高亮）。
@@ -121,7 +124,7 @@ clearPanelBadge(tab?: RightTab): void;
 - **面板收起**：不展开面板，`panelBadge.artifacts += 新到达数量`（仅统计当前
   active session 的行），静息提示条出现 violet 圆点，Dock 的 Artifacts 图标显示数字角标。
 - 清除时机：面板展开（任意方式）即清空全部角标；单独点 Dock 某图标只清该 tab。
-- v1 仅 Artifacts 有角标；TODO / Workflow / Memory 预留字段，暂不产生角标。
+- v1 仅 Artifacts 有角标；Workflow / Memory 预留字段，暂不产生角标。
   - 实现偏差（2026-08-08）：Dock 图标额外镜像了既有的 Workflow tab 角标
     （运行中/新失败，work item E），与展开态 tab 栏保持一致；该角标不进
     `panelBadge`（它是常驻派生态，不是"收起期间的未读"）。
@@ -158,7 +161,7 @@ clearPanelBadge(tab?: RightTab): void;
 
 ## 6. 验收清单
 
-- [ ] tab 顺序 Artifacts / TODO / Workflow / Memory，首开落在 Artifacts
+- [ ] tab 顺序 Artifacts / Workflow / Memory，首开落在 Artifacts（按 2026-08 验收当时的口径；后续新增 Running / Synthesis / Code / Notices，TODO 已移除）
 - [ ] 收起按钮、静息提示条点击、Dock 图标点击、`⌘\` 四种方式均可开合
 - [ ] 收起后聊天区全宽；Dock 悬停出现、250ms 延迟收回
 - [ ] 宽度拖拽 280–560 clamp、双击重置 380、刷新后保持

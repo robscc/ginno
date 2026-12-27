@@ -96,8 +96,8 @@ def _policy(agent_id: str, session: dict | None = None, *, slug: str | None = SL
 
 
 def _names(policy) -> set[str]:
-    """可选集合，剔除随 Ginno 发行但**不豁免**的内置技能（如 todo——现规则只按名
-    豁免 browser）。它们是可选集合的一员（可被关闭），不属于任何来源绑定测试。"""
+    """可选集合，剔除随 Ginno 发行且属于可选集合的内置技能（现规则只按名豁免
+    browser，随包发行的技能都是可选集合的一员，可被关闭）。"""
     return {n for n, e in policy.optional.items() if e.scope != "builtin"}
 
 
@@ -152,7 +152,7 @@ def test_inherit_sees_every_source_and_other_agent_is_untouched(world):
     assert _names(dev) == {"K", "L"}  # 专属技能不参加他人的公共扫描
     # inherit 沿用旧优先级：project 覆盖 global
     assert research.optional["K"].scope == "project" and dev.optional["K"].scope == "project"
-    assert research.exempt and all(k in ("browser", "todo") for k in research.exempt)  # 豁免内置单列
+    assert research.exempt and set(research.exempt) <= {"browser"}  # 豁免内置单列
 
 
 def test_selected_binds_exactly_and_other_agent_keeps_inherit(world):
@@ -246,7 +246,7 @@ def test_subagent_cap_distinguishes_unset_from_empty(world):
     assert session_skill_cap({}) is None and session_skill_cap({"skill_cap": []}) == []
     _set("research", {"mode": "inherit", "refs": [], "deny": []})
     assert _names(_policy("research", {"skill_cap": None})) == {"K", "L", "E"}
-    assert _names(_policy("research", {"skill_cap": None})) | {"todo"} == set(_policy("research").optional)
+    assert _names(_policy("research", {"skill_cap": None})) == set(_policy("research").optional)
     # 空集合 = 上限为零个，绝不能被旧接口解释成「全部」；豁免内置不受限
     capped = _policy("research", {"skill_cap": []})
     assert capped.optional == {} and capped.hidden["K"] == REASON_CAP and capped.exempt
@@ -262,9 +262,9 @@ def test_parent_skill_cap_snapshots_the_parent_set(world):
     # 父角色关闭可选技能 → 子上限是空集合（不是 None）
     _set("research", {"mode": "none", "refs": [], "deny": []})
     assert parent_skill_cap(parent) == []
-    # 父会话层禁用也计入（随 Ginno 发行但不豁免的 todo 属于可选集合）
+    # 父会话层禁用也计入（随 Ginno 发行且非豁免的内置技能属于可选集合）
     _set("research", {})
-    assert parent_skill_cap({**parent, "tool_policy": {"mode": "custom", "skills_disabled": ["K", "L"]}}) == ["E", "todo"]
+    assert parent_skill_cap({**parent, "tool_policy": {"mode": "custom", "skills_disabled": ["K", "L"]}}) == ["E"]
     # 父会话未注册 / 无法判定 → 默认拒绝（空集合），绝不放大成全部
     assert parent_skill_cap({"agent_id": "ghost-agent"}) == []
 
