@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! ┌─────────────────────┐
-//! │ 🦆  ▶2 ⚙1          │  line 1: running sessions + background tasks
+//! │ 🦆  🏃‍♀️2 ✨1        │  line 1: running sessions + background tasks
 //! │     🔥1.2k/s        │  line 2: total (input+output) token throughput
 //! └─────────────────────┘
 //! ```
@@ -72,10 +72,14 @@ pub(crate) fn rate_text(tok_s: f64) -> String {
 }
 
 impl TrayMetrics {
-    /// Line 1: `▶N ⚙N`; line 2: `🔥N/s`.
+    /// Line 1: `🏃‍♀️N ✨N`; line 2: `🔥N/s`.
     pub(crate) fn lines(&self) -> TrayLines {
         TrayLines {
-            top: format!("▶{} ⚙{}", count_text(self.sessions), count_text(self.tasks)),
+            top: format!(
+                "🏃‍♀️{} ✨{}",
+                count_text(self.sessions),
+                count_text(self.tasks)
+            ),
             bottom: format!("🔥{}/s", rate_text(self.tok_s)),
         }
     }
@@ -150,14 +154,36 @@ mod imp {
     const GAP: f64 = 4.0;
     const PAD_R: f64 = 3.0;
     const FONT_PT: f64 = 9.0;
+    const LINE_GAP_PT: f64 = 1.0;
+    // 固定宽度取样：计数封顶 99+、速率最大 999k/s，取到该字体下最宽的文案。
+    // 文字列宽只按这两行算，实际数字变化时托盘项宽度不变（不会左右抖动）。
+    const WIDTH_SAMPLE_TOP: &str = "🏃‍♀️99+ ✨99+";
+    const WIDTH_SAMPLE_BOTTOM: &str = "🔥999k/s";
 
-    type Line = (CFRetained<CTLine>, f64, f64, f64);
+    /// 一行字在真实位图上的墨迹框（位图像素，相对绘制原点与基线行）。
+    #[derive(Clone, Copy)]
+    struct InkBox {
+        /// 最左着墨列相对绘制原点的偏移。
+        left: i32,
+        /// 着墨列数。
+        width: i32,
+        /// 最上着墨行相对基线行（负数：基线之上）。
+        top: i32,
+        /// 最下着墨行相对基线行。
+        bottom: i32,
+    }
+
+    const INK_ALPHA: u8 = 16;
+    const PROBE_W: usize = 320;
+    const PROBE_H: usize = 64;
+    const PROBE_X: i32 = 8;
+    const PROBE_BASE_ROW: i32 = 48;
 
     fn make_line(
         text: &str,
         font: &CFRetained<CTFont>,
         color: &CFRetained<CGColor>,
-    ) -> Option<Line> {
+    ) -> Option<CFRetained<CTLine>> {
         let cf_text = CFString::from_str(text);
         let mut keys: [*const c_void; 2] = [
             unsafe { kCTFontAttributeName as *const CFString as *const c_void },
@@ -178,12 +204,77 @@ mod imp {
             )
         }?;
         let attr = unsafe { CFAttributedString::new(None, Some(&cf_text), Some(&dict)) }?;
-        let line = unsafe { CTLine::with_attributed_string(&attr) };
-        let mut ascent = 0.0;
-        let mut descent = 0.0;
-        let mut leading = 0.0;
-        let width = unsafe { line.typographic_bounds(&mut ascent, &mut descent, &mut leading) };
-        Some((line, width, ascent, descent))
+        Some(unsafe { CTLine::with_attributed_string(&attr) })
+    }
+
+    fn set_text_mode(ctx: &CGContext) {
+        CGContext::set_should_antialias(Some(ctx), true);
+        CGContext::set_allows_antialiasing(Some(ctx), true);
+        CGContext::set_should_smooth_fonts(Some(ctx), false);
+        CGContext::set_text_matrix(
+            Some(ctx),
+            CGAffineTransform {
+                a: 1.0,
+                b: 0.0,
+                c: 0.0,
+                d: 1.0,
+                tx: 0.0,
+                ty: 0.0,
+            },
+        );
+    }
+
+    /// 真的在临时位图上画一遍这一行，量出着墨像素的范围。
+    ///
+    /// CoreText 的 typographic / glyph-path bounds 对彩色 emoji 不准（emoji 的
+    /// 侧边距与高度和普通字形完全不同，🏃‍♀️ 还是 ZWJ 序列），只有 rasterize 出来的
+    /// 像素框才能让两行左边缘与上下留白真正对齐。
+    fn measure_line(
+        line: &CFRetained<CTLine>,
+        space: &CFRetained<CGColorSpace>,
+        bitmap_info: u32,
+    ) -> Option<InkBox> {
+        let mut buf = vec![0u8; PROBE_W * PROBE_H * 4];
+        let ctx = unsafe {
+            CGBitmapContextCreate(
+                buf.as_mut_ptr() as *mut c_void,
+                PROBE_W,
+                PROBE_H,
+                8,
+                PROBE_W * 4,
+                Some(space),
+                bitmap_info,
+            )
+        }?;
+        set_text_mode(&ctx);
+        CGContext::set_text_position(
+            Some(&ctx),
+            PROBE_X as f64,
+            (PROBE_H as i32 - PROBE_BASE_ROW) as f64,
+        );
+        unsafe { line.draw(&ctx) };
+        CGContext::flush(Some(&ctx));
+        let (mut xmin, mut xmax) = (i32::MAX, i32::MIN);
+        let (mut ymin, mut ymax) = (i32::MAX, i32::MIN);
+        for y in 0..PROBE_H {
+            for x in 0..PROBE_W {
+                if buf[(y * PROBE_W + x) * 4 + 3] > INK_ALPHA {
+                    xmin = xmin.min(x as i32);
+                    xmax = xmax.max(x as i32);
+                    ymin = ymin.min(y as i32);
+                    ymax = ymax.max(y as i32);
+                }
+            }
+        }
+        if xmin == i32::MAX {
+            return None;
+        }
+        Some(InkBox {
+            left: xmin - PROBE_X,
+            width: xmax - xmin + 1,
+            top: ymin - PROBE_BASE_ROW,
+            bottom: ymax - PROBE_BASE_ROW,
+        })
     }
 
     pub(super) fn render(
@@ -205,28 +296,43 @@ mod imp {
         let font = unsafe {
             CTFont::new_ui_font_for_language(CTFontUIFontType::System, FONT_PT * s, None)
         }?;
-        // Yellow text: bright yellow on the dark menubar, deeper amber on the
-        // light one (plain yellow would be unreadable there).
+        // White text on the dark menubar; near-black on the light one
+        // (white would be invisible there).
         let (r, g, b) = if dark {
-            (1.0, 0.84, 0.0)
+            (1.0, 1.0, 1.0)
         } else {
-            (0.78, 0.52, 0.0)
+            (0.0, 0.0, 0.0)
         };
         let color = CGColor::new_generic_rgb(r, g, b, 1.0);
 
-        let (l1, w1, a1, _d1) = make_line(&lines.top, &font, &color)?;
-        let (l2, w2, _a2, d2) = make_line(&lines.bottom, &font, &color)?;
-        let text_w = w1.max(w2);
-        let width = (((PAD_L + DUCK_PT + GAP) * s) + text_w + PAD_R * s).ceil() as usize;
+        let space = CGColorSpace::new_device_rgb()?;
+        let bitmap_info =
+            CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
+
+        let l1 = make_line(&lines.top, &font, &color)?;
+        let l2 = make_line(&lines.bottom, &font, &color)?;
+        let ink1 = measure_line(&l1, &space, bitmap_info)?;
+        let ink2 = measure_line(&l2, &space, bitmap_info)?;
+        // Fixed column width from the widest possible captions (count caps at
+        // 99+, rate caps at 999k/s): the menubar item must not jitter as the
+        // numbers change. Only a caption wider than the samples grows it.
+        let sample_w = [WIDTH_SAMPLE_TOP, WIDTH_SAMPLE_BOTTOM]
+            .into_iter()
+            .filter_map(|text| {
+                let line = make_line(text, &font, &color)?;
+                measure_line(&line, &space, bitmap_info).map(|ink| ink.width)
+            })
+            .fold(0, i32::max);
+        let col_x = (PAD_L + DUCK_PT + GAP) * s; // 48px: duck slot + one gap
+        let col_x = col_x.round() as i32;
+        let text_w = sample_w.max(ink1.width).max(ink2.width);
+        let width = (col_x + text_w + (PAD_R * s).round() as i32).max(1) as usize;
         let height = (H_PT * s).round() as usize;
         if width == 0 || height == 0 {
             return None;
         }
 
         let mut buf = vec![0u8; width * height * 4];
-        let space = CGColorSpace::new_device_rgb()?;
-        let bitmap_info =
-            CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
         let ctx = unsafe {
             CGBitmapContextCreate(
                 buf.as_mut_ptr() as *mut c_void,
@@ -239,30 +345,25 @@ mod imp {
             )
         }?;
 
-        // CoreGraphics user space is y-up (bitmap row 0 = top, i.e. row = h - y).
-        let x_text = (PAD_L + DUCK_PT + GAP) * s;
-        let top_pad = 0.6 * s;
-        let bottom_pad = 1.4 * s;
-        let y1 = H_PT * s - top_pad - a1;
-        let y2 = bottom_pad + d2;
+        // 对齐：两行墨迹左边缘都落在 col_x；两行整块在 22pt 内垂直居中
+        // （上下留白相等），行间固定 LINE_GAP_PT。基准用栅格墨迹框（emoji
+        // 与普通字形共用同一套量法），基线取整像素避免亚像素发虚。
+        // CoreGraphics user space is y-up (bitmap row 0 = top, row = h - y).
+        let gap = (LINE_GAP_PT * s).round() as i32;
+        let h1 = ink1.bottom - ink1.top + 1;
+        let h2 = ink2.bottom - ink2.top + 1;
+        let margin = ((height as i32 - (h1 + gap + h2)) / 2).max(0);
+        let base1_row = margin - ink1.top;
+        let base2_row = height as i32 - 1 - margin - ink2.bottom;
+        let y1 = (height as i32 - base1_row) as f64;
+        let y2 = (height as i32 - base2_row) as f64;
+        let x1 = (col_x - ink1.left) as f64;
+        let x2 = (col_x - ink2.left) as f64;
 
-        CGContext::set_should_antialias(Some(&ctx), true);
-        CGContext::set_allows_antialiasing(Some(&ctx), true);
-        CGContext::set_should_smooth_fonts(Some(&ctx), false);
-        CGContext::set_text_matrix(
-            Some(&ctx),
-            CGAffineTransform {
-                a: 1.0,
-                b: 0.0,
-                c: 0.0,
-                d: 1.0,
-                tx: 0.0,
-                ty: 0.0,
-            },
-        );
-        CGContext::set_text_position(Some(&ctx), x_text, y2);
+        set_text_mode(&ctx);
+        CGContext::set_text_position(Some(&ctx), x2, y2);
         unsafe { l2.draw(&ctx) };
-        CGContext::set_text_position(Some(&ctx), x_text, y1);
+        CGContext::set_text_position(Some(&ctx), x1, y1);
         unsafe { l1.draw(&ctx) };
         CGContext::flush(Some(&ctx));
 
@@ -377,7 +478,7 @@ mod tests {
     #[test]
     fn lines_keep_zero_idle_and_show_both_metrics() {
         let idle = TrayMetrics::default().lines();
-        assert_eq!(idle.top, "▶0 ⚙0");
+        assert_eq!(idle.top, "🏃‍♀️0 ✨0");
         assert_eq!(idle.bottom, "🔥0/s");
         let busy = TrayMetrics {
             sessions: 2,
@@ -385,7 +486,7 @@ mod tests {
             tok_s: 1234.0,
         }
         .lines();
-        assert_eq!(busy.top, "▶2 ⚙1");
+        assert_eq!(busy.top, "🏃‍♀️2 ✨1");
         assert_eq!(busy.bottom, "🔥1.2k/s");
     }
 
@@ -428,6 +529,97 @@ mod tests {
             }
         }
         assert!(warm > 10, "no color emoji pixels in bottom line ({warm})");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ink_rows(img: &RenderedIcon) -> Vec<(usize, usize, usize, usize)> {
+        // Rows carrying ink, grouped into bands: each band is
+        // (top, bottom, leftmost_ink_col, rightmost_ink_col).
+        let w = img.width as usize;
+        let mut bands: Vec<(usize, usize, usize, usize)> = Vec::new();
+        for y in 0..img.height as usize {
+            let mut left = usize::MAX;
+            let mut right = 0usize;
+            for x in 0..w {
+                if img.rgba[(y * w + x) * 4 + 3] > 40 {
+                    left = left.min(x);
+                    right = right.max(x);
+                }
+            }
+            if left == usize::MAX {
+                continue;
+            }
+            match bands.last_mut() {
+                Some(last) if last.1 + 1 == y => {
+                    last.1 = y;
+                    last.2 = last.2.min(left);
+                    last.3 = last.3.max(right);
+                }
+                _ => bands.push((y, y, left, right)),
+            }
+        }
+        bands
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_lines_share_ink_left_edge_and_center_vertically() {
+        let img = render(
+            &TrayMetrics {
+                sessions: 3,
+                tasks: 0,
+                tok_s: 1200.0,
+            },
+            None,
+            true,
+        )
+        .unwrap();
+        let bands = ink_rows(&img);
+        assert_eq!(bands.len(), 2, "expected two text bands: {bands:?}");
+        let (top_top, top_bottom, top_left, _) = bands[0];
+        let (bottom_top, bottom_bottom, bottom_left, _) = bands[1];
+        assert!(
+            (top_left as i32 - bottom_left as i32).abs() <= 1,
+            "left edges differ: top {top_left} bottom {bottom_left}"
+        );
+        let top_margin = top_top;
+        let bottom_margin = img.height as usize - 1 - bottom_bottom;
+        assert!(
+            (top_margin as i32 - bottom_margin as i32).abs() <= 1,
+            "margins differ: top {top_margin} bottom {bottom_margin}"
+        );
+        assert!(
+            bottom_top > top_bottom,
+            "lines touch: top ends {top_bottom}, bottom starts {bottom_top}"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn width_is_fixed_across_metric_values() {
+        let idle = render(&TrayMetrics::default(), None, true).unwrap();
+        let mid = render(
+            &TrayMetrics {
+                sessions: 2,
+                tasks: 1,
+                tok_s: 42.0,
+            },
+            None,
+            true,
+        )
+        .unwrap();
+        let busy = render(
+            &TrayMetrics {
+                sessions: 99,
+                tasks: 99,
+                tok_s: 500_000.0,
+            },
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(idle.width, mid.width);
+        assert_eq!(idle.width, busy.width);
     }
 
     #[cfg(target_os = "macos")]

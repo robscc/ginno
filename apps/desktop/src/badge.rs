@@ -6,7 +6,7 @@
 //! cleared (nothing needs you).
 //!
 //! The same poll also feeds the menu-bar tray a `running` indicator
-//! (`▶N` status-item title while ≥1 turn is streaming, cleared at 0) —
+//! (menubar `🏃‍♀️N` / `✨N` / `🔥N/s` while running, zeros kept) —
 //! the one place "working" is allowed to surface outside the app window.
 //! Layering: Dock badge = needs (wants you), tray title = running (is busy).
 //!
@@ -40,9 +40,9 @@ pub(crate) struct PinnedSession {
 pub(crate) struct BadgeInfo {
     pub needs: i64,
     pub running: i64,
-    /// Distinct sessions running a turn (menubar ▶N).
+    /// Distinct sessions running a turn (menubar 🏃‍♀️N).
     pub sessions: i64,
-    /// Running background tasks (menubar ⚙N; detached included).
+    /// Running background tasks (menubar ✨N; detached included).
     pub tasks: i64,
     /// Rolling total (input + output) throughput, tokens/s (menubar 🔥N/s).
     pub tok_s: f64,
@@ -207,7 +207,7 @@ fn apply_tray_ui_on_main(
 /// What the menubar currently shows (skip redundant AppKit updates).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum TrayFace {
-    /// Two-line bitmap icon (macOS): ▶N ⚙N / 🔥N/s with the duck on the left.
+    /// Two-line bitmap icon (macOS): 🏃‍♀️N ✨N / 🔥N/s with the duck on the left.
     Icon(u32, u32, Vec<u8>),
     /// Single-line title fallback when bitmap rendering is unavailable.
     Title(String),
@@ -215,10 +215,10 @@ enum TrayFace {
 
 static LAST_FACE: std::sync::Mutex<Option<TrayFace>> = std::sync::Mutex::new(None);
 
-/// Single-line fallback title: `▶2 ⚙1 🔥1.2k/s`.
+/// Single-line fallback title: `🏃‍♀️2 ✨1 🔥1.2k/s`.
 pub(crate) fn fallback_title(sessions: i64, tasks: i64, tok_s: f64) -> String {
     format!(
-        "▶{} ⚙{} 🔥{}/s",
+        "🏃‍♀️{} ✨{} 🔥{}/s",
         crate::tray_label::count_text(sessions),
         crate::tray_label::count_text(tasks),
         crate::tray_label::rate_text(tok_s),
@@ -226,8 +226,8 @@ pub(crate) fn fallback_title(sessions: i64, tasks: i64, tok_s: f64) -> String {
 }
 
 /// Menubar metrics face (2026-12-26 tray upgrade): two-line bitmap icon
-/// rendered by `tray_label` (duck + ▶N ⚙N / 🔥N/s, appearance-aware), with
-/// the legacy single-line title as fallback. Idle keeps zeros (▶0 ⚙0 🔥0/s).
+/// rendered by `tray_label` (duck + 🏃‍♀️N ✨N / 🔥N/s, appearance-aware), with
+/// the legacy single-line title as fallback. Idle keeps zeros (🏃‍♀️0 ✨0 🔥0/s).
 ///
 /// The rainbow outline animation (`tray_anim`) is superseded while the
 /// bitmap label owns the icon: its frame loop would overwrite the label, so
@@ -400,8 +400,8 @@ mod tray_metric_tests {
 
     #[test]
     fn fallback_title_keeps_zeros_and_formats_rate() {
-        assert_eq!(fallback_title(0, 0, 0.0), "▶0 ⚙0 🔥0/s");
-        assert_eq!(fallback_title(2, 1, 1234.0), "▶2 ⚙1 🔥1.2k/s");
-        assert_eq!(fallback_title(120, 3, 42.0), "▶99+ ⚙3 🔥42/s");
+        assert_eq!(fallback_title(0, 0, 0.0), "🏃‍♀️0 ✨0 🔥0/s");
+        assert_eq!(fallback_title(2, 1, 1234.0), "🏃‍♀️2 ✨1 🔥1.2k/s");
+        assert_eq!(fallback_title(120, 3, 42.0), "🏃‍♀️99+ ✨3 🔥42/s");
     }
 }

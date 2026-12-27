@@ -8,7 +8,7 @@
 
 ```
 ┌─────────────────────┐
-│ 🦆  ▶2 ⚙1          │  ← 第一行：运行中会话数 + 后台任务数
+│ 🦆  🏃‍♀️2 ✨1        │  ← 第一行：运行中会话数 + 后台任务数
 │     🔥1.2k/s        │  ← 第二行：token 总吞吐（in+out tok/s）
 └─────────────────────┘
 ```
@@ -27,11 +27,11 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
 
 | 段 | 含义 | 来源 |
 |---|---|---|
-| `▶N` | 运行中**去重会话数**（主回合/侧问/子代理同属一个 sid 只算一个；含占着发送闸门的 `_TURN_TASKS`；parked 等应答沿用 badge 既有语义） | `badge.running_session_ids()`（`live_running_turns` 活性验证读 + `_TURN_TASKS` + `side_question._ACTIVE`） |
-| `⚙N` | 后台任务数（`bg_run` registry `status=running`，**含 detached**） | `badge._running_tasks()`（registry 异常兜底 0） |
+| `🏃‍♀️N` | 运行中**去重会话数**（主回合/侧问/子代理同属一个 sid 只算一个；含占着发送闸门的 `_TURN_TASKS`；parked 等应答沿用 badge 既有语义） | `badge.running_session_ids()`（`live_running_turns` 活性验证读 + `_TURN_TASKS` + `side_question._ACTIVE`） |
+| `✨N` | 后台任务数（`bg_run` registry `status=running`，**含 detached**） | `badge._running_tasks()`（registry 异常兜底 0） |
 | `🔥N/s` | **in + out 总 token 吞吐**：最近 10s 窗口内的真实模型调用 token 总量 / 10s。每个样本按调用实际墙钟区间 `[ts-耗时, ts]` 均匀摊开（耗时取 `timing.total_ms`，缺省 `latency_ms`），只累计与窗口重叠的部分，**并发的多个会话自然叠加**；跳过合成行（`context_baseline`） | 新模块 `token_rate.py`（内存滚动窗口，`usage_store.record` 喂样本） |
 
-- 空闲**保留 0**：显示 `▶0 ⚙0` / `🔥0/s`（不是隐藏数字）。
+- 空闲**保留 0**：显示 `🏃‍♀️0 ✨0` / `🔥0/s`（不是隐藏数字）。
 - 仅在模型请求结束后获得用量。窗口中的速率是按耗时分摊的估算值，长请求完成前不计入。
 - 计数 ≥100 封顶 `99+`；速率 <1000 取整、<10000 一位小数 `k`、≥10000 整数 `k`；无样本 10s 后归 0。
 - `/api/badge` 新增 `running_sessions` / `running_tasks` / `tok_s`；新壳对老 sidecar 用
@@ -39,10 +39,15 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
 
 ## 外观与刷新
 
-- **颜色和字号**  保留彩色 🔥，文字采用 9pt，深色菜单栏用亮黄，浅色菜单栏用深琥珀。
+- **颜色和字号**  保留彩色 emoji（🏃‍♀️ / ✨ / 🔥），文字采用 9pt，深色菜单栏用白色，浅色菜单栏用黑色。
   外观检测 `tray_label::is_dark_appearance()`（`NSApp.effectiveAppearance`）。
 - **主题切换**：每次轮询 tick 都重新检查外观并重绘（内容 key 不变则跳过 AppKit 更新）；
   轮询节奏：活跃（有运行会话/任务或 tok_s>0）1s，空闲 2s → 主题切换最迟 2s（活跃时 1s）内生效。
+- **对齐与固定宽度**（2026-12-27）：两行按真实栅格墨迹框对齐——左边缘都落在同一
+  列（duck 槽 + 间距 = 24pt），两行整块在 22pt 内垂直居中、行间 1pt；图标总宽度按
+  最宽取样文案（`🏃‍♀️99+ ✨99+` / `🔥999k/s`）固定，数字变化时 menubar 项不抖动。
+  彩色 emoji（含 ZWJ 序列 `🏃‍♀️`）的侧边距/高度与普通字形不同，CoreText 的
+  typographic/glyph-path bounds 测不准，所以对齐用的是临时位图 rasterize 后的像素框。
 - 仅渲染结果变化才调用 `set_icon`，避免闪烁。
 - 轮询保持在 badge 线程；所有 AppKit 调用经 `run_on_main_thread`。
 
@@ -51,12 +56,12 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
 原 `tray_anim` 每 170ms `set_icon` 换帧表达「running」，会覆盖两行标签位图。
 两行标签接管图标后：进入标签模式时 `tray_anim::cancel()`（世代 +1，不恢复默认图标）
 终止描边线程；仅当位图渲染失败走单行 title 回退时才继续用 `tray_anim::start/stop`。
-运行态由 `▶N` / `⚙N` 数字本身表达（后续如需「呼吸点」再在 `tray_label` 里加慢帧）。
+运行态由 `🏃‍♀️N` / `✨N` 数字本身表达（后续如需「呼吸点」再在 `tray_label` 里加慢帧）。
 
 ## 回退
 
 - 位图渲染失败 / `default_window_icon` 缺失 / 非 macOS：退回单行 title
-  `▶N ⚙N 🔥N/s`（仍保留 0），并恢复原 `tray_anim` 描边逻辑。
+  `🏃‍♀️N ✨N 🔥N/s`（仍保留 0），并恢复原 `tray_anim` 描边逻辑。
 - 老 sidecar 缺新字段：新指标按 0 显示，不报错（`needs`/`running` 仍严格校验）。
 
 ## 代码落点
