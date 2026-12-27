@@ -146,8 +146,15 @@ class TaskRegistry:
     def start(self) -> None:
         """lifespan 启动：载入索引 + detached 认领 + 起 reaper。"""
         records = store.read_index()
-        store.startup_migrate(records)
+        changed = store.startup_migrate(records)
         self._adopt_detached(records)
+        if changed:
+            try:
+                from ..lastwords import REASON_RUNNING, record_background_tasks
+
+                record_background_tasks({tid: records[tid] for tid, _ in changed}, REASON_RUNNING)
+            except Exception:
+                _log.exception("tasks_lastwords_failed")
         with self._lock:
             self._tasks.clear()
             for tid, rec in records.items():

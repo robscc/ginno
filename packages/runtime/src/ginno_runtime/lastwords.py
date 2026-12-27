@@ -213,6 +213,70 @@ def note_local_progress(session_id: str, turn_id: str, event: str, data: dict) -
             tools[call_id] = data["name"]
 
 
+def record_background_tasks(records: dict[str, dict], reason: str, fingerprint_old: str = "") -> int:
+    """按原会话合并本次重启涉及的任务。启动对账也调用，覆盖强杀和 WAL 节流窗口。"""
+    from . import server_shared as shared
+    from .exec_access import MOUNT_KEY
+    from .service_tier import local_chat
+    from .session_meta import _find_meta, is_readonly_sync_copy
+    from .tasks import store
+
+    groups: dict[str, list[str]] = {}
+    for tid, rec in records.items():
+        if not isinstance(rec, dict) or not rec.get("notify", True):
+            continue
+        sid = rec.get("origin_session")
+        if not isinstance(sid, str) or not sid or Path(sid).name != sid or sid == "_marker":
+            continue
+        if reason != REASON_RUNNING and rec.get("status") != store.STATUS_RUNNING:
+            continue
+        groups.setdefault(sid, []).append(tid)
+
+    count = 0
+    for sid, ids in groups.items():
+        try:
+            session = shared._SESSIONS.get(sid)
+            if session:
+                slug = session.get("project_slug")
+            else:
+                found = _find_meta(sid)
+                if not found:
+                    continue
+                session, slug = found
+            if not local_chat(session) or session.get(MOUNT_KEY) or is_readonly_sync_copy(session):
+                continue
+            with _WRITE_LOCK:
+                path = _path(sid)
+                old = _read_object(path)
+                if old and (old.get("terminal") or old.get("failed_recovery_id") or _receipt_for_snapshot(old)):
+                    continue
+                if sid in shared._RUNNING_TURNS:
+                    # 活跃回合由自己的快照负责，禁止覆盖刚开始的回合。
+                    continue
+                if reason == REASON_RUNNING and not old and all(
+                    records[tid]["status"] == store.STATUS_RUNNING for tid in ids
+                ):
+                    continue
+                snap = old or {
+                    "session_id": sid, "project": slug, "reason": reason,
+                    "fingerprint_old": fingerprint_old, "ts": time.time(),
+                    "turn_id": f"bg-{uuid.uuid4().hex}", "background_only": True,
+                    "last_agent_message": "", "running_tools": [], "bg_interrupted": [],
+                }
+                snap["bg_tasks"] = sorted(set(snap.get("bg_tasks", [])) | set(ids))
+                if reason == REASON_RUNNING:
+                    # 仅认领时读到退出码的任务缺少正常完成通知。
+                    snap["bg_finished"] = [tid for tid in ids if records[tid]["status"] == store.STATUS_FINISHED]
+                if snap.get("background_only"):
+                    snap["user_request_head"] = "后台任务 " + ", ".join(snap["bg_tasks"])
+                _write_atomic(path, snap)
+                if snap.get("background_only"):
+                    count += 1
+        except Exception:
+            _log.exception("lastwords_background_failed session=%s", sid)
+    return count
+
+
 def write_lastwords(
     reason: str,
     *,
@@ -220,7 +284,7 @@ def write_lastwords(
     sessions: dict[str, str] | None = None,
     messages_for=None,
 ) -> int:
-    """遍历活跃 turn 写遗言，返回写入条数（活跃 session 数）。
+    """为活跃回合和仅有后台任务的会话写遗言，返回会话数。
 
     ``sessions`` 缺省取 ``server_shared._RUNNING_TURNS``（session_id →
     turn_id）；``messages_for`` 可注入消息加载器（测试用）。无活跃 turn
@@ -281,6 +345,10 @@ def write_lastwords(
                     count += 1
         except Exception:  # noqa: BLE001 — 单 session 失败不拖累其余
             _log.exception("lastwords_write_failed session=%s", sid)
+    if sessions is None and reason in EXPLICIT_REASONS:
+        from .tasks import store
+
+        count += record_background_tasks(store.read_index(), reason, fingerprint_old)
     if not count and reason in (REASON_DEV_SWAP, REASON_SIGNAL):
         try:
             _write_atomic(
@@ -761,6 +829,11 @@ async def recover_lastwords() -> int:
             async with lock:
                 if not _same_snapshot(snap):
                     continue
+                reconcile_bg_tasks(snap)
+                if snap.get("background_only") and not (snap.get("bg_interrupted") or snap.get("bg_finished")):
+                    # 存活的任务由 registry 接管，完成时走原通知，避免重复唤醒。
+                    _drop_candidate(snap)
+                    continue
                 subagent = is_subagent_session(session)
                 if subagent and subagent_recovery_blocked(sid):
                     await _finish_recovery(snap, "stale")
@@ -773,7 +846,6 @@ async def recover_lastwords() -> int:
                     continue
                 if shared.turn_gate_busy(sid):
                     continue
-                reconcile_bg_tasks(snap)
                 remote = bool(remote_peer_of(session))
                 snap["remote"] = remote
                 prior_status = prior.get("status")

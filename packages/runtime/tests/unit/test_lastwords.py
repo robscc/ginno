@@ -1340,3 +1340,118 @@ def test_startup_scan_leaves_current_turn_snapshot_untouched(monkeypatch, calls)
     lastwords.drop_lastwords("prior-turn")
     assert _kept() == ([(sid, "running")] if calls else [])
     assert path.exists() is bool(calls)
+
+
+@pytest.mark.parametrize("graceful", [True, False])
+async def test_background_only_recovery(monkeypatch, isolated_home, graceful):
+    from ginno_runtime.tasks import store
+    from ginno_runtime.tasks.registry import TaskRegistry
+
+    sid = "s-idle"
+    graph = FakeGraph()
+    session = _fake_session(sid, graph)
+    monkeypatch.setitem(server_shared._SESSIONS, sid, session)
+    monkeypatch.setattr("ginno_runtime.api.sessions._ensure_session", lambda key: session)
+    monkeypatch.setattr(lastwords, "mode", lambda: "notify")
+    records = {
+        tid: {"id": tid, "origin_session": sid, "status": "running", "command": "secret",
+              "notify": tid != "t_quiet", "detached": tid == "t_done"}
+        for tid in ("t_a", "t_b", "t_done", "t_quiet", "t_old")
+    }
+    records["t_old"]["status"] = "interrupted"
+    store.write_index(records)
+    store.task_dir("t_done").mkdir(parents=True)
+    store.exit_code_path("t_done").write_text("7")
+    if graceful:
+        assert lastwords.write_lastwords("dev-swap") == 1
+        assert lastwords.write_lastwords("signal") == 1
+    registry = TaskRegistry()
+    registry.start()
+    try:
+        assert await lastwords.recover_lastwords() == 0
+        pending = lastwords.pending_resume_snapshot(sid)
+        assert pending["background_only"]
+        assert pending["bg_interrupted"] == ["t_a", "t_b"]
+        assert pending["bg_finished"] == ["t_done"]
+        assert pending["bg_tasks"] == []
+        assert "secret" not in json.dumps(pending)
+        assert "t_done" in lastwords.render_continuation(pending)
+        assert lastwords.list_pending()[0]["bg_interrupted"] == 2
+        assert lastwords.dismiss_pending(sid)["ok"]
+        assert not lastwords.consume_lastwords()
+    finally:
+        await registry.stop_all()
+
+
+async def test_background_merges_into_short_turn_once(monkeypatch, isolated_home):
+    from ginno_runtime.tasks import store
+
+    sid = "s-short"
+    session = _fake_session(sid, FakeGraph())
+    monkeypatch.setitem(server_shared._SESSIONS, sid, session)
+    monkeypatch.setattr("ginno_runtime.api.sessions._ensure_session", lambda key: session)
+    monkeypatch.setattr(lastwords, "mode", lambda: "auto")
+    calls = []
+
+    async def resume(session, snap):
+        calls.append(snap)
+        return "completed"
+
+    monkeypatch.setattr(lastwords, "_run_lastwords_turn", resume)
+    _write_valid(sid, turn_id="original", effort={"started_at": time.time(), "tool_calls": 1})
+    records = {"t_new": {"origin_session": sid, "status": "interrupted"}}
+    store.write_index(records)
+    lastwords.record_background_tasks(records, lastwords.REASON_RUNNING)
+    assert await lastwords.recover_lastwords() == 1
+    assert await lastwords.recover_lastwords() == 0
+    assert len(calls) == 1
+    assert calls[0]["turn_id"] == "original"
+    assert calls[0]["bg_interrupted"] == ["t_new"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "off"])
+async def test_background_auto_uses_only_new_interruptions(monkeypatch, isolated_home, mode):
+    from ginno_runtime.tasks import store
+    from ginno_runtime.tasks.registry import TaskRegistry
+
+    sid = "s-background"
+    monkeypatch.setattr("ginno_runtime.session_meta._find_meta", lambda key: ({"id": key}, "default"))
+    monkeypatch.setattr("ginno_runtime.api.sessions._ensure_session", lambda key: _fake_session(key, FakeGraph()))
+    monkeypatch.setattr(lastwords, "mode", lambda: mode)
+    calls = []
+
+    async def resume(session, snap):
+        calls.append(lastwords.render_continuation(snap))
+        return "completed"
+
+    monkeypatch.setattr(lastwords, "_run_lastwords_turn", resume)
+    store.write_index({"t_once": {"id": "t_once", "origin_session": sid, "status": "running"}})
+    for _ in range(2):
+        registry = TaskRegistry()
+        registry.start()
+        try:
+            await lastwords.recover_lastwords()
+        finally:
+            await registry.stop_all()
+    assert not lastwords.list_pending()
+    assert not lastwords.consume_lastwords()
+    if mode == "auto":
+        assert len(calls) == 1
+        assert "t_once" in calls[0] and "先问用户" in calls[0] and "不要重放主回合" in calls[0]
+    else:
+        assert not calls
+
+
+async def test_surviving_background_task_keeps_normal_notification(monkeypatch, isolated_home):
+    from ginno_runtime.tasks import store
+
+    sid = "s-adopted"
+    graph = FakeGraph()
+    session = _fake_session(sid, graph)
+    monkeypatch.setitem(server_shared._SESSIONS, sid, session)
+    monkeypatch.setattr("ginno_runtime.api.sessions._ensure_session", lambda key: session)
+    monkeypatch.setattr(lastwords, "mode", lambda: "notify")
+    store.write_index({"t_live": {"origin_session": sid, "status": "running", "detached": True}})
+    assert lastwords.write_lastwords("signal") == 1
+    await lastwords.recover_lastwords()
+    assert not graph.updates and not lastwords.list_pending() and not lastwords.consume_lastwords()

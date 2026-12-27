@@ -145,7 +145,7 @@ def _bg_tasks_by_status(session_id: str, *, running: bool) -> list[str]:
         return sorted(
             tid
             for tid, rec in idx.items()
-            if rec.get("origin_session") == session_id and rec.get("status") == want
+            if rec.get("origin_session") == session_id and rec.get("status") == want and rec.get("notify", True)
         )
     except Exception:  # noqa: BLE001 — best effort
         return []

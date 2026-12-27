@@ -64,6 +64,8 @@ def _worth_restoring(snap: dict) -> bool:
     - 显式优雅关闭（dev-swap/signal）门槛减半（向上取整）：明确的
       重启场景更值得恢复。
     """
+    if snap.get("bg_tasks"):
+        return True
     eff = snap.get("effort")
     if not isinstance(eff, dict) or not eff:
         return True
@@ -186,7 +188,7 @@ def reconcile_bg_tasks(snap: dict) -> None:
     提示收割一次，不静默吞掉可能在跑的任务。
     """
     bg = snap.get("bg_tasks") or []
-    if not bg and not (snap.get("bg_interrupted") or []):
+    if not bg and not snap.get("bg_interrupted") and not snap.get("bg_finished"):
         return
     try:
         from .tasks import store as task_store
@@ -200,35 +202,20 @@ def reconcile_bg_tasks(snap: dict) -> None:
         )
         snap["bg_tasks_unknown"] = True
         return
-    live = [
-        t
-        for t in bg
-        if str((idx.get(str(t)) or {}).get("status") or "") == task_store.STATUS_RUNNING
-    ]
-    if len(live) != len(bg):
-        _log.info(
-            "lastwords_bg_reconciled session=%s kept=%d dropped=%d",
-            snap.get("session_id"),
-            len(live),
-            len(bg) - len(live),
-        )
-    snap["bg_tasks"] = live
-    # interrupted 列表同样实时核对（2026-11-16）：仍 interrupted 的才提示重跑；
-    # 已被认领/重跑成别的状态就移除，避免提示用户去重跑一个已在跑的任务。
-    dead = snap.get("bg_interrupted") or []
-    if dead:
-        still = [
-            t
-            for t in dead
-            if str((idx.get(str(t)) or {}).get("status") or "")
-            == task_store.STATUS_INTERRUPTED
-        ]
-        if len(still) != len(dead):
-            _log.info(
-                "lastwords_bg_interrupted_reconciled session=%s kept=%d dropped=%d",
-                snap.get("session_id"), len(still), len(dead) - len(still),
-            )
-        snap["bg_interrupted"] = still
+    snap.pop("bg_tasks_unknown", None)
+    live, dead, finished = [], [], []
+    for tid in dict.fromkeys([*bg, *snap.get("bg_interrupted", []), *snap.get("bg_finished", [])]):
+        rec = idx.get(tid) or {}
+        if rec.get("origin_session") not in (None, snap.get("session_id")) or not rec.get("notify", True):
+            continue
+        status = rec.get("status")
+        if status == task_store.STATUS_RUNNING and tid in bg:
+            live.append(tid)
+        elif status == task_store.STATUS_INTERRUPTED:
+            dead.append(tid)
+        elif status == task_store.STATUS_FINISHED and tid in snap.get("bg_finished", []):
+            finished.append(tid)
+    snap.update(bg_tasks=live, bg_interrupted=dead, bg_finished=finished)
 
 
 def render_band(snap: dict) -> str:
@@ -245,6 +232,8 @@ def render_band(snap: dict) -> str:
         bg_note = f" · 后台任务 {len(bg)} 个可收割(bg_logs{suffix})"
     dead = snap.get("bg_interrupted") or []
     dead_note = f" · {len(dead)} 个后台任务被中断(可重跑)" if dead else ""
+    if snap.get("bg_finished"):
+        bg_note += f" · {len(snap['bg_finished'])} 个后台任务已结束，可查看日志"
     return f"[lastwords] {reason} 重启恢复：{summary}{fp_note}{bg_note}{dead_note}"
 
 
@@ -260,6 +249,13 @@ def render_continuation(snap: dict) -> str:
         f"原始请求：{head or '（快照缺失）'}",
         f"最后进展：{agent or '（尚无回复）'}",
     ]
+    if snap.get("background_only"):
+        lines = [
+            "[lastwords] 重启后核对以下后台任务。主回合已经结束，仅检查任务状态和日志，"
+            "报告结果及未完成部分。不要重放主回合或自行重跑命令。",
+        ]
+    if snap.get("bg_finished"):
+        lines.append(f"重启期间已结束的任务 {', '.join(snap['bg_finished'])}，用 bg_logs 核对结果。")
     if bg:
         lines.append(
             f"后台任务 {', '.join(map(str, bg))} 可能仍在跑或已结束，用 bg_logs 收割结果。"
@@ -268,7 +264,7 @@ def render_continuation(snap: dict) -> str:
     if dead:
         lines.append(
             f"另有 {len(dead)} 个后台任务被本次重启中断（{', '.join(map(str, dead))}）："
-            "它们**已不在运行**，需要时先问用户是否重跑，不要擅自重启。"
+            "本地监控已不在运行，先用 bg_logs 核对进度和外部执行结果，需要时先问用户是否重跑，不要擅自重启。"
         )
     if snap.get("task_brief"):
         from .subagent_scheduler.task_recovery import append_task_context
