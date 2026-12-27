@@ -77,7 +77,7 @@ async def test_spawn_failure_and_retry_same_object(monkeypatch):
     reg = TaskRegistry()
     proc = Mock(pid=123, poll=Mock(return_value=None))
     monkeypatch.setattr(reg, "_popen", lambda t: setattr(t, "proc", proc))
-    monkeypatch.setattr(reg, "_read_pipe", lambda t: None)
+    monkeypatch.setattr(reg, "_read_pipe", lambda task, stream: None)
     monkeypatch.setattr(reg, "_emit_event", Mock())
     rec = reg.spawn(command="fake", title="test", cwd=None, origin_session="a", origin_turn="past")
     row, = held.resources("a")

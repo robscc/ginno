@@ -3,7 +3,8 @@
 每个任务 = Popen + 一个 reader 线程（spool 落盘 + watch 行匹配）+ reaper
 轮询（退出/超时/detached 认领/watch 事件投递）。进程语义：
 
-- 普通（默认）：sidecar 子进程，app 退出即死，重启对账标 interrupted（D4）。
+- 热更新：有会话归属的本地 shell 用 FIFO 交接，保留原进程和日志（tasks/swap.py）。
+- 普通退出：清理 shell 进程组，重启对账标 interrupted（D4）。
 - detached（P2）：start_new_session 独立进程组 + wrapper 把退出码落盘到
   exit_code 文件；sidecar 死后进程继续跑，重启按 exit 文件/pid 存活认领。
 
@@ -17,6 +18,7 @@ import asyncio
 import logging
 import os
 import queue
+import select
 import signal
 import subprocess
 import threading
@@ -26,7 +28,7 @@ from typing import Any
 
 from ..held_resources import Lease
 from . import origin as task_origin
-from . import store
+from . import store, swap
 
 _log = logging.getLogger("ginno.tasks")
 
@@ -107,6 +109,7 @@ class Task:
         self.lease: Lease | None = None
         self.proc: subprocess.Popen | None = None
         self.reader: threading.Thread | None = None
+        self.transfer = threading.Event()
         self.watches: list[_WatchState] = []
         if record.get("healthy_pattern"):
             self.watches.append(_WatchState(record["healthy_pattern"], "healthy", False))
@@ -147,6 +150,27 @@ class TaskRegistry:
         """lifespan 启动：载入索引 + detached 认领 + 起 reaper。"""
         records = store.read_index()
         changed = store.startup_migrate(records)
+        streams = {}
+        for tid, _ in changed:
+            rec = records[tid]
+            handoff = rec.pop("swap_pending", False)
+            if not rec.get("swap_token") or not (handoff or rec.get("detached")):
+                continue
+            rec["adoptable"] = False
+            try:
+                stream = swap.attach(rec)
+                if stream is not None:
+                    streams[tid] = stream
+                    rec.update(status=store.STATUS_RUNNING, ended_at=None, interrupted_note="")
+            except OSError:
+                _log.exception("task_reattach_failed task=%s", tid)
+            if tid not in streams:
+                # A very short command can finish before its owner changes.
+                try:
+                    rec.update(status=store.STATUS_FINISHED, exit_code=int(store.exit_code_path(tid).read_text()))
+                except (ValueError, OSError):
+                    rec["interrupted_note"] = "task handoff unavailable"
+            store.write_meta(tid, rec)
         self._adopt_detached(records)
         if changed:
             try:
@@ -160,7 +184,13 @@ class TaskRegistry:
             for tid, rec in records.items():
                 if rec.get("status") == store.STATUS_RUNNING:
                     t = Task(rec)
-                    t.adopted = bool(rec.get("detached"))
+                    t.adopted = bool(rec.get("detached")) or tid in streams
+                    if tid in streams:
+                        for watch, fired in zip(t.watches, rec.get("watch_fired", [])):
+                            watch.fired = fired
+                        t.watch_events = rec.get("watch_events", 0)
+                        t.last_watch_at = rec.get("last_watch_at", 0.0)
+                        self._start_reader(t, streams[tid])
                     self._tasks[tid] = t
                     if t.adopted:
                         self._track_shell(t)
@@ -211,10 +241,47 @@ class TaskRegistry:
             store.write_meta(tid, rec)
         store.write_index(records)
 
+    def _handoff(self, tasks: list[Task]) -> list[Task]:
+        """Stop old readers before publishing the handoff to a new runtime."""
+        leaving = []
+        for task in tasks:
+            rec = task.record
+            if not rec.get("swap_token") or rec["status"] != store.STATUS_RUNNING or task.pending_stop:
+                continue
+            try:
+                swap.set_owner(store.task_dir(rec["id"]), "swap")
+                task.transfer.set()
+                leaving.append(task)
+            except OSError:
+                _log.exception("task_handoff_failed task=%s", rec["id"])
+        if not leaving:
+            return tasks
+        with self._lock:
+            records = store.read_index()
+            for task in leaving:
+                if task.reader:
+                    task.reader.join(timeout=0.5)
+                    if task.reader.is_alive():
+                        continue
+                rec = task.record
+                rec.update(swap_pending=True, watch_fired=[w.fired for w in task.watches],
+                           watch_events=task.watch_events, last_watch_at=task.last_watch_at)
+                records[rec["id"]] = rec
+            store.write_index(records)
+        return [t for t in tasks if not t.record.get("swap_pending")]
+
     async def stop_all(self) -> None:
-        """lifespan 关闭：全体 SIGTERM，宽限后 SIGKILL（D4：子进程随 sidecar 死）。"""
+        """热切换交接本地 shell，其余任务和常规退出仍走进程组清理。"""
         with self._lock:
             tasks = list(self._tasks.values())
+        if self._reaper:
+            self._reaper.cancel()
+            self._reaper = None
+        if swap.requested():
+            try:
+                tasks = self._handoff(tasks)
+            except OSError:
+                _log.exception("tasks_handoff_failed")
         workers = list(self._external.values())
         handoffs = list(self._shell_handoffs.values())
         for worker in workers:
@@ -222,20 +289,22 @@ class TaskRegistry:
         for stop, _ in handoffs:
             stop.set()
         for t in tasks:
-            if t.record.get("source") not in {"mcp", "shell_handoff"}:
-                self._signal(t, signal.SIGTERM)
+            if t.record["status"] != store.STATUS_RUNNING or t.record.get("source") in {"mcp", "shell_handoff"}:
+                continue
+            self._signal(t, signal.SIGTERM)
         await asyncio.gather(*workers, *(worker for _, worker in handoffs), return_exceptions=True)
         deadline = time.time() + STOP_GRACE_S
         for t in tasks:
             remaining = max(0.0, deadline - time.time())
+            if t.adopted and t.record.get("swap_token") and t.reader and t.record["status"] == store.STATUS_RUNNING:
+                t.reader.join(timeout=remaining)
+                if t.reader.is_alive():
+                    self._signal(t, signal.SIGKILL)
             if t.proc is not None:
                 try:
                     t.proc.wait(timeout=remaining)
                 except subprocess.TimeoutExpired:
                     self._signal(t, signal.SIGKILL)
-        if self._reaper:
-            self._reaper.cancel()
-            self._reaper = None
         self.started = False
         _log.info("tasks_registry_stopped")
 
@@ -312,7 +381,7 @@ class TaskRegistry:
                 return
             if record.get("source") == "shell_handoff":
                 self._shell_handoffs[tid][0].set()
-            elif task.proc is not None and task.proc.poll() is None:
+            elif (task.proc is not None and task.proc.poll() is None) or (task.adopted and record.get("swap_token")):
                 task.pending_stop = "user"
                 self._signal_stop(task)
             # A signal/event is a request. Only the collector or reaper confirms exit.
@@ -325,7 +394,7 @@ class TaskRegistry:
                 raise
 
         task.lease = Lease(owner, "shell", tid, stop_owned)
-        if task.adopted:
+        if task.adopted and not record.get("swap_token"):
             task.lease.fail("重启后只剩进程号，无法核实所有权。请在任务面板核对进程。", retry=False)
 
     def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
@@ -428,10 +497,7 @@ class TaskRegistry:
             records[task_id] = record
             store.write_index(records)
             store.write_meta(task_id, record)
-        task.reader = threading.Thread(
-            target=self._read_pipe, args=(task,), name=f"task-{task_id}", daemon=True
-        )
-        task.reader.start()
+        self._start_reader(task, task.proc.stdout)
         _log.info(
             "task_spawned task=%s pid=%s detached=%s session=%s cmd=%r",
             task_id, record["pid"], detached, origin_session, command[:120],
@@ -439,10 +505,13 @@ class TaskRegistry:
         return dict(record)
 
     def _popen(self, task: Task) -> None:
+        from ..tools.sandbox import SandboxUnavailable, sandbox_root, wrap_argv
+
         rec = task.record
         shell = _user_shell()
         cmd_text = rec["command"]
-        if rec.get("detached"):
+        transferable = os.name == "posix" and bool(rec.get("origin_session")) and not sandbox_root()
+        if rec.get("detached") and not transferable:
             # P2：wrapper 落盘退出码（sidecar 死后进程继续，退出码不丢）。
             # 必须用 subshell 而非 brace group——用户命令里的 ``exit`` 在
             # brace group 里会退出整个 shell、跳过 printf（首轮单测踩中）；
@@ -457,35 +526,39 @@ class TaskRegistry:
             stderr=subprocess.STDOUT,
             text=False,
             cwd=rec.get("cwd") or None,
+            start_new_session=True,
         )
-        if rec.get("detached"):
-            kwargs["start_new_session"] = True
-        else:
+        if not rec.get("detached") and not transferable:
             # 反孤儿化（2026-11-04）：非 detached 也独立进程组——stop/stop_all
             # 可安全 killpg 整棵命令树（此前只 SIGTERM 顶层 shell，`a && b`
             # 的孙进程漏杀）；看守 wrapper 兜底 sidecar 被 SIGKILL 的场景。
             # detached 不加 wrapper——活过 sidecar 是它的设计行为（退出码落盘）。
-            kwargs["start_new_session"] = True
             cmd_text = _WATCHDOG_PREFIX + cmd_text
             kwargs["env"] = {**os.environ, **_sidecar_pid_env()}
         # 入站 A2A 沙箱：bg_run 与 bash 一样跑任意 shell，但 guard 把它归为
         # agent_op（非 shell），此前完全绕过沙箱 → 第三个逃逸口。
         # 在进程派生层统一包 bwrap，覆盖 bg_run 及其 detached/watchdog 变体。
         # 非入站上下文原样返回，桌面端零影响；要求沙箱但不可用 → fail-closed。
-        from ..tools.sandbox import SandboxUnavailable, wrap_argv
-
-        _argv = [shell, "-lc", cmd_text]
         try:
-            _argv = wrap_argv(_argv, kwargs.get("cwd"))
-        except SandboxUnavailable as _sbx:
-            raise RuntimeError(f"sandbox required but unavailable: {_sbx}") from _sbx
-        task.proc = subprocess.Popen(_argv, **kwargs)
+            argv = wrap_argv([shell, "-lc", cmd_text], kwargs.get("cwd"))
+        except SandboxUnavailable as exc:
+            raise RuntimeError(f"sandbox required but unavailable: {exc}") from exc
+        if transferable:
+            task.proc = swap.spawn(rec, argv, **kwargs)
+        else:
+            task.proc = subprocess.Popen(argv, **kwargs)
 
     # ------------------------------------------------------------------ #
     # reader thread
     # ------------------------------------------------------------------ #
 
-    def _read_pipe(self, task: Task) -> None:
+    def _start_reader(self, task: Task, stream) -> None:
+        task.reader = threading.Thread(
+            target=self._read_pipe, args=(task, stream), name=f"task-{task.record['id']}", daemon=True
+        )
+        task.reader.start()
+
+    def _read_pipe(self, task: Task, stream) -> None:
         """排空管道 → spool 追加 + watch 行匹配。进程退出后由 reaper 收尾。
 
         必须用 os.read 而非 BufferedReader.read(n)：后者攒满 n 字节或 EOF
@@ -493,11 +566,24 @@ class TaskRegistry:
         实测踩中）。os.read 有多少返回多少，行匹配即时。"""
         rec = task.record
         buf = b""
-        assert task.proc is not None and task.proc.stdout is not None
         try:
-            fd = task.proc.stdout.fileno()
-            while True:
+            fd = stream.fileno()
+            poller = None
+            if rec.get("swap_token"):
+                poller = select.poll()
+                poller.register(fd, select.POLLIN)
+                if task.adopted and task.watches:
+                    # Continue matching an incomplete line already written to the spool.
+                    try:
+                        with store.log_path(rec["id"]).open("rb") as log:
+                            log.seek(max(0, os.fstat(log.fileno()).st_size - 65536))
+                            buf = log.read().rsplit(b"\n", 1)[-1]
+                    except FileNotFoundError:
+                        pass
+            while not task.transfer.is_set():
                 try:
+                    if poller is not None and not poller.poll(100):
+                        continue
                     chunk = os.read(fd, 16384)
                 except OSError:
                     break
@@ -520,6 +606,8 @@ class TaskRegistry:
                                 break
         except Exception:  # noqa: BLE001 — reader 死不能拖垮进程，reaper 兜底
             _log.exception("task_reader_failed task=%s", rec["id"])
+        finally:
+            stream.close()
 
     # ------------------------------------------------------------------ #
     # reaper
@@ -569,11 +657,23 @@ class TaskRegistry:
                     if t.pending_stop == "timeout"
                     else store.STATUS_FINISHED
                 )
+                if t.adopted and t.record.get("swap_token") and exit_code is None and not t.pending_stop:
+                    status = store.STATUS_INTERRUPTED
                 self._finalize(t, status, exit_code)
             else:
                 self._drain_watch_events(t, inject=True)
 
     def _poll_exit(self, t: Task) -> tuple[bool, int | None]:
+        if t.adopted and t.record.get("swap_token"):
+            try:
+                code = int(store.exit_code_path(t.record["id"]).read_text())
+            except (OSError, ValueError):
+                if t.reader and t.reader.is_alive():
+                    return False, None
+                return not swap.owns_group(t.record), None
+            if t.reader:
+                t.reader.join(timeout=2)
+            return True, code
         if t.adopted:
             # 认领的 detached 进程：非子进程不能 waitpid——exit 文件优先，
             # pid 消失次之（SIGKILL 不会有 exit 文件，退出码未知）。
@@ -676,6 +776,8 @@ class TaskRegistry:
             "task_finalized task=%s status=%s exit=%s dur=%s",
             rec["id"], status, exit_code, rec["dur"],
         )
+        if rec.get("swap_token"):
+            (store.task_dir(rec["id"]) / "stream").unlink(missing_ok=True)
         self._emit_event(t, status)
 
     # ------------------------------------------------------------------ #
@@ -688,6 +790,10 @@ class TaskRegistry:
         # send_signal 顶层 shell，`a && b` 复合命令的孙进程漏杀。pid 缺失
         # （极旧记录）回退只杀进程本体。
         try:
+            if t.adopted and t.record.get("swap_token"):
+                if swap.owns_group(t.record):
+                    os.killpg(t.record["pid"], sig)
+                return
             if t.record.get("pid"):
                 os.killpg(os.getpgid(int(t.record["pid"])), sig)
             elif t.proc is not None:
@@ -704,7 +810,7 @@ class TaskRegistry:
         # 分支会先 poll；这里只负责升级信号）。
         def _escalate() -> None:
             time.sleep(STOP_GRACE_S)
-            if t.proc is not None and t.proc.poll() is None:
+            if (t.proc is not None and t.proc.poll() is None) or (t.adopted and t.record.get("swap_token")):
                 self._signal(t, signal.SIGKILL)
 
         threading.Thread(target=_escalate, daemon=True, name=f"task-stop-{t.record['id']}").start()

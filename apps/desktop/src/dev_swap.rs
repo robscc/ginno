@@ -43,6 +43,25 @@ fn override_dir(app: &tauri::AppHandle) -> PathBuf {
     ginno_home_path(app).join("dev-override")
 }
 
+// Only the tracked process being replaced by a swap may transfer shell jobs.
+// A pending state.json alone also exists while the user can still cancel.
+fn restart_for_swap(app: &tauri::AppHandle) {
+    let marker = override_dir(app).join("task-handoff.pid");
+    let pid = app
+        .try_state::<crate::sidecar::RuntimeProcess>()
+        .and_then(|state| {
+            let slot = state.child.lock().unwrap_or_else(|e| e.into_inner());
+            slot.as_ref().map(|rt| rt.child.id())
+        });
+    if let Some(pid) = pid {
+        if let Err(err) = std::fs::write(&marker, pid.to_string()) {
+            shell_log(app, &format!("dev-swap: task handoff unavailable: {err}"));
+        }
+    }
+    restart_sidecar(app);
+    let _ = std::fs::remove_file(marker);
+}
+
 fn state_path(app: &tauri::AppHandle) -> PathBuf {
     override_dir(app).join("state.json")
 }
@@ -221,7 +240,7 @@ pub(crate) fn run_finish(app: &tauri::AppHandle) -> DevSwapResult {
     shell_log(app, &format!("dev-swap: finishing swap to {sha}"));
     // The CLI already flipped the symlink before writing state=pending, so
     // restart_sidecar's spawn resolves through it onto the NEW bundle.
-    restart_sidecar(app);
+    restart_for_swap(app);
 
     // 新脚本把新 bundle 的 built_at 写进 state.json：与指纹一起严格比对，
     // 堵住「同一脏树连续构建指纹相同 → 验了 factory/旧 bundle 也算通过」
@@ -249,7 +268,7 @@ pub(crate) fn run_finish(app: &tauri::AppHandle) -> DevSwapResult {
     let rolled = match &old_target {
         Some(old) if override_dir(app).join(old).is_dir() => {
             if flip_link(app, old).is_ok() {
-                restart_sidecar(app);
+                restart_for_swap(app);
                 wait_fingerprint(
                     port,
                     old.split('.').next_back().unwrap_or(""),
@@ -274,7 +293,7 @@ pub(crate) fn run_finish(app: &tauri::AppHandle) -> DevSwapResult {
             "dev-swap: rollback failed — dropping override, factory bundle next",
         );
         let _ = std::fs::remove_file(link_path(app));
-        restart_sidecar(app);
+        restart_for_swap(app);
     }
     let mut st = read_state(app).unwrap_or(state);
     st["state"] = Value::from(if rolled {
