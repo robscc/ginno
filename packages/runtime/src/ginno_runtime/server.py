@@ -38,6 +38,57 @@ from .startup_tasks import (  # noqa: F401
 )
 
 
+_RUNTIME_OWNER_FILE = "runtime.lock.owner"
+
+
+def _write_runtime_owner(home) -> None:
+    """Record who holds ``runtime.lock`` next to the lock file (best-effort).
+
+    Phantom-runtime debugging (2026-12-27): a runtime that acquires the lock
+    outside the desktop shell's spawn path leaves no trace in
+    ``sidecar-stdio.log``; this owner file lets the next contender report the
+    holder's pid / ppid / shell_pid / start time in its "already in use"
+    error. Written atomically (tmp + os.replace) and deliberately NOT deleted
+    on exit — a crashed holder still leaves its last owner behind.
+    """
+    import json
+    import os
+    import time
+
+    info = {
+        "pid": os.getpid(),
+        "ppid": os.getppid(),
+        "shell_pid": os.environ.get("GINNO_SHELL_PID") or None,
+        "argv0": sys.argv[0] if sys.argv else "",
+        "started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime()),
+    }
+    try:
+        p = home / _RUNTIME_OWNER_FILE
+        tmp = home / f"{_RUNTIME_OWNER_FILE}.tmp"
+        tmp.write_text(json.dumps(info, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def _runtime_owner_summary() -> str:
+    """Best-effort one-line description of the lock holder (for error text)."""
+    import json
+
+    try:
+        raw = (paths.home() / _RUNTIME_OWNER_FILE).read_text(encoding="utf-8")
+        d = json.loads(raw)
+        if not isinstance(d, dict):
+            return "owner unknown"
+        return (
+            f"pid={d.get('pid')} ppid={d.get('ppid')} "
+            f"shell_pid={d.get('shell_pid')} started_at={d.get('started_at')} "
+            f"argv0={d.get('argv0')}"
+        )
+    except Exception:  # noqa: BLE001 — diagnostics must never mask the lock error
+        return "owner unknown"
+
+
 @contextmanager
 def _claim_runtime_home():
     """Hold the data directory until the runtime and its shims have shut down."""
@@ -60,7 +111,11 @@ def _claim_runtime_home():
         except OSError as exc:
             if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
                 raise
-            raise RuntimeError("Ginno runtime data directory is already in use. Set a separate GINNO_HOME.") from None
+            raise RuntimeError(
+                "Ginno runtime data directory is already in use "
+                f"({_runtime_owner_summary()}). Set a separate GINNO_HOME."
+            ) from None
+        _write_runtime_owner(home)
         yield
     finally:
         os.close(fd)
@@ -767,6 +822,18 @@ def main() -> None:
     # 单实例守卫先于一切（含 app/lifespan 构造——孤儿收编等共享状态操作
     # 都在 lifespan 里，绑定失败在他们之后才暴露；详见函数 docstring）。
     ensure_sole_runtime(port)
+    # 启动首行身份：幽灵 runtime 溯源（2026-12-27）。必须在任何请求之前落进
+    # sidecar.log —— 下次有进程绕过壳的 spawn 抢到 runtime.lock 时，从这一行
+    # 就能拿到它的 pid/ppid/argv0 锁定父进程（ppid 是关键）。
+    _ensure_turn_log()
+    _log.info(
+        "runtime_start pid=%s ppid=%s argv0=%s shell_pid=%s cwd=%s",
+        os.getpid(),
+        os.getppid(),
+        sys.argv[0] if sys.argv else "",
+        os.environ.get("GINNO_SHELL_PID") or "-",
+        os.getcwd(),
+    )
     # timeout_graceful_shutdown：SIGTERM 后对 in-flight 连接/任务的等待设 3s
     # 上限（uvicorn 默认无限等——2026-11-04 实锤：优雅关闭卡死在 "Waiting
     # for background tasks to complete"，壳的 SIGTERM-first 6s 预算每次等满才
