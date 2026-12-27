@@ -39,8 +39,13 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
 
 ## 外观与刷新
 
-- **颜色和字号**  保留彩色 emoji（🏃‍♀️ / ✨ / 🔥），文字采用 9pt，深色菜单栏用白色，浅色菜单栏用黑色。
-  外观检测 `tray_label::is_dark_appearance()`（`NSApp.effectiveAppearance`）。
+- **颜色和字号**  保留彩色 emoji（🏃‍♀️ / ✨ / 🔥），数字与符号采用 11pt Emphasized
+  System（加粗，2026-12-27 用户反馈 9pt 常规体「还是不明显」后上调），emoji 保持
+  9pt 常规字体（两行墨迹高度由 emoji 决定，11pt 加粗不影响行距与 22pt 内的上下留白；
+  11.5pt 起顶行会顶到菜单栏上缘，11pt 为当前上限）；深色菜单栏用白色，浅色菜单栏用黑色。
+  同一行内按字符分 run：ASCII（数字 / `+` / `/` / `.` / 空格）走加粗文本字体，其余
+  （emoji / 变体选择符 / ZWJ）走 emoji 字体。外观检测
+  `tray_label::is_dark_appearance()`（`NSApp.effectiveAppearance`）。
 - **主题切换**：每次轮询 tick 都重新检查外观并重绘（内容 key 不变则跳过 AppKit 更新）；
   轮询节奏：活跃（有运行会话/任务或 tok_s>0）1s，空闲 2s → 主题切换最迟 2s（活跃时 1s）内生效。
 - **对齐与固定宽度**（2026-12-27）：两行按真实栅格墨迹框对齐——左边缘都落在同一
