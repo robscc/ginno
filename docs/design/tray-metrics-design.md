@@ -51,9 +51,10 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
   （`NSApp.effectiveAppearance`）。
 - **主题切换**：每次轮询 tick 都重新检查外观并重绘（内容 key 不变则跳过 AppKit 更新）；
   轮询节奏：活跃（有运行会话/任务或 tok_s>0）1s，空闲 2s → 主题切换最迟 2s（活跃时 1s）内生效。
-- **对齐与固定宽度**（2026-12-27）：两行按真实栅格墨迹框对齐——左边缘都落在同一
+- **对齐与自适应宽度**（2026-12-27）：两行按真实栅格墨迹框对齐——左边缘都落在同一
   列（duck 槽 + 间距 = 24pt），两行整块在 22pt 内垂直居中、行间 1pt；图标总宽度按
-  最宽取样文案（`🏃‍♀️99+ ✨99+` / `🔥999k/s`）固定，数字变化时 menubar 项不抖动。
+  当前两行文案的 advance 宽度自适应（右留白 2pt），空闲态不会留大片空白，数字变多
+  再变宽；列宽用 advance 而非墨迹宽度，等宽数字下不随 0/1/2 的字形抖动。
   彩色 emoji（含 ZWJ 序列 `🏃‍♀️`）的侧边距/高度与普通字形不同，CoreText 的
   typographic/glyph-path bounds 测不准，所以对齐用的是临时位图 rasterize 后的像素框。
 - 仅渲染结果变化才调用 `set_icon`，避免闪烁。

@@ -176,7 +176,7 @@ mod imp {
     const PAD_L: f64 = 2.0;
     const DUCK_PT: f64 = 18.0;
     const GAP: f64 = 4.0;
-    const PAD_R: f64 = 3.0;
+    const PAD_R: f64 = 2.0;
     // 文本（数字/符号/空格）用 SF Pro 等宽数字 `monospacedDigitSystemFont` +
     // Semibold（0.3，略轻于 Bold 的厚重感，接近 iStat Menus 的清晰度）12.5pt；
     // `/s` 单位用小号后缀字体 7.5pt（大号 `/` 的上下伸出会把两行顶在一起）；
@@ -189,10 +189,6 @@ mod imp {
     // NSFontWeightMedium（0.23）。
     const TEXT_WEIGHT: f64 = 0.3;
     const LINE_GAP_PT: f64 = 1.0;
-    // 固定宽度取样：计数封顶 99+、速率最大 999k/s，取到该字体下最宽的文案。
-    // 文字列宽只按这两行算，实际数字变化时托盘项宽度不变（不会左右抖动）。
-    const WIDTH_SAMPLE_TOP: &str = "🏃‍♀️99+ ✨99+";
-    const WIDTH_SAMPLE_BOTTOM: &str = "🔥999k/s";
 
     /// 一行字在真实位图上的墨迹框（位图像素，相对绘制原点与基线行）。
     #[derive(Clone, Copy)]
@@ -376,6 +372,13 @@ mod imp {
         })
     }
 
+    /// 一行排版的 advance 宽度（含字形间距，等宽数字下不随数字形状变化）。
+    fn line_advance(line: &CFRetained<CTLine>) -> i32 {
+        let (mut ascent, mut descent, mut leading) = (0.0, 0.0, 0.0);
+        let width = unsafe { line.typographic_bounds(&mut ascent, &mut descent, &mut leading) };
+        width.round() as i32
+    }
+
     pub(super) fn render(
         metrics: &TrayMetrics,
         duck: Option<(&[u8], u32, u32)>,
@@ -417,19 +420,14 @@ mod imp {
         let l2 = make_line(&lines.bottom, text_font, unit_font, emoji_font, &color)?;
         let ink1 = measure_line(&l1, &space, bitmap_info)?;
         let ink2 = measure_line(&l2, &space, bitmap_info)?;
-        // Fixed column width from the widest possible captions (count caps at
-        // 99+, rate caps at 999k/s): the menubar item must not jitter as the
-        // numbers change. Only a caption wider than the samples grows it.
-        let sample_w = [WIDTH_SAMPLE_TOP, WIDTH_SAMPLE_BOTTOM]
-            .into_iter()
-            .filter_map(|text| {
-                let line = make_line(text, text_font, unit_font, emoji_font, &color)?;
-                measure_line(&line, &space, bitmap_info).map(|ink| ink.width)
-            })
-            .fold(0, i32::max);
+        // 宽度跟着实际文案走（自适应）：空闲态只有一两位数字时不留大片空白，
+        // 数字变多再长出来。列宽用 advance 而不是墨迹宽度（等宽数字下墨迹宽度
+        // 随 0/1/2 形状抖动），并保证不裁掉墨迹（emoji 可能略超出 advance）。
         let col_x = (PAD_L + DUCK_PT + GAP) * s; // 48px: duck slot + one gap
         let col_x = col_x.round() as i32;
-        let text_w = sample_w.max(ink1.width).max(ink2.width);
+        let col1 = line_advance(&l1).max(ink1.left + ink1.width) - ink1.left;
+        let col2 = line_advance(&l2).max(ink2.left + ink2.width) - ink2.left;
+        let text_w = col1.max(col2);
         let width = (col_x + text_w + (PAD_R * s).round() as i32).max(1) as usize;
         let height = (H_PT * s).round() as usize;
         if width == 0 || height == 0 {
@@ -713,7 +711,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn width_is_fixed_across_metric_values() {
+    fn width_follows_actual_caption() {
         let idle = render(&TrayMetrics::default(), None, true).unwrap();
         let mid = render(
             &TrayMetrics {
@@ -735,8 +733,24 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(idle.width, mid.width);
-        assert_eq!(idle.width, busy.width);
+        assert!(
+            idle.width <= mid.width,
+            "idle {} mid {}",
+            idle.width,
+            mid.width
+        );
+        assert!(
+            mid.width < busy.width,
+            "mid {} busy {}",
+            mid.width,
+            busy.width
+        );
+        // 自适应宽度下，空闲态不应比 duck 槽 + 两三个字宽太多（旧固定宽度更宽）。
+        assert!(
+            idle.width <= 135,
+            "idle width {} still too wide",
+            idle.width
+        );
     }
 
     #[cfg(target_os = "macos")]
