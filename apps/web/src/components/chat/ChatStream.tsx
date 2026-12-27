@@ -78,7 +78,13 @@ import { createDistillActions } from "./stream/distillActions";
 import { ChatTranscriptPanel } from "./stream/ChatTranscriptPanel";
 import { canReplaceMissingSession, createSessionMissingHandler, type PendingComposerSend } from "./stream/sessionMissing";
 import { useTranscriptViewport } from "./stream/useTranscriptViewport";
-import { useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
+import { SessionAppPanel } from "./mcpApps/SessionAppPanel";
+import { AppTurnLine } from "./mcpApps/AppTurnLine";
+import { AskUserCard } from "./AskUserCard";
+import type { QuestionBlock as PendingQuestion } from "./blocks/types";
+import { AppReference } from "./mcpApps/SessionAppTabs";
+import { pageReference } from "./mcpApps/pageReference";
+import { useMcpAppPreview, useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
 import { DistillMenu } from "./DistillMenu";
 import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
@@ -89,6 +95,7 @@ const EMPTY_TRANSCRIPT: ChatMsg[] = [];
 
 export function ChatStream({
   session,
+  sessionApps,
   onUsageChange,
   onContextChange,
   onOpenGoal,
@@ -100,6 +107,7 @@ export function ChatStream({
   plazaTeam,
 }: {
   session: SessionMeta | null;
+  sessionApps?: boolean;
   onUsageChange?: (u: SessionUsage) => void;
   onContextChange?: (c: ContextState) => void;
   onOpenGoal?: () => void;
@@ -446,10 +454,16 @@ export function ChatStream({
   // A pending ask_user card parks the turn on an interrupt exactly like a
   // permission prompt: while parked, a stray Escape must not cancel it and
   // the composer waits — the card's 跳过 is the deliberate exit.
-  const questionPending = messages.some((m) =>
-    m.blocks.some((b) => b.kind === "question" && b.status === "pending"),
-  );
-  const parked = !!permission || !!propose || questionPending;
+  const question = useMemo(() => {
+    for (const message of messages) {
+      const pending = message.blocks.find((b): b is PendingQuestion => b.kind === "question" && b.status === "pending");
+      if (pending) return pending;
+    }
+  }, [messages]);
+  const parked = !!permission || !!propose || !!question;
+  const preview = useMcpAppPreview();
+  const currentApp = sessionApps && preview?.sessionId === sessionId ? preview?.active : undefined;
+  const attachApp = !!currentApp && !parked && !plazaTeam && !session?.channel && session?.type !== "delegation";
 
   // The displayed session's queued steer entries, read live from the shared hook
   // (it re-renders this component whenever the queue changes).
@@ -457,12 +471,14 @@ export function ChatStream({
 
   // Composer 发送管线（输入历史 / parked 分派 / steering 排队 / 首页懒建）。
   const { send, historyFor, inputHistoryRef, creating: homeCreating } = useComposerSend({
+    pageRef: attachApp && !preview?.workspace.detached ? pageReference(currentApp.target) : undefined,
     g, session, delegatedQuotes: delegated?.quotes, clearDelegatedQuotes: delegated?.clearQuotes, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
     isReplacingSession: (sid) => replacingSessions.current.has(sid),
     pendingModelSave: modelPick.pendingModelSave,
-    onSubmit: jumpToLatest,
+    onSubmit: () => { if (!currentApp) jumpToLatest(); },
+    trackAppTurn: currentApp ? preview?.trackTurn : undefined,
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
     answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
@@ -738,7 +754,8 @@ export function ChatStream({
           </button>
         </div>
       )}
-      <div className={`relative flex flex-1 flex-col ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
+      {currentApp && <SessionAppPanel />}
+      <div className={`relative flex-1 flex-col ${currentApp ? "hidden" : "flex"} ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
       <ChatTranscriptPanel
         sessionFind={sessionFind} scrollRef={scrollRef} innerRef={innerRef} stickRef={stickRef}
         resetTranscriptWindowRef={resetTranscriptWindowRef} transcriptScrollInputRef={transcriptScrollInputRef}
@@ -779,6 +796,13 @@ export function ChatStream({
           setInput(current => current.trim() ? current : text);
           requestAnimationFrame(() => textareaRef.current?.focus());
         }} />}
+      {currentApp && question && (
+        <div className="max-h-[34vh] shrink-0 overflow-y-auto px-6">
+          <div className={CHAT_COL}>
+            <AskUserCard key={question.id} block={question} live={liveId !== null || serverRunning} onAnswer={answerQuestion} />
+          </div>
+        </div>
+      )}
       {permission && (
         <PermissionPromptCard permission={permission} onRespond={respond} />
       )}
@@ -863,6 +887,11 @@ export function ChatStream({
               activity={compaction} connected={wsStatus === "live"} />
           )}
           <div key="composer-session">
+              {currentApp?.activityTurn && (
+                <AppTurnLine key={currentApp.activityTurn.turnId} {...currentApp.activityTurn}
+                  rows={sourceMessages} liveId={liveId} parked={parked} offline={wsStatus !== "live"} />
+              )}
+              {attachApp && <AppReference />}
               {/* 运行中侧问卡片（side-question-design.md §6）：独立于 transcript，
                   刷新即消失；渠道/委托回放会话不渲染。 */}
               {session && session.type !== "delegation" && session.type !== "channel" && (

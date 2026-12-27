@@ -244,3 +244,51 @@ def test_call_timeout_returns_a_gateway_timeout(client, monkeypatch, isolated_ho
     assert "Verify the outcome before retrying" in result.json()["error"]
     assert stopped == ["show"] and session.calls == [("show", {"text": "hi"})]
     assert reg._live["s1"].session is session
+
+
+def test_session_app_read_entry_requires_live_opt_in(client, monkeypatch, isolated_home):
+    from mcp.types import ToolAnnotations
+
+    reg, session = _fake_registry(monkeypatch)
+    _write_permissions(isolated_home, {"allow": ["mcp_s1_show(*)"]})
+    tool = reg._live["s1"].tools[0]
+    tool.meta["io.ginno/app"] = {"version": 1, "title": "Board", "launch": "entry-read"}
+    assert "entry" not in reg.tools_with_ui()["mcp_s1_show"]
+    tool.annotations = ToolAnnotations(readOnlyHint=True)
+    assert reg.tools_with_ui()["mcp_s1_show"]["entry"] == {"name": "show", "title": "Board"}
+    body = {"server": "s1", "tool": "show", "entryUri": UI["resourceUri"]}
+    assert client.post("/api/mcp/call", json=body).status_code == 200
+    for extra in ({"arguments": {"id": 1}}, {"entryUri": "ui://other"}):
+        assert client.post("/api/mcp/call", json={**body, **extra}).status_code == 409
+    tool.inputSchema["required"] = ["id"]
+    assert client.post("/api/mcp/call", json=body).status_code == 409
+    tool.meta["ui"] = {**UI, "visibility": ["model"]}
+    assert client.post("/api/mcp/call", json={"server": "s1", "tool": "show"}).status_code == 403
+    assert session.calls == [("show", {})]
+
+
+def test_app_scope_is_stable_across_tools_and_rejects_replaced_source(client, monkeypatch, isolated_home):
+    reg, session = _fake_registry(monkeypatch)
+    _write_permissions(isolated_home, {"allow": ["mcp_s1_show(*)"], "deny": ["mcp_s1_plain(*)"]})
+    live = reg._live["s1"]
+    live.tools[1].meta = {"ui": UI}
+
+    def load(tool):
+        response = client.get("/api/mcp/ui", params={"server": "s1", "tool": f"mcp_s1_{tool}"})
+        assert response.status_code == 200
+        return response.json()
+
+    ui = load("show")
+    other = load("plain")
+    assert ui["appVersion"] == other["appVersion"]
+    assert len(ui["sourceVersion"]) == 64
+    assert ui["sourceVersion"] == other["sourceVersion"]
+    body = _call_body(sourceVersion=ui["sourceVersion"])
+    assert client.post("/api/mcp/call", json=body).status_code == 200
+    assert client.post("/api/mcp/call", json={**body, "tool": "plain"}).status_code == 403
+    session.resources[UI["resourceUri"]] = "<html>new</html>"
+    assert load("show")["appVersion"] != ui["appVersion"]
+    live.config.url = "https://another.invalid/mcp"
+    assert load("show")["sourceVersion"] != ui["sourceVersion"]
+    assert client.post("/api/mcp/call", json=body).status_code == 409
+    assert len(session.calls) == 1

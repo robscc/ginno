@@ -283,3 +283,16 @@ def test_content_texts_same_source_as_wrap_tool(isolated_home):
     texts = _content_texts(result.content)
     assert texts == ["line1", "line2"]
     assert "\n".join(texts) == "line1\nline2"
+
+
+def test_app_only_tools_stay_out_of_model_catalog(isolated_home):
+    reg = MCPRegistry()
+    live = _live_with_tools("s1", [
+        _UiTool("shared"),
+        _UiTool("hidden", ui={"visibility": ["app"]}),
+        _UiTool("bad", ui={"visibility": "model"}),
+        _UiTool("model", ui={"visibility": ["model"]}),
+    ])
+    reg._live["s1"] = live
+    assert reg.list_wrapped_tools() == ["mcp_s1_shared", "mcp_s1_model"]
+    assert [tool.name for tool in live.to_langchain_tools()] == reg.list_wrapped_tools()

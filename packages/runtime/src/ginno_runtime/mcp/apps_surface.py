@@ -17,10 +17,28 @@ from typing import TYPE_CHECKING, Any
 
 from .app_results import app_result
 from .errors import MCPNotConnectedError
-from .tool_schema import _content_texts, _full_tool_name, _tool_ui
+from .tool_schema import _content_texts, _full_tool_name, _tool_ui, _visible_to
 
 if TYPE_CHECKING:  # annotation only — the registry imports this module
     from .registry import _LiveServer
+
+
+def _app_entry(tool: Any) -> dict[str, str] | None:
+    """Opt-in, argument-free read entry. Never infer a launcher from the last call."""
+    meta = getattr(tool, "meta", None) or getattr(tool, "_meta", None)
+    app = meta.get("io.ginno/app") if isinstance(meta, dict) else None
+    if not isinstance(app, dict) or app.get("version") != 1 or app.get("launch") != "entry-read":
+        return None
+    title = app.get("title")
+    ui = _tool_ui(tool) or {}
+    schema = getattr(tool, "inputSchema", None)
+    if (not isinstance(title, str) or not title.strip() or len(title) > 60 or not title.isprintable()
+            or not str(ui.get("resourceUri")).startswith("ui://")
+            or not _visible_to(tool, "app")
+            or not isinstance(schema, dict) or schema.get("required")
+            or getattr(getattr(tool, "annotations", None), "readOnlyHint", None) is not True):
+        return None
+    return {"name": tool.name, "title": title.strip()}
 
 
 class MCPAppsMixin:
@@ -53,27 +71,38 @@ class MCPAppsMixin:
         live = self._live_for(server_name)
         if live is None:
             return None
-        for t in live.tools:
+        for t in live._enabled_tools():
             if _full_tool_name(server_name, t.name) == graph_tool_name:
                 return _tool_ui(t)
         return None
+
+    def app_source_version(self, server_name: str) -> str | None:
+        """Identify a configured source, regardless of which tool opened the UI."""
+        from .background import _identity
+
+        live = self._live_for(server_name)
+        return _identity(live.config) if live and live.session is not None else None
 
     def tools_with_ui(self) -> dict[str, dict[str, Any]]:
         """轻量清单：graph 全名 → {server, tool, resourceUri, csp, permissions}。
 
         前端「工具块要不要渲染 app 卡」的判定数据源（GET /api/mcp/tools-with-ui）。
-        只含会进 graph 的工具（_active_tools，disabled 的不出现）；ui 块缺
+        包含启用的应用入口，app-only 不进入模型工具表。ui 块缺
         resourceUri 的不出现（没有可加载的 UI 就没有卡）。键序按全名排序，
         双端 diff/缓存友好。
         """
         out: dict[str, dict[str, Any]] = {}
         for name, live in self._live.items():
-            for t in live._active_tools():
+            for t in live._enabled_tools():
                 ui = _tool_ui(t)
                 if not ui or not ui.get("resourceUri"):
                     continue
                 full = _full_tool_name(name, t.name)
+                entry = _app_entry(t)
+                if not entry and not _visible_to(t, "model"):
+                    continue
                 out[full] = {
+                    **({"entry": entry} if entry else {}),
                     "server": name,
                     "tool": full,
                     "resourceUri": str(ui.get("resourceUri")),
@@ -125,13 +154,15 @@ class MCPAppsMixin:
         session = live.session if live else None
         if session is None:
             raise MCPNotConnectedError(f"mcp server '{server_name}' is not connected")
+        active = next((tool for tool in live._enabled_tools() if tool.name == tool_name), None)
+        if active is None or not _visible_to(active, "app"):
+            raise PermissionError("Tool is not available to MCP Apps")
         result = await live._request_tool(session, tool_name, dict(arguments or {}))
         texts = _content_texts(getattr(result, "content", None) or [])
         structured = getattr(result, "structuredContent", None)
         response = {"content": texts, "structured": structured}
         if getattr(result, "isError", False):
             response["isError"] = True
-        active = next((tool for tool in live._active_tools() if tool.name == tool_name), None)
         if update := app_result(
             server_name, _full_tool_name(server_name, tool_name), _tool_ui(active), result,
             read_only=getattr(getattr(active, "annotations", None), "readOnlyHint", None) is True,

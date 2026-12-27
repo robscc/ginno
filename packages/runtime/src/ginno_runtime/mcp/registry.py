@@ -75,6 +75,7 @@ from .tool_schema import (  # noqa: F401  (re-export of the historical namespace
     _string_annotation,
     _tool_detail,
     _tool_ui,
+    _visible_to,
     _unpack_rw,
 )
 
@@ -316,6 +317,10 @@ class _LiveServer:
         return (os.environ.get("GINNO_DISABLE_MCP_BACKGROUND_TASKS") != "1"
                 and self.config.name.casefold() != "ide" and _tool_ui(tool) is None)
 
+    def _enabled_tools(self) -> list[Any]:
+        disabled = set(self.config.disabled_tools or ())
+        return [tool for tool in self.tools if tool.name not in disabled]
+
     def _active_tools(self) -> list[Any]:
         """会包装进 graph 的工具 = 服务器上报的全集去掉 disabled_tools。
 
@@ -323,8 +328,7 @@ class _LiveServer:
         ``self.tools`` 保留服务器原始上报（list_tools / status 的 toolDetails
         仍用它，禁用的工具对设置页保持可见）。
         """
-        disabled = set(self.config.disabled_tools or ())
-        return [t for t in self.tools if t.name not in disabled]
+        return [tool for tool in self._enabled_tools() if _visible_to(tool, "model")]
 
     def _wrap_tool(self, mcp_tool: Any) -> StructuredTool:
         server_name = self.config.name
@@ -369,6 +373,11 @@ class _LiveServer:
                     f"MCP 服务「{server_name}」未连接（已断开或被重新配置）。"
                     "请重试；若持续失败，请让用户在 设置 → MCP 中检查。",
                 )
+                return (message, None) if has_app else message
+            # A previously disclosed tool may become app-only after reconnect.
+            current = next((item for item in live.tools if item.name == tool_name), None)
+            if current is not None and not _visible_to(current, "model"):
+                message = t("Tool is not available to the model", "模型无权调用该工具")
                 return (message, None) if has_app else message
             from .background import origin, run
 

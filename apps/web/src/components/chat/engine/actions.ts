@@ -10,6 +10,7 @@ import { markSessionTodosResolved, pushNotice } from "@/lib/notice";
 import { uiText } from "@/i18n/uiText";
 import type { SubagentPlanSubtask } from "@/lib/types";
 import type { EngineCtx } from "./ctx";
+import { withoutPageReference } from "../mcpApps/pageReference";
 import { requeueSteersOnResume } from "./steer";
 
 /** Click on the red ❗: resend the exact payload with a fresh turn id (a
@@ -34,7 +35,8 @@ export function editResend(ctx: EngineCtx, msgId: string) {
   if (!msg || msg.status !== "failed" || !msg.sendPayload) return;
   const p = msg.sendPayload;
   ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) => m.id !== msgId);
-  ctx.setInput(p.text);
+  const body = withoutPageReference(p.text);
+  ctx.setInput(body);
   ctx.setAttachments(p.images);
   ctx.setFileAttachments(p.files);
   ctx.setTarget(p.agentId);
@@ -44,9 +46,9 @@ export function editResend(ctx: EngineCtx, msgId: string) {
     const el = ctx.textareaRef.current;
     if (el) {
       el.focus();
-      el.setSelectionRange(p.text.length, p.text.length);
+      el.setSelectionRange(body.length, body.length);
     }
-    ctx.recomputeMenu(p.text);
+    ctx.recomputeMenu(body);
   });
 }
 

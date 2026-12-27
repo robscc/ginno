@@ -61,6 +61,8 @@ error?: boolean;
 // Assistant bubble that was streaming when the turn errored — rendered with
 // a red border + "回复中断" label so it doesn't look like a normal reply.
 failed?: boolean;
+/** Live-only user stop. Preserve partial text without labelling it complete. */
+stopped?: boolean;
 // Error cards only: id of the originating user bubble. Retry operates on
 // THAT bubble in place — no duplicate message is appended.
 sourceMsgId?: string;

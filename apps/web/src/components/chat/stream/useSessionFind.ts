@@ -17,6 +17,7 @@ import { cleanAgentText, splitInlineWidgets } from "../blocks/inlineWidgets";
 import { markdownSearchText } from "@/lib/markdownSearchText";
 import type { ChatMsg } from "../streamCore";
 import type { HistoryReadOptions } from "../engine/history";
+import { withoutPageReference } from "../mcpApps/pageReference";
 import { useTranscriptProjection } from "./TranscriptList";
 import type { HistoryIndex, HistoryResult, HistoryTarget } from "@/lib/api/sessions";
 import { FIND_HISTORY_CHANGED, sessionFindCache } from "@/lib/sessionFindCache";
@@ -148,7 +149,10 @@ export function useSessionFind({
       case "subagent_result":
         return searchableReportText(block, sessionsById.get(block.sessionId), tc);
       case "text":
-        return row.role === "assistant" ? assistantSearchText(block, row.id === liveId) : block.text;
+        if (row.role === "assistant") return assistantSearchText(block, row.id === liveId);
+        return row.role === "user" ? withoutPageReference(block.text) : block.text;
+      case "steer":
+        return withoutPageReference(block.text);
       default:
         return searchableBlockText(block);
     }

@@ -19,6 +19,7 @@ postMessage JSON-RPC。Ginno 前端不直连 MCP server（stdio 根本无法直�
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 
 from fastapi import APIRouter, HTTPException
 
@@ -54,6 +55,7 @@ async def mcp_tool_ui(server: str, tool: str) -> dict:
             status_code=404,
             detail={"ok": False, "error": f"tool '{tool}' declares no ui resource"},
         )
+    source = reg.app_source_version(server)
     try:
         html = await reg.read_resource(server, str(ui["resourceUri"]))
     except mcp_reg.MCPNotConnectedError as e:
@@ -79,8 +81,12 @@ async def mcp_tool_ui(server: str, tool: str) -> dict:
                 ),
             },
         ) from e
+    if source != reg.app_source_version(server):
+        raise HTTPException(status_code=409, detail={"error": "MCP App source changed"})
     return {
         "html": html,
+        "appVersion": sha256(html.encode("utf-8")).hexdigest(),
+        "sourceVersion": source,
         "resourceUri": ui["resourceUri"],
         "csp": ui.get("csp"),
         "permissions": ui.get("permissions"),
@@ -153,6 +159,20 @@ async def mcp_app_call(body: dict) -> dict:
             status_code=503,
             detail={"ok": False, "error": "mcp registry is not running"},
         )
+    # Keep mounted views from carrying a remembered decision across a server
+    # reload. This only narrows access. It cannot override the policy above.
+    if "sourceVersion" in body:
+        current_version = reg.app_source_version(server)
+        if not current_version or current_version != body["sourceVersion"]:
+            raise HTTPException(status_code=409, detail={"error": t(
+                "MCP source changed. Reopen the app to review it.", "MCP 服务来源已变化，请重新打开应用后确认。",
+            )})
+    # A stale picker must not silently run a different tool after an MCP reload.
+    if "entryUri" in body:
+        current = reg.tools_with_ui().get(full_name, {})
+        if (arguments or current.get("server") != server or current.get("resourceUri") != body["entryUri"]
+                or current.get("entry", {}).get("name") != tool):
+            raise HTTPException(status_code=409, detail={"error": "MCP App entry changed"})
     log.info("mcp_app_call server=%s tool=%s origin=%s", server, full_name, origin)
     try:
         result = await reg.call_tool(server, tool, arguments)
@@ -167,6 +187,8 @@ async def mcp_app_call(body: dict) -> dict:
                 ),
             },
         ) from e
+    except PermissionError as e:
+        raise HTTPException(status_code=403, detail={"error": "Tool is not available to MCP Apps"}) from e
     except mcp_reg.MCPToolTimeoutError as e:
         raise HTTPException(
             status_code=504,

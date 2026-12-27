@@ -36,7 +36,9 @@ def board_result(updated_id: str | None = None) -> CallToolResult:
     )
 
 
-@APP.tool(meta=UI, annotations=ToolAnnotations(readOnlyHint=True))
+@APP.tool(meta={**UI, "io.ginno/app": {
+    "version": 1, "id": "release-board", "title": "发布看板", "launch": "entry-read",
+}}, annotations=ToolAnnotations(readOnlyHint=True))
 def show_board() -> CallToolResult:
     """Open the release board MCP App and read the latest task statuses."""
     return board_result()

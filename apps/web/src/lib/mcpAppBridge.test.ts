@@ -334,3 +334,31 @@ describe("pushData content 规整化", () => {
     ]);
   });
 });
+
+
+describe("MCP app session tabs", () => {
+  it("waits for confirmation outside the transport timeout and drops cancelled writes", async () => {
+    let decide!: (allow: boolean) => void;
+    const h = makeBridge({ beforeCall: () => new Promise(resolve => { decide = resolve; }) });
+    h.msg({ id: 1, method: "tools/call", params: { name: "move" } });
+    h.advance(20000);
+    await h.flush();
+    expect(h.posted).toEqual([]);
+    decide(false);
+    await h.flush();
+    expect(h.callMcp).not.toHaveBeenCalled();
+    expect(h.posted[0]).toMatchObject({ id: 1, error: { message: "Cancelled" } });
+  });
+  it("does not run approvals belonging to an unmounted view", async () => {
+    const h = makeBridge({ beforeCall: async () => true });
+    h.msg({ id: 2, method: "tools/call", params: { name: "move" } });
+    h.bridge.dispose();
+    await h.flush();
+    expect(h.callMcp).not.toHaveBeenCalled();
+  });
+  it("forwards the selected view on every result", () => {
+    const h = makeBridge({ viewId: "LB-28" });
+    h.bridge.pushData({ content: [] });
+    expect(h.posted[0].params).toMatchObject({ _meta: { "io.ginno/viewId": "LB-28" } });
+  });
+});

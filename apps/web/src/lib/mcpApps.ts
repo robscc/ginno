@@ -15,6 +15,7 @@ export type McpToolUiInfo = {
   tool: string;
   /** ui:// resource 地址 */
   resourceUri: string;
+  entry?: { name: string; title: string };
   csp?: string | null;
   permissions?: string[] | null;
 };

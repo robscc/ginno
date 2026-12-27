@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { PanelRight, Puzzle } from "lucide-react";
+import { PanelTop, Puzzle } from "lucide-react";
 import { readMcpAppResult, type McpAppDisplayResult, type McpAppResult, type McpToolUiInfo } from "@/lib/mcpApps";
 import { useChatT } from "./blocks/i18n";
 import { McpAppFrame } from "./mcpApps/McpAppFrame";
@@ -22,12 +22,11 @@ export function McpAppCard({ app, sessionId, callId, data, result }: {
   const fallback = useMemo<McpAppDisplayResult>(() => ({ content: [data] }), [data]);
   const initialResult = snapshot?.result ?? fallback;
   const inlineResult = useRef<{ initial: McpAppDisplayResult; current: McpAppDisplayResult }>();
-  const resultForOpen = inlineResult.current?.initial === initialResult ? inlineResult.current.current : initialResult;
+  const resultForOpen = () => inlineResult.current?.initial === initialResult ? inlineResult.current.current : initialResult;
   const target = sessionId ? { app, sessionId, instanceId: snapshot?.instanceId } : null;
-  const active = preview?.active?.target;
   const canDock = target && target.sessionId === preview?.sessionId;
-  const docked = canDock && active?.sessionId === target.sessionId && active.app.server === app.server
-    && active.app.resourceUri === app.resourceUri && active.instanceId === target.instanceId;
+  const docked = canDock && preview?.workspace.tabs.some(t =>
+    matchesMcpApp(t.target, { ...app, instanceId: target.instanceId }));
   const box = useRef<HTMLDivElement>(null);
   const [inView, setInView] = useState(false);
   const [open, setOpen] = useState(true);
@@ -59,10 +58,9 @@ export function McpAppCard({ app, sessionId, callId, data, result }: {
           {!docked && <span className="ml-auto shrink-0 text-muted">{open ? tc("tools.collapse") : tc("tools.expand")}</span>}
         </button>
         {canDock && target && (
-          <button type="button" onClick={() => preview?.open(target, resultForOpen, callId)}
-            className="flex min-h-8 shrink-0 items-center gap-1 rounded-md border border-violet/30 px-2 text-xs font-medium text-violet hover:bg-violet/10">
-            <PanelRight className="h-3.5 w-3.5" aria-hidden />
-            {tc(docked ? "mcpApp.previewActive" : "mcpApp.openPreview")}
+          <button type="button" onClick={() => preview?.open(target, resultForOpen(), callId)}
+            className="flex min-h-8 items-center gap-1 rounded-md px-2 text-xs text-violet hover:bg-violet/10">
+            <PanelTop size={14} aria-hidden />{tc(docked ? "mcpApp.viewTab" : "mcpApp.openTab")}
           </button>
         )}
       </div>

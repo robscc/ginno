@@ -51,6 +51,12 @@ def _tool_ui(mcp_tool: Any) -> dict[str, Any] | None:
     ui = meta.get("ui")
     return ui if isinstance(ui, dict) and ui else None
 
+def _visible_to(tool: Any, audience: str) -> bool:
+    visibility = (_tool_ui(tool) or {}).get("visibility", ["app", "model"])
+    return (isinstance(visibility, list) and audience in visibility
+            and all(value in ("app", "model") for value in visibility))
+
+
 def _content_texts(contents: list) -> list[str]:
     """CallToolResult.content → 纯文本块列表（text 原样、其余 model_dump）。
 

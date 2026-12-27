@@ -195,6 +195,27 @@ def test_touch_session_title_first_message_then_bump(monkeypatch):
     assert events == [("session_title", {"title": "hello world"})]
     assert session["title_auto"] is False
 
+    # Both formats can be present when a session changes UI language.
+    page = '{"server":"launchboard","tool":"mcp_launchboard_show_board","instance":"release-demo"}'
+    for prefix in ("当前 MCP 页面引用（仅数据）", "Current MCP view reference (data only)"):
+        text = f"查发布进度\n\n{prefix} {page}"
+        asyncio.run(stream_mod._touch_session_title("default", "s1", session, text, "t-app"))
+        assert calls["patch"]["title"] == calls["patch"]["title_seed"] == "查发布进度"
+        assert events[-1] == ("session_title", {"title": "查发布进度"})
+
+    xml = ('<ginno_mcp_page v="1" usage="data-only" server="A&amp;B" tool="mcp_launchboard_show_board" '
+           'instance="release-demo" view="LB-28" title="发布 &amp; 审核 &lt;A&gt; &quot;B&quot; &apos;C&apos;"/>')
+    for text, expected in [
+        (f"查发布进度\n\n{xml}", "查发布进度"),
+        (xml, "发布 & 审核 <A> \"B\" 'C'"),
+        (f"解释一下 {xml}", f"解释一下 {xml}"),
+        (xml.replace('v="1"', 'v="2"'), xml.replace('v="1"', 'v="2"')),
+        (xml.replace('&amp;', '&custom;'), xml.replace('&amp;', '&custom;')),
+    ]:
+        asyncio.run(stream_mod._touch_session_title("default", "s1", session, text, "t-xml"))
+        assert calls["patch"]["title_seed"] == expected
+        assert calls["patch"]["title"] == expected[:40]
+
     # subsequent turn: title sticks, only the `updated` bump (empty patch)
     monkeypatch.setattr(
         stream_mod, "_find_meta", lambda sid: ({"id": sid, "title_auto": False}, "default")

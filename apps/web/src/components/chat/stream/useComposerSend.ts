@@ -31,6 +31,7 @@ import {
 } from "../streamCore";
 import { parsePeerTarget } from "./peerTarget";
 import { resolveDraftAgentId } from "@/lib/draftTarget";
+import { appendPageReference, withoutPageReference } from "../mcpApps/pageReference";
 import { appendDelegatedQuotes, splitDelegatedQuotes, type DelegatedQuote } from "@/lib/delegatedReferences";
 
 const NO_QUOTES: readonly DelegatedQuote[] = [];
@@ -38,6 +39,8 @@ const NO_QUOTES: readonly DelegatedQuote[] = [];
 export function useComposerSend({
   g,
   session,
+  pageRef,
+  trackAppTurn,
   delegatedQuotes = NO_QUOTES,
   clearDelegatedQuotes,
   input,
@@ -81,6 +84,8 @@ export function useComposerSend({
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
+  pageRef?: string;
+  trackAppTurn?: (turnId: string, replyId?: string) => void;
   delegatedQuotes?: readonly DelegatedQuote[];
   clearDelegatedQuotes?: () => void;
   input: string;
@@ -133,8 +138,8 @@ export function useComposerSend({
   // P02-02：创建进行中的可见状态（ref 只挡重复提交，不触发渲染）。幂等键的记忆
   // 放在 createKey 模块级（组件重挂载也不丢，见 takeCreateKey）。
   const [creating, setCreating] = useState(false);
-  const latestDraft = useRef({ sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send });
-  latestDraft.current = { sid: session?.id, input, attachments, fileAttachments, target, delegatedQuotes, send };
+  const latestDraft = useRef({ sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, send });
+  latestDraft.current = { sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, send };
   useEffect(() => () => { queuedSave.current = null; }, [session?.id]);
 
   /** The pending ask_user card of the displayed session, if any. */
@@ -189,7 +194,7 @@ export function useComposerSend({
       seedEntries(
         (storeRef.current[sid] ?? [])
           .filter((m) => m.role === "user")
-          .map((m) => splitDelegatedQuotes(m.sendPayload?.text ?? "").text),
+          .map((m) => withoutPageReference(splitDelegatedQuotes(m.sendPayload?.text ?? "").text)),
       ),
     );
     inputHistoryRef.current[sid] = seeded;
@@ -263,7 +268,7 @@ export function useComposerSend({
         if (queuedSave.current !== saving) return;
         queuedSave.current = null;
         const draft = latestDraft.current;
-        if (saved && draft.sid === sid && curSessionIdRef.current === sid && draft.input === input
+        if (saved && draft.sid === sid && curSessionIdRef.current === sid && draft.input === input && draft.pageRef === pageRef
             && draft.attachments === attachments && draft.fileAttachments === fileAttachments
             && draft.target === target && draft.delegatedQuotes === delegatedQuotes) {
           draft.send();
@@ -272,14 +277,28 @@ export function useComposerSend({
       return;
     }
     onSubmit();
+    // attemptSend appends the local turn synchronously, even when delivery fails.
+    // A steer instead belongs to the current turn. Keep this local to the selected app.
+    const track = () => {
+      if (!trackAppTurn) return;
+      const rows = storeRef.current[sid] ?? [];
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row.role === "system") continue;
+        if (row.turnId) trackAppTurn(row.turnId, row.role === "assistant" ? row.id : undefined);
+        return;
+      }
+    };
+    const referenced = appendPageReference(text, pageRef);
     if (busyBySessionRef.current[sid]) {
       // A turn is running → this is steering, not a
       // new turn: queue it for the next superstep of the turn that is
       // already going (design §3.1). Text AND attachments ride the steer.
       inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
+      track();
       enqueueSteer(
         sid,
-        text,
+        referenced,
         localTarget ?? session.agent_id ?? null,
         attachments,
         readyFiles,
@@ -302,8 +321,9 @@ export function useComposerSend({
     // Not connected? No silent no-op — the bubble is still created and lands
     // in the failed state (red ❗) so the send attempt always has a visible
     // outcome and can be retried.
-    const message = appendDelegatedQuotes(text, delegatedQuotes);
+    const message = appendDelegatedQuotes(referenced, delegatedQuotes);
     attemptSend(sid, { text: message, images: attachments, files: readyFiles, mentions, agentId }, undefined, true);
+    track();
     if (delegatedQuotes.length) clearDelegatedQuotes?.();
     setInput("");
     setAttachments([]);

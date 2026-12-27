@@ -11,6 +11,7 @@
  */
 
 import type { Block } from "./blocks";
+import { withoutPageReference } from "./mcpApps/pageReference";
 
 export interface HistoryState {
   /** oldest → newest;连续重复去重。 */
@@ -90,7 +91,7 @@ export function seedEntries(userTexts: string[]): string[] {
 export function userTextFromBlocks(blocks: Block[]): string {
   const parts: string[] = [];
   for (const b of blocks) {
-    if (b.kind === "text") parts.push(b.text);
+    if (b.kind === "text") parts.push(withoutPageReference(b.text));
     else if (b.kind === "skill") parts.push(b.text ? `/${b.name} ${b.text}` : `/${b.name}`);
   }
   return parts.join("\n").trim();

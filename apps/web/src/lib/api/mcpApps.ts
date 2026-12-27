@@ -5,7 +5,7 @@
  */
 
 import { currentLocale } from "../../i18n/provider";
-import { createToolsWithUiStore, type McpAppResult, type ToolsWithUiMap } from "../mcpApps";
+import { createToolsWithUiStore, readMcpAppResult, type McpAppResult, type McpToolUiInfo, type ToolsWithUiMap } from "../mcpApps";
 import { BASE, H, json } from "./core";
 
 export type { McpToolUiInfo, ToolsWithUiMap, ToolsWithUiStore } from "../mcpApps";
@@ -13,6 +13,8 @@ export type { McpToolUiInfo, ToolsWithUiMap, ToolsWithUiStore } from "../mcpApps
 /** GET /api/mcp/ui 的 200 载荷（404 时 getMcpToolUi 返回 null）。 */
 export type McpToolUiPayload = {
   html: string;
+  appVersion?: string;
+  sourceVersion?: string;
   resourceUri?: string;
   csp?: string | null;
   permissions?: string[] | null;
@@ -58,11 +60,13 @@ export async function mcpAppCall(
   server: string,
   tool: string,
   args: Record<string, unknown>,
+  entryUri?: string,
+  sourceVersion?: string,
 ): Promise<McpAppCallPayload> {
   const r = await fetch(`${BASE}/mcp/call`, {
     method: "POST",
     headers: { ...H, "X-Ginno-Language": currentLocale() },
-    body: JSON.stringify({ server, tool, arguments: args, origin: "mcp-app" }),
+    body: JSON.stringify({ server, tool, arguments: args, origin: "mcp-app", entryUri, sourceVersion }),
   });
   const data = (await r.json().catch(() => null)) as
     | (McpAppCallPayload & { error?: string; decision?: string; detail?: { error?: string; decision?: string } })
@@ -78,6 +82,14 @@ export async function mcpAppCall(
     throw new Error(failure?.error ?? `mcp call failed (${r.status})`);
   }
   return data;
+}
+
+/** Only the catalog may name an entry. The runtime rechecks read-only, URI and empty arguments. */
+export async function readAppEntry(app: McpToolUiInfo) {
+  if (!app.entry) return;
+  const reply = await mcpAppCall(app.server, app.entry.name, {}, app.resourceUri);
+  const update = readMcpAppResult(reply.mcpApp);
+  if (update?.server === app.server && update.resourceUri === app.resourceUri) return update;
 }
 
 /** 默认清单 store：组件层经 @/lib/runtime 引用。 */

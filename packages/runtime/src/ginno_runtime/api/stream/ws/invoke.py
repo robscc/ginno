@@ -40,6 +40,7 @@ from ... import sessions as sessions_mod
 from ...sessions import _first_agent_id, _start_goal_driver
 from ..engine import turn_error_fields
 from ...messages_ui import skill_display_text
+from ...messages_ui_blocks import page_reference_title
 from ....delegated_chat.runtime import desktop_origin
 from ..turn import _run_stream
 from .handshake import WsConn, unknown_session_frame
@@ -66,7 +67,7 @@ async def _touch_session_title(
     text = (user_text or "").strip()
     # Slash-skill turns carry the SKILL.md injection as their text; title the
     # user's actual invocation ("/name request") instead of the raw wrapper.
-    text = skill_display_text(text) or text
+    text = skill_display_text(text) or page_reference_title(text)
     if meta.get("title_auto", True) and text:
         title = text.replace("\n", " ")[:40]
         _session_meta_patch(
