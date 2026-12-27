@@ -33,12 +33,12 @@ import {
   AssistantBubble,
   ErrorCard,
   HandoffDivider,
+  MessageActions,
   TurnIdChip,
 } from "../streamCards";
 import { recoveryGroups } from "./recoveryGroups";
 import type { ChatMsg } from "../streamCore";
 import { transcriptRowKeys } from "@/lib/sessionFind";
-import { CopyBubbleButton } from "./CopyBubbleButton";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import type { SessionGuidance } from "../delegated/DelegatedGuideDialog";
 import { DelegatedMessageActions } from "../delegated/DelegatedMessageActions";
@@ -385,7 +385,7 @@ type RowProps = Pick<ComponentProps<typeof TranscriptList>,
   onFileLink: ComponentProps<typeof AssistantBubble>["onFileLink"];
   onInspectProcess: () => void;
   onAnswer: ComponentProps<typeof TranscriptList>["answerQuestion"];
-  remember: Omit<ComponentProps<typeof RememberMessageActions>, "message" | "userIdByTurn" | "align">;
+  remember: Omit<ComponentProps<typeof RememberMessageActions>, "message" | "userIdByTurn">;
   userId?: string;
 };
 
@@ -409,14 +409,14 @@ const TranscriptRow = memo(function TranscriptRow({
   const failText = (fr?: string) =>
     fr ? (tr.has(`sendFailed.${fr}`) ? tr(`sendFailed.${fr}`) : fr) : tc("sendFailed.unknownReason");
 
-  const rememberActions = (align?: "right") => {
+  const rememberActions = () => {
     if (m.teamReply || !sessionId) return null;
     const key = m.role === "user" ? (m.turnId ?? m.id) : (userId ?? m.turnId);
     if (!canRememberMessage(m, liveId) && !(key && (remember.rememberedTurns.has(key) || remember.pendingTurns.has(key)))) return null;
     // RememberMessageActions only looks up this message's turn.
     const userIdByTurn = new Map<string, string>();
     if (m.turnId && userId !== undefined) userIdByTurn.set(m.turnId, userId);
-    return <RememberMessageActions {...remember} message={m} userIdByTurn={userIdByTurn} align={align} />;
+    return <RememberMessageActions {...remember} message={m} userIdByTurn={userIdByTurn} />;
   };
   const findAnchor = {
     "data-find-row": rowKey,
@@ -549,7 +549,7 @@ const TranscriptRow = memo(function TranscriptRow({
     </div>
   ) : m.role === "user" ? (
     <div key={rowKey} {...findAnchor} className="group/delegated-message flex flex-col items-end gap-1">
-      <TurnIdChip turnId={m.turnId} />
+      <MessageActions blocks={m.blocks} turnId={m.turnId} remember={rememberActions()} />
       {/* w-full (not max-w-full): the row width must be definite so the
           bubble's max-w-[78%] resolves against the column, not against
           the row's own shrink-to-fit width — otherwise the percentage
@@ -592,12 +592,6 @@ const TranscriptRow = memo(function TranscriptRow({
         {m.status === "sending" && (
           <Loader2 className="h-4 w-4 shrink-0 animate-spin text-faint" aria-label={tc("composer.sendingAria")} />
         )}
-        {/* 用户气泡的复制按钮：与失败重发动作同一 hover 透明度语言，
-            无可复制文本（纯附件）时不渲染 */}
-        <CopyBubbleButton
-          blocks={m.blocks}
-          className="shrink-0 opacity-0 transition-opacity group-hover:opacity-100"
-        />
         <div
           data-message-bubble="user"
           className={`max-w-[78%] rounded-xl rounded-tr-md border px-3.5 py-2 text-sm leading-relaxed ${
@@ -610,7 +604,6 @@ const TranscriptRow = memo(function TranscriptRow({
         </div>
       </div>
       {delegationActions && <DelegatedMessageActions {...delegationActions} message={m} align="right" />}
-      {rememberActions("right")}
       {m.status === "failed" && (
         <div className="selectable text-[10px] text-red/80">
           {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
@@ -711,6 +704,7 @@ const TranscriptRow = memo(function TranscriptRow({
       )}
       <AssistantBubble key={sessionId}
         grouped={joined}
+        remember={rememberActions()}
         resumed={resumed}
         agent={agent}
         agentName={m.agentName}
@@ -751,7 +745,6 @@ const TranscriptRow = memo(function TranscriptRow({
       </>
       )}
       {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
-      {rememberActions()}
       </div>
     </Fragment>
   );

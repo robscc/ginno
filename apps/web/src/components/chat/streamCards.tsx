@@ -5,7 +5,7 @@
 // 助手气泡与加载动画点。全部通过 props 取数，不依赖 ChatStream 内部状态。
 
 import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, ChevronDown, FileEdit, Loader2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { agentHex } from "@/lib/theme";
@@ -48,13 +48,32 @@ return (
         setTimeout(() => setCopied(false), 1200);
       }
     }}
+    type="button"
+    data-testid="copy-turn-id"
+    aria-label={tc("turnId.title", { id: turnId })}
     title={tc("turnId.title", { id: turnId })}
-    className="rounded border border-line2 px-1 py-px font-mono text-[9px] text-faint transition-colors hover:border-violet/50 hover:text-violet"
+    className="inline-flex h-5 shrink-0 items-center rounded-md border border-line2 px-1.5 font-mono text-[10px] text-muted transition-colors hover:border-violet/50 hover:text-violet focus-visible:ring-2 focus-visible:ring-violet"
   >
     {copied ? tc("turnId.copied") : `#${short}`}
   </button>
 );
 }
+
+/** Keep the copy and memory controls together, even for messages without a trace ID. */
+export function MessageActions({ blocks, turnId, remember }: {
+  blocks: Block[];
+  turnId?: string;
+  remember?: ReactNode;
+}) {
+  return (
+    <div data-testid="message-actions" className="ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1 empty:hidden">
+      <CopyBubbleButton blocks={blocks} />
+      {remember}
+      <TurnIdChip turnId={turnId} />
+    </div>
+  );
+}
+
 /** 共享相对时间 ticker（2026-11-15 空闲治理）：旧版每个已完成气泡各挂一个
  *  60s interval（N 气泡 N 计时器）。模块级单 timer + 订阅集，最后一个订阅
  *  离开时停表。重渲染仍按订阅者分发（relTime 分钟粒度需要），但计时器 O(1)。 */
@@ -278,7 +297,7 @@ return (
 }
 
 export const AssistantBubble = memo(function AssistantBubble({
-  grouped, resumed,
+  grouped, resumed, remember,
   subagentTypeName,
 agent,
 agentName,
@@ -301,6 +320,7 @@ onInspectProcess,
 }: {
 grouped?: boolean;
 resumed?: boolean;
+remember?: ReactNode;
 agent: AgentConfig | null;
 agentName?: string;
 /** 子代理类型名（子会话视图传入）：优先于继承来的 persona 名显示 */
@@ -494,7 +514,7 @@ return (
   <div className="min-w-0">
     {/* C+ 方案②归属徽标：agent 色 dot + 名字 pill（原型风格），替代原先的
         头像方块——归属信息一眼可见，且与「X 接手」分隔线同一视觉语言。 */}
-    <div className={`mb-1 flex items-center gap-2 ${resumed ? "mt-3 border-t border-line pt-2" : ""}`}>
+    <div className={`mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 ${resumed ? "mt-3 border-t border-line pt-2" : ""}`}>
       {resumed ? (
         <span className="text-xs text-muted">{tc("lastwords.continued")}</span>
       ) : <span
@@ -506,11 +526,7 @@ return (
         {displayName}
       </span>}
       {timeLabel ? <span className="text-xs text-faint">{timeLabel}</span> : null}
-      <span className="ml-auto flex items-center gap-1.5">
-        {/* 每个气泡一个复制按钮（2026-10-26）：与 turnId chip 同层，常驻但低调 */}
-        <CopyBubbleButton blocks={blocks} />
-        <TurnIdChip turnId={turnId} />
-      </span>
+      <MessageActions blocks={blocks} turnId={turnId} remember={remember} />
     </div>
     <div data-message-bubble={grouped ? undefined : "assistant"} className={`${grouped ? "" : "rounded-xl border border-line/80 bg-card px-3.5 py-2.5"} text-sm leading-relaxed text-txt transition-all duration-500 ${
       failed

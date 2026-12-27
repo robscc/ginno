@@ -10,7 +10,7 @@
 
 import { useEffect, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Bookmark, BookmarkCheck, X } from "lucide-react";
+import { Bookmark, BookmarkCheck, BookmarkPlus, LoaderCircle, X } from "lucide-react";
 import { pushNotice } from "@/lib/notice";
 import { getAgentWithPolicy } from "@/lib/api/agentMemory";
 import type { FactStatus } from "@/lib/api/memoryP1";
@@ -45,7 +45,7 @@ const SETTINGS_KEYS = new Set([
   "sentReviewFallback", "needConfirm", "errors.capture_off", "errors.memory_off", "errors.hindsight_write_denied",
 ]);
 
-const ACTION_STYLE = "inline-flex items-center gap-1 rounded px-1 py-0.5 text-muted hover:bg-hover hover:text-violet disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent";
+const ACTION_STYLE = "inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent";
 
 /** 本组件用到的会话级上下文（TranscriptList 从 session 取一次，逐行透传） */
 export interface RememberContext {
@@ -111,7 +111,7 @@ export function useRememberPolicy(input: PolicyInput): RememberPolicy {
 // ── 单行操作条 ──
 
 export function RememberMessageActions({
-  message, context, userIdByTurn, rememberedTurns, pendingTurns, onRemembered, onPending, align,
+  message, context, userIdByTurn, rememberedTurns, pendingTurns, onRemembered, onPending,
 }: {
   message: ChatMsg;
   context: RememberContext;
@@ -122,7 +122,6 @@ export function RememberMessageActions({
   pendingTurns: ReadonlySet<string>;
   onRemembered: (turnKey: string) => void;
   onPending: (turnKey: string) => void;
-  align?: "right";
 }) {
   const { tr } = useChatT();
   // chat.remember.* 全部是本功能新增的 key；tr 为 string 签名版本（见 blocks/i18n）
@@ -144,6 +143,8 @@ export function RememberMessageActions({
   // 「已记住」每回合只标一处：落在该回合的用户行（助手行点「记住」也标到同一处）
   const remembered = role === "user" && !!turnKey && rememberedTurns.has(turnKey);
   const pending = role === "user" && !!turnKey && !remembered && pendingTurns.has(turnKey);
+  const Icon = busy ? LoaderCircle : remembered ? BookmarkCheck : pending ? Bookmark : BookmarkPlus;
+  const iconColor = remembered ? "text-green" : pending ? "text-amber-500" : "text-violet/80 hover:text-violet";
   const choiceOpen = state.phase === "choose";
 
   // 落点选择打开时把焦点交给第一项；Esc 关闭后（按钮重新启用时）把焦点还给「记住」按钮（键盘路径）。
@@ -239,16 +240,16 @@ export function RememberMessageActions({
 
   return (
     <div ref={rootRef} data-testid="msg-remember-row"
-      className={`flex flex-wrap items-center gap-2 text-[11px] ${align === "right" ? "justify-end" : "mt-1"}`}
+      className="contents text-[11px]"
       onKeyDown={(e) => { if (e.key === "Escape" && choiceOpen) { e.stopPropagation(); cancelChoose(); } }}>
       {remembered && (
-        <span data-testid="msg-remembered" data-turn-id={turnKey} className="inline-flex items-center gap-1 text-faint">
-          <BookmarkCheck aria-hidden className="size-3" />{t("remembered")}
+        <span data-testid="msg-remembered" data-turn-id={turnKey} className="order-first text-muted">
+          {t("remembered")}
         </span>
       )}
       {pending && (
-        <span data-testid="msg-remember-pending" data-turn-id={turnKey} className="inline-flex items-center gap-1 text-faint">
-          <Bookmark aria-hidden className="size-3" />{t("pending")}
+        <span data-testid="msg-remember-pending" data-turn-id={turnKey} className="order-first text-muted">
+          {t("pending")}
         </span>
       )}
       {showButton && (
@@ -257,20 +258,20 @@ export function RememberMessageActions({
           disabled={blocker !== "" || busy || choiceOpen}
           onClick={() => void capture(false)}
           title={title} aria-label={title} aria-expanded={choiceOpen || undefined}
-          className={`${ACTION_STYLE} ${align === "right" ? "opacity-0 group-hover/delegated-message:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100" : ""}`}>
-          {state.phase === "busy" ? <Bookmark aria-hidden className="size-3 animate-pulse" /> : <Bookmark aria-hidden className="size-3" />}
+          className={`${ACTION_STYLE} ${iconColor}`}>
+          <Icon aria-hidden fillOpacity={0.12} className={`size-3.5 ${busy ? "motion-safe:animate-spin" : "fill-current"}`} />
           <span className="sr-only">{t("action")}</span>
         </button>
       )}
-      {state.phase === "busy" && <span role="status" className="text-faint">{t("busy")}</span>}
+      {state.phase === "busy" && <span role="status" className="order-first text-faint">{t("busy")}</span>}
       {state.phase === "error" && (
-        <span role="alert" data-testid="msg-remember-status" data-error={state.error} className="text-red/80">
+        <span role="alert" data-testid="msg-remember-status" data-error={state.error} className="order-last basis-full text-right text-red/80">
           {t(`errors.${state.error}`)}
         </span>
       )}
       {choiceOpen && (
         <div role="group" data-testid="mem-target-choice" aria-label={t("choiceTitle")}
-          className="flex w-full flex-wrap items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-txt">
+          className="order-last flex w-full flex-wrap items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-txt">
           <span className="min-w-0 flex-1 basis-full text-muted">{t("choiceTitle")}</span>
           <button ref={nativeRef} type="button" data-testid="mem-target-native"
             onClick={() => void capture(true)}

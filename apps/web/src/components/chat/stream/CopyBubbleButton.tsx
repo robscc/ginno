@@ -33,6 +33,8 @@ export function CopyBubbleButton({
   if (!text) return null;
   return (
     <button
+      type="button"
+      data-testid="copy-message-content"
       onClick={async () => {
         if (await copyText(text)) {
           setCopied(true);
@@ -41,11 +43,11 @@ export function CopyBubbleButton({
       }}
       title={copied ? tc("copyContent.copied") : tc("copyContent.title")}
       aria-label={tc("copyContent.title")}
-      className={`inline-flex h-5 w-5 items-center justify-center rounded transition-colors ${
-        copied ? "text-green" : "text-faint hover:text-txt"
+      className={`inline-flex size-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet ${
+        copied ? "text-green" : "text-muted hover:text-txt"
       } ${className}`}
     >
-      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+      {copied ? <Check aria-hidden className="size-3.5" /> : <Copy aria-hidden className="size-3.5" />}
     </button>
   );
 }
