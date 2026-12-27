@@ -78,6 +78,44 @@ def test_saved_code_width_never_covers_chat_controls(app, theme):
     expect(details).to_have_css("width", "720px")
 
 
+def test_long_session_title_and_touch_targets(app, tmp_path):
+    page, port, _ = app
+    title = "业务数据核对与异常处理 · Invoice import reconciliation and exception report 2026-Q4"
+    sid = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": title,
+    })["id"]
+    _set_width(page, 1280, 820)
+    open_session(page, port, sid)
+    header = page.locator("[data-session-topbar]")
+    expect(header.locator("h1")).to_have_text(title)
+    trace = header.get_by_role("button", name=f"#{sid[:8]}", exact=True)
+    expect(trace).to_be_visible()
+    assert sid in trace.get_attribute("title")
+    expect(header.get_by_test_id("context-activity-button")).to_be_visible()
+    box = header.bounding_box()
+    assert box and box["width"] >= 560 and box["height"] <= 50, box
+    group = page.get_by_role("group", name="Group sessions by")
+    project = group.get_by_role("button", name="Projects", exact=True)
+    project.focus()
+    page.keyboard.press("Space")
+    expect(project).to_have_attribute("aria-pressed", "true")
+    expect(group.locator('[aria-pressed="true"]')).to_have_count(1)
+    assert group.evaluate("el => [...el.querySelectorAll('button')].every(b => b.getBoundingClientRect().height >= 28)")
+
+    touch = page.context.browser.new_page(has_touch=True, viewport={"width": 390, "height": 844})
+    try:
+        open_session(touch, port, sid)
+        bar = touch.locator("[data-session-topbar]")
+        expect(bar.locator("h1")).to_have_text(title)
+        expect(bar.get_by_test_id("context-activity-button")).to_be_visible()
+        buttons = bar.locator("button:visible")
+        sizes = buttons.evaluate_all("buttons => buttons.map(el => {const r=el.getBoundingClientRect(); return [r.width,r.height]})")
+        assert sizes and all(min(size) >= 44 for size in sizes), sizes
+        assert bar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    finally:
+        touch.close()
+
+
 def test_resize_collapse_focus_and_expand_workspace(app):
     page, port, sid = app
     _set_width(page, 1440)

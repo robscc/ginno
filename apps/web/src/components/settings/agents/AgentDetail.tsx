@@ -130,7 +130,7 @@ export function AgentDetail({
     <div className="flex min-h-0 flex-1 flex-col" data-agent-detail={agent.id} data-agent-archived={archived ? "true" : "false"}>
       <header className="relative z-10 shrink-0 border-b border-line bg-card px-[var(--ui-page-pad)] pt-[var(--ui-panel-pad)]">
         <div className="flex flex-wrap items-center gap-3">
-          {onBack && <button type="button" data-agent-back-to-directory aria-label={t("directoryLabel")} onClick={onBack} className="studioBack text-muted"><ChevronLeft size={18} /></button>}
+          {onBack && <button type="button" data-agent-back-to-directory aria-label={t("directoryLabel")} onClick={onBack} className="studioBack min-h-ui-action min-w-ui-action place-items-center rounded-lg text-muted hover:bg-card2"><ChevronLeft size={18} /></button>}
           <IconDesigner hero disabled={archived} icon={identity.icon || "duck"} color={identity.color || "indigo"} onChange={onIdentity} />
           <div className="min-w-0 flex-[1_1_120px]">
             <div className="flex items-center gap-2">
@@ -146,7 +146,7 @@ export function AgentDetail({
             {archived && <button type="button" disabled={busy} className="min-h-[var(--ui-control-h)] rounded-lg bg-violet px-3 text-xs text-white" onClick={onRestore}>{t("restore")}</button>}
             {!archived && <div ref={actions} className="relative" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setMore(false); }}
               onKeyDown={e => { if (e.key === "Escape" && more) { e.stopPropagation(); setMore(false); moreButton.current?.focus(); } }}>
-              <button ref={moreButton} type="button" aria-label={t("more")} aria-expanded={more} onClick={() => { moreButton.current?.focus(); setMore(!more); }} className="grid min-h-[var(--ui-action-h)] w-8 place-items-center rounded-lg border border-line text-muted"><Ellipsis size={16} /></button>
+              <button ref={moreButton} type="button" aria-label={t("more")} aria-expanded={more} onClick={() => { moreButton.current?.focus(); setMore(!more); }} className="grid min-h-[var(--ui-action-h)] min-w-ui-action w-8 place-items-center rounded-lg border border-line text-muted"><Ellipsis size={16} /></button>
               {more && <div className="absolute right-0 top-full z-20 mt-1 grid min-w-36 rounded-xl border border-line bg-card p-1 text-xs text-txt shadow-lg"
                 onMouseDown={e => e.preventDefault()} onClick={() => setMore(false)}>
                 {!agent.is_default && <button type="button" className="rounded-lg p-2 text-left hover:bg-card2" onClick={onSetDefault}>{t("setDefault")}</button>}

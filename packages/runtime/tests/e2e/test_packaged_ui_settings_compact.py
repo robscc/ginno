@@ -240,6 +240,11 @@ def test_coarse_pointer_restores_44px_targets(tmp_path):
                 assert _h(pg, "[data-agent-detail] header button[aria-label=More]") == 44
                 assert _h(pg, "[data-agent-detail] input[id$='-name']") >= 44
                 pg.set_viewport_size({"width": 390, "height": 844})
+                for selector in ("[data-agent-back-to-directory]", "[data-agent-detail] header button[aria-label=More]"):
+                    target = pg.locator(selector)
+                    target.wait_for(state="visible")
+                    box = target.bounding_box()
+                    assert box and min(box["width"], box["height"]) >= 44, (selector, box)
                 _no_overflow(pg)
             finally:
                 browser.close()

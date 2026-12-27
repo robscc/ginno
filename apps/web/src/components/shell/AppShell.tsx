@@ -136,15 +136,17 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   // survive any route change.
   const didInit = useRef(false);
 
-  // hash 路由兼容（2026-11-18 旅程走查 P2-7）：Next 静态导出只认 path 路由，
-  // 外部书签/文档常写 `#/schedule` 这类 hash 形式——挂载时一次性把 #/xxx
-  // 规范化为 /xxx 并 replace（不留历史项），仅路径形 hash 生效，锚点不动。
+  // Legacy bookmarks can arrive on first load or while the shell stays mounted.
+  // Only accept local paths. Leave page anchors and workflow fragments alone.
   useEffect(() => {
-    const h = window.location.hash;
-    const m = h && h.match(/^#(\/[\w/-]*)$/);
-    if (m && m[1] !== window.location.pathname) router.replace(m[1]);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    const openHashPath = () => {
+      const target = window.location.hash.match(/^#(\/(?!\/)[\w/-]*)$/)?.[1];
+      if (target && target !== window.location.pathname) router.replace(target);
+    };
+    openHashPath();
+    window.addEventListener("hashchange", openHashPath);
+    return () => window.removeEventListener("hashchange", openHashPath);
+  }, [router]);
 
   const { runtimeStale, dismissRuntimeStale } = useRuntimeStale();
 

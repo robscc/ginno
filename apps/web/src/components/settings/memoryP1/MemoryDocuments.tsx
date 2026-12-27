@@ -43,7 +43,10 @@ export function sharedMarkers(content: string, agentId: string) {
   return Array.from(content.matchAll(/^<!-- shared from agent:(\S+) entry:(\S+) rev:(\d+) -->\r?$/gm))
     .filter(m => m[1] === agentId).map(m => ({entryId:m[2], revision:Number(m[3])}));
 }
-export function GlobalView({agentId, zh, readOnly, onDirty, reload, refreshKey, view}: Options & {view: "raw" | "versions" | "shares"}) {
+export function GlobalView({agentId, zh, readOnly, onDirty, reload, refreshKey, view, privateEntries}: Options & {
+  view: "raw" | "versions" | "shares";
+  privateEntries: ReadonlyArray<{id: string}>;
+}) {
   const t = readerText(zh);
   const {data, error, setData} = useRead<GlobalMemory>(readGlobal, agentId, refreshKey);
   const [old, setOld] = useState<(DocumentText & {id: string})>();
@@ -63,13 +66,22 @@ export function GlobalView({agentId, zh, readOnly, onDirty, reload, refreshKey, 
       setData({...saved, versions:[]}); setOld(undefined); reload();
     }};
   const markers = sharedMarkers(data.content, agentId);
+  // Match only IDs in this agent's loaded list. Markers can be hand-edited.
+  const privateIds = new Set(view === "shares" ? privateEntries.map(e => e.id) : []);
   return <section className="space-y-3 text-sm [overflow-wrap:anywhere]" data-testid="agent-memory-global">
     <Status error={error} zh={zh} loading={false}/>
     {filtered && <p role="status">{t.filtered}</p>}
     {view === "raw" && <MemoryReader {...options}/>}
-    {view === "shares" && <><p className={label}>{t.markersHint}</p>
+    {view === "shares" && <>
+      <p className={label} data-testid="mem-global-scope">{t.markersHint}</p>
       {!markers.length && <p>{t.noMarkers}</p>}
-      {markers.map((m,i) => <div key={i} className="rounded-lg border border-line p-3">{agentId} · {m.entryId} · v{m.revision}</div>)}</>}
+      {markers.map((m, i) => (
+        <div key={i} data-testid="mem-share-marker" data-entry-id={m.entryId} className="rounded-lg border border-line p-3">
+          <p>{agentId} · {m.entryId} · v{m.revision}</p>
+          <p className="text-body text-muted">{privateIds.has(m.entryId) ? t.privateMatch : t.privateMissing}</p>
+        </div>
+      ))}
+    </>}
     {view === "versions" && <>
       {!data.versions.length && <p>{t.noBackups}</p>}
       {failure && <p role="alert" className="text-red-600 night:text-red-400">{failure}</p>}

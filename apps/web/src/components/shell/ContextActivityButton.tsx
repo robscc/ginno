@@ -216,7 +216,7 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
         aria-label={`${label} · ${occupancy}`} aria-expanded={open} aria-controls={open ? id : undefined}
         onClick={() => { if (open) close(true); else showLatest(); }}
         title={context?.window ? undefined : occupancy}
-        className="relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-card hover:text-txt aria-expanded:bg-card">
+        className="ui-action-icon relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-card hover:text-txt aria-expanded:bg-card">
         {context?.window ? <OccupancyRing ctx={context} tr={tr} /> : (
           <span className="inline-flex size-5 items-center justify-center rounded-full border border-line2 text-[9px]" aria-hidden>—</span>
         )}

@@ -39,7 +39,7 @@ function SessionIdChip({ sessionId }: { sessionId?: string }) {
         }
       }}
       title={tr("topbar.idChipTitle", { id: sessionId })}
-      className="shrink-0 whitespace-nowrap rounded border border-line2 px-1 py-px font-mono text-[9px] text-faint transition-colors hover:border-violet/50 hover:text-violet"
+      className="min-h-ui-action shrink-0 whitespace-nowrap rounded border border-line2 px-1 py-px font-mono text-label text-muted transition-colors hover:border-violet/50 hover:text-txt [@media(pointer:coarse)]:min-h-ui-touch"
     >
       {copied ? tr("topbar.copied") : `#${short}`}
     </button>
@@ -91,7 +91,7 @@ export function TopBar({
             <AgentIcon name={agent.icon} className="h-[18px] w-[18px]" />
           </span>
         )}
-        <h1 className="min-w-[5rem] max-w-full truncate text-[15px] font-semibold tracking-tight text-txt" title={session?.title || tr("topbar.newSession")}>
+        <h1 className="min-w-[5rem] max-w-full flex-1 truncate text-title font-semibold tracking-tight text-txt" title={session?.title || tr("topbar.newSession")}>
           {session?.title || tr("topbar.newSession")}
         </h1>
         <SessionIdChip sessionId={session?.id} />

@@ -16,7 +16,7 @@
 * 发送与停止互换时位置不漂移：两个按钮的外框逐项相等；Enter 发送恰好一条
   用户帧，运行中 Esc 恰好一条 stop 帧；
 * 侧问入口在窄窗照常可用（Esc 只退侧问模式，停止按钮仍在）；
-* 工具记录：行间一条 1px 分隔线、行本身无左边框无圆角，折叠组头保留操作数。
+* 工具记录：每行有 1px 轮廓、圆角和左侧状态边，折叠组头保留操作数。
 """
 
 from __future__ import annotations
@@ -235,7 +235,7 @@ def test_compact_chat_composer(tmp_path, monkeypatch, width, height):
                 assert _box(page, SEND)["y"] == pytest.approx(send_box["y"], abs=0.5)
                 assert not [f for f in sent if f.get("type") == "stop"]  # Esc 退侧问模式没发 stop
 
-                # ── 工具记录：分隔线、无左边框、折叠头保留操作数 ──
+                # ── 工具记录：每行保留轮廓和状态边，折叠头保留操作数 ──
                 fold = page.locator("[data-process-fold]")
                 expect(fold).to_have_count(1)
                 title = fold.locator(":scope > button")
@@ -245,11 +245,16 @@ def test_compact_chat_composer(tmp_path, monkeypatch, width, height):
                     title.press("Enter")
                 rows = fold.locator("[data-tool-row]")
                 expect(rows).to_have_count(2)
-                edge = "el => [getComputedStyle(el).borderLeftWidth, getComputedStyle(el).borderTopWidth, getComputedStyle(el).borderTopStyle, getComputedStyle(el).borderTopLeftRadius, getComputedStyle(el).borderTopColor]"
-                first = rows.nth(0).evaluate(edge)
-                second = rows.nth(1).evaluate(edge)
-                assert first[:2] == ["0px", "0px"] and first[3] == "0px", first
-                assert second[:3] == ["0px", "1px", "solid"] and second[3] == "0px", second
+                for row in (rows.nth(0), rows.nth(1)):
+                    expect(row).to_have_attribute("data-operation-state", "completed")
+                    actual = row.evaluate("""el => {
+                        const s = getComputedStyle(el), edge = getComputedStyle(el, '::before');
+                        return {width: s.borderWidth, style: s.borderStyle, radius: s.borderTopLeftRadius,
+                                edge: edge.width, background: edge.backgroundImage};
+                    }""")
+                    assert actual["width"] == "1px" and actual["style"] == "solid", actual
+                    assert actual["radius"] == "8px", actual
+                    assert actual["edge"] == "3px" and actual["background"] != "none", actual
 
                 # ── 助手正文 14px，长文不横向溢出 ──
                 assert _css(page, "[data-message-bubble=assistant]", "font-size") == "14px"

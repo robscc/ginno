@@ -29,6 +29,10 @@ Layout at a glance:
 | `packages/extension` | Chrome extension (browser companion) |
 | `docs/` | architecture + one design doc per subsystem |
 
+## UI and interaction changes
+
+Start with the [Ginno UI/UX guide](docs/design/ui-style.md). Identify the user task, existing component and behavior to preserve. Check the narrowest affected layout and one failure or cancellation path. Include the observed before/after result and any gaps in the review. When a shared interaction changes, update the guide and its browser regression together. The [review notes](docs/design/ui-ux-review-2026-12-27.md) record findings for this version.
+
 ## Testing
 
 ### Pre-commit hooks（强烈建议装）

@@ -217,7 +217,7 @@ function MemoryPanel({agentId, onDirtyChange, onLeave, onAgentSaved, readOnly = 
             }}/>}
           {page === "private" && view === "index" && <IndexView {...docs}/>}
           {page === "global" && <>{tabs({raw:zh ? "原文" : "Document",shares:zh ? "共享记录" : "Shares",versions:zh ? "版本" : "Versions"},globalView,k => setGlobalView(k as typeof globalView))}
-            <GlobalView {...docs} view={globalView}/></>}
+            <GlobalView {...docs} view={globalView} privateEntries={entries}/></>}
           {page === "preview" && <PreviewView {...docs}/>}
           {page === "policy" && <fieldset disabled={readOnly || busy || autoBusy} className="rounded-xl border border-line bg-card p-4" data-testid="agent-memory-policy">
             <legend className="px-1 font-semibold text-txt">{t.title}</legend>

@@ -3,6 +3,12 @@
 Ginno 是本地 AI Agent 桌面应用：Tauri(Rust) 壳 + Next.js 前端 + Python(LangGraph/FastAPI) sidecar。
 版本节奏：语义化版本 + tag 发版（见下「发版」），CHANGELOG.md 记账。
 
+## UI / UX 任务入口
+
+改界面或交互先读 [Ginno UI / UX 规范](docs/design/ui-style.md)，按涉及区域选用例。开工时说明用户路径、复用组件、窄屏让位顺序和不应改变的行为。优先沿用现有区域、语义字号与主题变量。旧原型与[历史基线](docs/design/ui-style-baseline.md)只供对照。
+
+聊天改动要区分系统事件、流式占位、待处理项和真实交付。首字前停止不留智能体空泡，已有内容、引用和草稿不能丢。交付时写明复现路径、验证窗口、前后差异及未覆盖项。通用约定有变化时同步规范、实现和对应回归。
+
 ## ⚠️ 排障第一步：别看错目录
 
 **Ginno 的数据和日志在 `~/.ginno/`，不在 `~/.claude/`。**
