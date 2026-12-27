@@ -281,6 +281,8 @@
       "globalDocument": "全局共享文档",
       "filtered": "服务端已过滤正文，请核对保存后的原文。",
       "markersHint": "下列标记来自现行全局文件，仅列本智能体。标记可被手动修改，无法确定副本正文边界。另列的分享事件来自变更记录。",
+      "privateMatch": "私有条目中有相同编号",
+      "privateMissing": "私有条目中未找到此编号",
       "noMarkers": "暂无分享标记",
       "noBackups": "暂无全局备份",
       "compareCurrent": "对比当前版本",

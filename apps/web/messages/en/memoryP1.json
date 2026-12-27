@@ -281,6 +281,8 @@
       "globalDocument": "Global document",
       "filtered": "Server filtering changed the text. Check the saved file.",
       "markersHint": "Current file markers for this agent can be edited and do not delimit copies. Share events are listed separately from the change log.",
+      "privateMatch": "Matching ID in private entries",
+      "privateMissing": "No matching ID in private entries",
       "noMarkers": "No share markers",
       "noBackups": "No global backups",
       "compareCurrent": "Compare with current",
