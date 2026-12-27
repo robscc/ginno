@@ -321,9 +321,13 @@ def amend_plan(
                 or it.get("expected_outputs") is not None
             )
         }
-        if plan["status"] == PLAN_COMPLETED and any(
-            x["item_id"] in retry and (x["status"] in (ITEM_FAILED, ITEM_STOPPED)
-                                       or x["item_id"] in affected) for x in plan["items"]
+        # Follow-up work can reopen a completed plan. Cancellation stays final.
+        if plan["status"] == PLAN_COMPLETED and (
+            add
+            or any(
+                x["item_id"] in retry and (x["status"] in (ITEM_FAILED, ITEM_STOPPED)
+                                           or x["item_id"] in affected) for x in plan["items"]
+            )
         ):
             plan["status"] = PLAN_ACTIVE
         if plan["status"] not in PLAN_OPEN:

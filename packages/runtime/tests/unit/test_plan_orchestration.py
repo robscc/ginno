@@ -101,6 +101,30 @@ def test_plan_amend_preserves_lifecycle(isolated_home):
     assert updated["version"] == 4
 
 
+def test_plan_amend_add_reopens_completed(isolated_home):
+    """已结束清单追加条目时重开，已完成条目的结果保留。"""
+    plan = _mk(items=[{"agent_type": "implementer", "goal": "a"}])
+    pid = plan["plan_id"]
+    store.mark_running("default", "s1", pid, "it_1", "c1")
+    settled = store.mark_settled("default", "s1", pid, "it_1", "done", result_summary="first")
+    assert settled["status"] == store.PLAN_COMPLETED
+    # 不 add 也不 reset → 仍拒（保持 completed 语义）
+    _, err = store.amend_plan("default", "s1", pid, update={"it_1": {"goal": "x"}})
+    assert "completed" in err
+    updated, err = store.amend_plan(
+        "default", "s1", pid, add=[{"agent_type": "implementer", "goal": "b"}]
+    )
+    assert updated is not None and err == "", err
+    assert updated["status"] == store.PLAN_ACTIVE
+    assert updated["version"] == settled["version"] + 1
+    assert updated["items"][0] == settled["items"][0]
+    new_item = next(it for it in updated["items"] if it["item_id"] == "it_2")
+    assert new_item["status"] == store.ITEM_PENDING
+    assert [it["item_id"] for it in store.ready_items(updated)] == ["it_2"]
+    # 重开落盘可重读（watcher 下一 tick 能接着调度）
+    assert store.get_plan("default", "s1", pid)["status"] == store.PLAN_ACTIVE
+
+
 def test_plan_amend_rejects(isolated_home):
     plan = _mk()
     pid = plan["plan_id"]
@@ -272,6 +296,26 @@ def test_plans_section_diff(isolated_home):
 
 
 # ---- 2026-10-13 收口批次：split→watcher / 设置开关 / /plan 命令 / 专用信封 --
+
+
+async def test_watcher_rearms_when_plan_reopened_during_shutdown(isolated_home, monkeypatch):
+    """正常收官（判完「无 open 清单」）瞬间清单被 amend 重开 → watcher 自己
+    重新拉起，不丢那次 notify_change 唤醒（2026-12-27 completed+add 重开）。"""
+    _mk()  # s1 有一张 active 清单
+    real = store.list_plans
+    state = {"first": True}
+
+    def fake(slug, sid):
+        if state["first"]:  # 模拟 while 里判到「没有 open 清单」的那一刻
+            state["first"] = False
+            return []
+        return real(slug, sid)
+
+    monkeypatch.setattr(store, "list_plans", fake)
+    restarted = []
+    monkeypatch.setattr(watcher, "ensure_watcher", restarted.append)
+    await watcher._watch_loop("s1")
+    assert restarted == ["s1"]
 
 
 async def test_watcher_end_to_end_spawn_settle_complete(isolated_home, monkeypatch):

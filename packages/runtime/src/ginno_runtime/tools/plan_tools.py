@@ -106,6 +106,9 @@ def build_plan_tools(
     ) -> str:
         """Amend an existing plan: add / remove / retry / edit items.
 
+        Adding items to a completed plan reopens it (status → active), so an
+        unfinished goal can be appended instead of creating a new plan.
+
         Args:
             plan_id: The plan id from create_subagent_plan.
             add_items: New items, same shape as create (depends_on may
