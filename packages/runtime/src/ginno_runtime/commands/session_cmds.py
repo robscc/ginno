@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from typing import Literal
+from uuid import uuid4
 
 from langchain_core.messages import RemoveMessage
 
@@ -191,6 +192,11 @@ def _clear_handler(project_slug: str | None = None, session=None, args=None) -> 
         "请通过异步入口（WS invoke）运行 /clear",
     )
 
+
+class ClearReceipt(str):
+    """Text for IM clients after a successful clear, already broadcast as context activity."""
+
+
 async def _clear_async_handler(
     project_slug: str | None = None, session=None, args=None
 ) -> str:
@@ -202,7 +208,7 @@ async def _clear_async_handler(
     /compact — a history rewrite must never race a live turn. After the
     rewrite, ``history.cleared`` is broadcast so every open UI drops its local
     transcript (the /history endpoint now rebuilds from an empty checkpoint);
-    the receipt notice that follows lands as the first bubble of the fresh chat.
+    the context activity receipt follows the reset so it survives the wipe.
     """
     if not session:
         return t("(/clear must be used inside a session)", "（/clear 必须在会话内使用）")
@@ -281,7 +287,18 @@ async def _clear_async_handler(
 
     await asyncio.to_thread(clear_context_activity, slug, sid)
     await _push_session_event(sid, "history.cleared", {})
-    return (
+    # Send activity after the reset so open clients retain the receipt.
+    from ..context_activity import record as record_context_activity
+
+    activity = await asyncio.to_thread(
+        record_context_activity,
+        slug,
+        sid,
+        [{"id": f"cleared:{uuid4().hex}", "kind": "cleared",
+          "count": len(msgs), "freed": freed}],
+    )
+    await _push_session_event(sid, "context.updated", {"changes": [], "activity": activity})
+    return ClearReceipt(
         t(
             f"🧹 Context cleared — removed {len(msgs)} message(s) (~{freed} tokens freed).",
             f"🧹 上下文已清空 —— 移除了 {len(msgs)} 条消息（约释放 {freed} tokens）。",

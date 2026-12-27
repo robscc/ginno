@@ -344,7 +344,7 @@ export function PinStream({
       case "history.cleared":
         clearContextActivity(sessionId);
         // /clear 清空了 checkpoint —— 本地 transcript 整体丢弃，live 气泡
-        // 状态复位（紧随其后的收据 notice 会经 ensureLive 新开气泡）。
+        // 状态复位，清空回执由 context.updated 接收。
         turnIdRef.current = "";
         absorbedAssignments.current.clear();
         api.closeLive(false);

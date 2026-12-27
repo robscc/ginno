@@ -18,6 +18,7 @@ from pathlib import Path
 from .... import commands as _commands
 from .... import session_env
 from ....checkpointer import DELEGATED_CHAT_OWNER_TURN
+from ....commands.session_cmds import ClearReceipt
 from ....server_shared import (
     _COMPACTING,
     _MANAGED_TURNS,
@@ -341,9 +342,11 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
             # 回复永久丢失，还炸 "send after websocket.close"，UI 永远
             # 卡「发送失败」（2026-10-12 实测，turn 帧早因 2026-08-05
             # 同类事故改广播，命令回复是漏网之鱼）。
-            await _push_session_event(
-                session_id, "notice", _notice_payload, turn_id
-            )
+            # Keep refusals and empty-session replies visible.
+            if not isinstance(_reply, ClearReceipt):
+                await _push_session_event(
+                    session_id, "notice", _notice_payload, turn_id
+                )
             await _push_session_event(
                 session_id, "message.end", {}, turn_id
             )

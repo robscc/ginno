@@ -242,6 +242,10 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
                   const count = entry.count ?? 0;
                   const [title, detail] = (() => {
                     switch (entry.kind) {
+                      case "cleared": return [
+                        tr("contextActivity.cleared"),
+                        tr("contextActivity.clearedDetail", { count, freed: entry.freed ?? 0 }),
+                      ];
                       case "compaction": return entry.outcome
                         ? [tr("contextActivity.manualCompaction"), entry.detail ?? ""]
                         : [tr("contextActivity.compaction"), tr("contextActivity.compactionDetail", { count })];

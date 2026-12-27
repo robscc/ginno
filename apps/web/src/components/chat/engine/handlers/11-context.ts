@@ -44,9 +44,7 @@ export function onContextCompacted(ctx: EngineCtx, sid: string, ev: ServerEvent)
 
 export function onHistoryCleared(ctx: EngineCtx, sid: string) {
   clearContextActivity(sid);
-  // /clear 已把 checkpoint 的 messages 清空：本地 transcript 整体丢弃，
-  // 流式状态一并复位（ensureLive 会在空 store 上为紧随其后的 /clear
-  // 收据 notice 新开一个气泡，作为新对话的第一条）。
+  // 清空转录并重置流状态，后续 context.updated 仅写入上下文动态。
   ctx.storeRef.current[sid] = [];
   ctx.compactionRef.current[sid] = null;
   ctx.liveBySessionRef.current[sid] = null;

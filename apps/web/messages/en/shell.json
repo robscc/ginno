@@ -289,7 +289,9 @@
       "memoryDetail": "Long-term memory in MEMORY.md changed.",
       "roleTools": "Available tool count changed",
       "mcpTools": "MCP tools updated",
-      "toolCountDetail": "{previous} → {count, plural, one {# tool} other {# tools}}"
+      "toolCountDetail": "{previous} → {count, plural, one {# tool} other {# tools}}",
+      "cleared": "Context cleared",
+      "clearedDetail": "Removed {count} messages (~{freed} tokens freed)."
     },
     "topbar": {
       "newSession": "New Session",

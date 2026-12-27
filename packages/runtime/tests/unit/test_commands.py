@@ -459,13 +459,14 @@ class _ClearGraph(_CompactGraph):
 async def _run_clear(monkeypatch, graph, *, running=(), pending=()):
     """Drive BUILTINS['clear'].async_handler with the server-side pieces the
     handler lazily imports stubbed at their modules; returns (reply, calls)."""
-    calls = {"heal": 0, "event": 0}
+    calls = {"heal": 0, "event": 0, "events": []}
 
     async def _heal(graph_, config):
         calls["heal"] += 1
 
     async def _push(sid, event, payload, turn_id=None):
         calls["event"] += 1
+        calls["events"].append((event, payload))
 
     monkeypatch.setattr(api_stream, "_heal_interrupted_turn", _heal)
     monkeypatch.setattr(server_shared, "_push_session_event", _push)
@@ -488,7 +489,12 @@ async def test_clear_async_zombie_heals_then_clears(isolated_home, monkeypatch):
     assert calls["heal"] == 1
     assert len(graph.wipes) == 1 and len(graph.wipes[0]["messages"]) == 3
     assert all(isinstance(v, RemoveMessage) for v in graph.wipes[0]["messages"])
-    assert calls["event"] == 1  # history.cleared broadcast fired
+    # history.cleared 广播 + 一条 cleared 上下文动态（2026-12-27：/clear 收据
+    # 归入上下文动态，不再当 turn 气泡推 notice）
+    names = [e for e, _ in calls["events"]]
+    assert names == ["history.cleared", "context.updated"], names
+    activity = calls["events"][1][1]["activity"]
+    assert activity and activity[0]["kind"] == "cleared" and activity[0]["count"] == 3
     assert "🧹" in reply  # success reply in either locale
 
 
