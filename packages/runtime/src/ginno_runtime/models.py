@@ -10,6 +10,7 @@ on ChatAnthropic + ChatOpenAI).
 from __future__ import annotations
 
 import os
+from contextlib import AsyncExitStack
 from typing import Any
 from uuid import uuid4
 
@@ -496,6 +497,7 @@ def build_model(
     thinking_effort: str | None = None,
     *,
     max_retries: int = 6,
+    isolated_clients: AsyncExitStack | None = None,
 ):
     """Return a LangChain chat model for the given provider id.
 
@@ -506,6 +508,10 @@ def build_model(
     Raises ValueError if the provider is unknown, disabled, or missing a key.
     ``enable_search=False`` suppresses provider-side search. Set ``max_retries=0``
     when the caller needs to rebuild request inputs for each retry.
+
+    For a short-lived event loop, pass its ``isolated_clients`` exit stack to
+    own the async transport. Close the stack before the loop shuts down.
+    By default LangChain pools transports across models in the main loop.
 
     Test seam: when ``GINNO_FAKE_LLM`` is set, return a deterministic
     ScriptedChatModel (script from ``GINNO_FAKE_LLM_SCRIPTS``) instead of a real
@@ -634,7 +640,30 @@ def build_model(
         m = _healing_chat_anthropic()(**chat_kwargs)
         if enable_search is not False and server_web_search_on(cfg):
             m = _anthropic_with_server_search(m, cfg)
+        if isolated_clients is not None:
+            from anthropic import AsyncClient, DefaultAsyncHttpxClient
+
+            # ChatAnthropic 1.7.7 lazily caches _async_client. Supply it on this
+            # instance after search binding, which may reconstruct the model.
+            http = DefaultAsyncHttpxClient(
+                base_url=m._client_params["base_url"], timeout=chat_kwargs["timeout"],
+                proxy=m.anthropic_proxy or None,
+            )
+            isolated_clients.push_async_callback(http.aclose)
+            m._async_client = AsyncClient(**m._client_params, http_client=http)
         return m
+
+    transport = {}
+    if isolated_clients is not None:
+        from openai import DefaultAsyncHttpxClient
+
+        # ChatOpenAI constructs its SDK eagerly. Pass the explicit proxy to
+        # the private transport once, since LangChain rejects both together.
+        http = DefaultAsyncHttpxClient(
+            timeout=_chat_timeout(cfg), proxy=os.environ.get("OPENAI_PROXY") or None,
+        )
+        isolated_clients.push_async_callback(http.aclose)
+        transport = {"http_async_client": http, "openai_proxy": None}
 
     if proto == "openai-responses":
         # Official OpenAI Responses API (and Responses-compatible gateways).
@@ -670,7 +699,7 @@ def build_model(
             # reasoning={"effort": ...};off 映射 minimal(o 系/gpt-5 系最低
             # 档)。不支持思考的模型由端点报错透传错误卡(设计 §7)。
             chat_kw["reasoning_effort"] = "minimal" if effort == "off" else effort
-        return _responses_chat_openai()(**chat_kw)
+        return _responses_chat_openai()(**chat_kw, **transport)
 
     # openai / openai-compatible
     key = cfg.get("api_key") or ""
@@ -756,7 +785,7 @@ def build_model(
     chat_kw["reasoning_passthrough"] = (
         (proto == "openai-compatible" and not codex) if passthrough is None else bool(passthrough)
     )
-    return _reasoning_chat_openai()(**chat_kw)
+    return _reasoning_chat_openai()(**chat_kw, **transport)
 
 
 def build_model_by_name(model_name: str):

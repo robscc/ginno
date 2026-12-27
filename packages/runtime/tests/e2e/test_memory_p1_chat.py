@@ -606,12 +606,18 @@ def test_real_api_policy_modes_drive_hints_and_switch(chat: ChatEnv):
     assert status["policy"]["capture_mode"] == "off" and status["policy"]["blocker"] == "policy_capture_off"
     assert status["hindsight"]["auto_write"] is False
     # 仅显式：点「记住」与「立即分析」都被真实路由拒绝（扁平错误体 {code}），提示带「去设置」
+    box = chat.error_toast(chat.t["capture_off"])
+    settings = box.get_by_role("button", name=chat.t["settings"])
     chat.user_button().click()
     expect(chat.page.locator('[data-testid="msg-remember-status"]')).to_have_attribute("data-error", "capture_off")
-    chat.page.locator('[data-testid="msg-analyze-session-btn"]').click()
-    box = chat.page.locator('[aria-live="assertive"]').filter(has_text=chat.t["capture_off"])
-    expect(box).to_be_visible()
-    expect(box.get_by_role("button", name=chat.t["settings"])).to_be_visible()
+    expect(settings).to_be_visible()
+    # 两个操作的错误提示同名，先等第一条退场，避免旧提示让第二次检查误过或匹配两条。
+    box.get_by_role("button", name="关闭", exact=True).click()
+    expect(box).to_have_count(0)
+    with chat.page.expect_response(f"**/api/agents/{AGENT_ID}/memory/distill") as distill:
+        chat.page.locator('[data-testid="msg-analyze-session-btn"]').click()
+    assert distill.value.status == 403 and distill.value.json()["code"] == "capture_off"
+    expect(settings).to_be_visible()
     assert chat.api("GET", f"/api/agents/{AGENT_ID}/memories")["total"] == 0
     _set_policy(chat, "auto", "review")
 

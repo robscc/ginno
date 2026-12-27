@@ -13,6 +13,7 @@ import asyncio
 import json
 import re
 import time
+from contextlib import AsyncExitStack
 from typing import Any
 
 from . import p1_contract as C
@@ -137,7 +138,6 @@ async def _extract(
 
     cfg = load_knowledge_config()
     provider = (cfg.summarize_model or None) or summarize._get_default_provider()
-    model = summarize.build_model(provider, (cfg.summarize_model_id or "").strip() or None)
     lines = []
     for i, t in enumerate(turns, 1):
         u = sanitize_for_memory(str(t.get("user_text") or t.get("content") or ""))[:1500]
@@ -146,15 +146,21 @@ async def _extract(
             f"[turn {i}] id={t.get('turn_id') or t.get('id') or i} user: {u}\n[turn {i}] assistant: {a}"
         )
     known = "\n".join(f"- {eid}: {txt[:160]}" for eid, txt in existing[:50]) or "(none)"
-    response = await model.ainvoke(
-        [
-            SystemMessage(content=EXTRACT_PROMPT),
-            HumanMessage(
-                content=f"## Kinds to extract: {', '.join(kinds)}\n\n## Existing memory entries\n{known}"
-                f"\n\n## Conversation turns\n" + "\n".join(lines) + "\n\nReturn the JSON object."
-            ),
-        ]
-    )
+    # _run_extraction closes its worker loop after each batch. Keep its sockets
+    # out of the chat pool and release them here even on timeout/cancellation.
+    async with AsyncExitStack() as clients:
+        model = summarize.build_model(
+            provider, (cfg.summarize_model_id or "").strip() or None, isolated_clients=clients,
+        )
+        response = await model.ainvoke(
+            [
+                SystemMessage(content=EXTRACT_PROMPT),
+                HumanMessage(
+                    content=f"## Kinds to extract: {', '.join(kinds)}\n\n## Existing memory entries\n{known}"
+                    f"\n\n## Conversation turns\n" + "\n".join(lines) + "\n\nReturn the JSON object."
+                ),
+            ]
+        )
     raw = text_of_content(getattr(response, "content", ""))
     match = re.search(r"\{.*\}", raw, re.S)
     if not match:
