@@ -1,5 +1,20 @@
 {
   "chat": {
+    "dingdocs": {
+      "open": "Open original",
+      "close": "Back to app",
+      "focus": "Focus",
+      "restore": "Restore full page",
+      "unsupported": "The original page requires the macOS desktop app. Snapshots are not live.",
+      "loading": "Loading original page",
+      "login": "Sign in manually on DingTalk. Web and DWS accounts are independent.",
+      "original": "Original page",
+      "focused": "Navigation hidden",
+      "fallback": "No supported navigation detected. Showing the full page.",
+      "blocked": "Navigation, popup or download blocked. If sign-in stopped, return to the app and reopen.",
+      "failed": "Page unavailable. Return to the app and reopen.",
+      "hidden": "Original page temporarily hidden"
+    },
     "btw": {
       "badge": "Side-question mode — answered separately, the main turn keeps running",
       "exitMode": "Exit side-question mode",
