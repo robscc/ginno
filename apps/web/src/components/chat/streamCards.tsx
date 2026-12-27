@@ -367,7 +367,9 @@ const hex = agentHex(agent?.color);
 // 子会话的 persona 是继承父会话的（Dev Agent），标注没有信息量——子代理类型
 // 才是它的身份，与侧栏行/子会话顶栏/主对话卡片保持一致（用户反馈 2026-10-01）。
 const displayName = subagentTypeName || agent?.name || agentName || tc("stream.fallbackAgent");
-const hasInner = blocks.some((b) => b.kind !== "ref" && b.kind !== "turn_meta");
+const hasInner = blocks.some(b => b.kind !== "ref" && b.kind !== "turn_meta" && b.kind !== "llm_call");
+// A reference is a complete delivery. Show its chip without an empty text bubble.
+const refsOnly = !streaming && !hasInner && blocks.some(b => b.kind === "ref");
 
 // ── 轮次边界等待行（2026-11-03 用户反馈）─────────────────────────────────────
 // 多步 turn 里「上一个块已收尾 → 下一轮首个 delta」之间是模型调用静默窗（慢
@@ -527,7 +529,7 @@ return (
       {timeLabel ? <span className="text-xs text-faint">{timeLabel}</span> : null}
       <MessageActions blocks={blocks} turnId={turnId} remember={remember} />
     </div>
-    <div data-message-bubble={grouped ? undefined : "assistant"} className={`${grouped ? "" : "rounded-xl border border-line/80 bg-card px-3.5 py-2.5"} text-sm leading-relaxed text-txt transition-all duration-500 ${
+    {!refsOnly && <div data-message-bubble={grouped ? undefined : "assistant"} className={`${grouped ? "" : "rounded-xl border border-line/80 bg-card px-3.5 py-2.5"} text-sm leading-relaxed text-txt transition-all duration-500 ${
       failed
         ? 'border-red/40 bg-red/[0.03]'
         : 'border-line'
@@ -593,12 +595,11 @@ return (
             </div>
           </div>
         ) : (
-          // A finished turn with no inner content (e.g. refs-only) must NOT keep
-          // pulsing "Thinking…" — that read as a permanently-stuck indicator.
+          // A genuine completed empty response still needs an explicit receipt.
           <span className="text-xs text-faint">{tc("stream.emptyReply")}</span>
         )}
-      </div>
-      <RefBlocks blocks={blocks} />
+    </div>}
+    <RefBlocks blocks={blocks} />
     </div>
 );
 });

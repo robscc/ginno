@@ -14,6 +14,35 @@ from test_packaged_ui_transcript_event_rows import (
 pytestmark = pytest.mark.e2e
 
 
+def test_stop_before_first_token_keeps_only_the_context_update(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    bubble = page.locator("[data-message-bubble=assistant]")
+    send_frame(page, sid, "context.updated", changes=[{"section": "skills", "summary": "Skills updated for this session"}])
+    update = page.get_by_text("Skills updated for this session", exact=False)
+    expect(update).to_be_visible()
+    send_frame(page, sid, "turn.start", turn_id="silent-1", agent_id="dev")
+    expect(bubble).to_be_visible()
+    send_frame(page, sid, "turn.stopped", turn_id="silent-1")
+    expect(bubble).to_have_count(0)
+    expect(page.get_by_test_id("copy-turn-id").filter(has_text="silent-1")).to_have_count(0)
+    expect(update).to_be_visible()
+    send_frame(page, sid, "turn.start", turn_id="partial2", agent_id="dev")
+    send_frame(page, sid, "token.delta", turn_id="partial2", content="Keep this partial reply")
+    send_frame(page, sid, "turn.stopped", turn_id="partial2")
+    expect(bubble).to_have_count(1)
+    expect(bubble).to_contain_text("Keep this partial reply")
+
+    send_frame(page, sid, "turn.start", turn_id="ref-only", agent_id="dev")
+    send_frame(page, sid, "ref.emit", turn_id="ref-only", kind="file", name="example-report.md", ref_id="example-report.md")
+    send_frame(page, sid, "message.end", turn_id="ref-only")
+    expect(page.get_by_text("example-report.md", exact=False).first).to_be_visible()
+    expect(page.get_by_text("(empty reply)", exact=True)).to_have_count(0)
+    expect(bubble).to_have_count(1)
+
+
 def test_composer_agent_row_omits_duplicate_actions(app):
     page, port, sid = app
     open_session(page, port, sid)

@@ -9,7 +9,7 @@ import { pushNotice } from "@/lib/notice";
 import { splitDelegatedQuotes } from "@/lib/delegatedReferences";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
-import type { ChatMsg, SendPayload } from "../streamCore";
+import { isReplyPlaceholder, type ChatMsg, type SendPayload } from "../streamCore";
 
 /** next-intl 的 chat 域翻译函数（与 ChatStream 的 useTranslations("chat") 同型）。 */
 type ChatTc = ReturnType<typeof useTranslations<"chat">>;
@@ -72,7 +72,7 @@ export function createSessionMissingHandler({
     const live = liveBySessionRef.current[sid];
     liveBySessionRef.current[sid] = null;
     busyBySessionRef.current[sid] = false;
-    storeRef.current[sid] = (storeRef.current[sid] ?? []).filter((m) => m.id !== live || m.blocks.length > 0);
+    storeRef.current[sid] = (storeRef.current[sid] ?? []).filter((m) => m.id !== live || !isReplyPlaceholder(m.blocks));
     syncDisplay(sid);
 
     void (async () => {

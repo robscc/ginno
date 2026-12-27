@@ -5,7 +5,7 @@ import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import type { Block } from "@/components/chat/blocks";
 import { applyTeamReceipts, type Delivery } from "../teamReceipts";
-import { mid } from "../../streamCore";
+import { isReplyPlaceholder, mid } from "../../streamCore";
 import { isWatching } from "../notifyOut";
 import { notifyNative } from "@/lib/desktop";
 import { pushNotice } from "@/lib/notice";
@@ -69,14 +69,14 @@ export function onTeamDelivered(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // ts → 渲染成「(空回复)」+「刚刚」，永久留在转录里（2026-11-15 用户截图：
   // 每发一条必现一个）。成员真正的产出稍后走 team.reply 回帖卡，与它无关。
   //
-  // 只删 blocks 为空的那一个：空团队分支的 notice 提示、以及任何已流出的
+  // 只删没有可见内容的占位：空团队分支的 notice 提示、以及任何已流出的
   // 正文都在这个气泡里，删过头会把合法内容一起抹掉。
   if (endedLiveId || endTurn) {
     ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter(
       (m) =>
         !(
           m.role === "assistant" &&
-          m.blocks.length === 0 &&
+          isReplyPlaceholder(m.blocks) &&
           (endTurn && m.turnId ? m.turnId === endTurn : m.id === endedLiveId)
         ),
     );

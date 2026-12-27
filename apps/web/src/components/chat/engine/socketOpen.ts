@@ -183,7 +183,7 @@ export function createOpenSessionSocketNow({
           if (!getCurrentCtx().onSessionMissing(sid, sock, ev.turn_id)) {
             const live = liveBySessionRef.current[sid];
             storeRef.current[sid] = (storeRef.current[sid] ?? [])
-              .filter((m) => m.id !== live || m.blocks.length > 0)
+              .filter((m) => m.id !== live || !isReplyPlaceholder(m.blocks))
               .map((m) => m.id === live ? { ...m, blocks: closePendingBlocks(m.blocks) } : m);
             abandonLiveTurn(sid);
             if (curSessionIdRef.current === sid) showComposerHint(i18nRef.current.tr("sendFailed.sessionMissing"));
