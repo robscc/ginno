@@ -1,4 +1,4 @@
-# CODEMAP — handle() 事件分发全量盘点（77 事件 × 15 模块）
+# CODEMAP — handle() 事件分发全量盘点（90 事件 × 17 模块）
 
 > 对象：`apps/web/src/components/chat/engine/`。改造前 handle.ts 2217 行、
 > 77 个 `case "` 标签（`grep -c` 计 79 = 77 标签 + 2 处注释提及）；
@@ -10,7 +10,7 @@
 > **状态副作用** = 写哪些状态面（store 气泡 / refs / ctx.g.* 回调 /
 > notice·OS 通知 / 模块级总线）。未列 = 无。
 
-## 分组总览（15 模块 · 77 事件）
+## 分组总览（17 模块 · 90 事件）
 
 | 模块 | 事件数 | 语义边界 |
 |---|---|---|
@@ -18,7 +18,7 @@
 | handlers/02-turn-start.ts | 1 | turn 起点/探针回答/权限徽标 |
 | handlers/03-store-reload.ts | 9 | 会话条目与 store 重载回流 |
 | handlers/04-runs.ts | 7 | workflow run 实时镜像 |
-| handlers/05-workers.ts | 4 | worker 三态公告 |
+| handlers/05-workers.ts | 6 | worker 三态公告、代答与订阅完成 |
 | handlers/06-steer.ts | 5 | 运行中注入四态 |
 | handlers/07-runtime-events.ts | 5 | dev-swap 热切换 + 遗言恢复（跨会话广播） |
 | handlers/08-inline.ts | 2 | 内联弹层与审批数据源 |
@@ -82,13 +82,15 @@
 | preview.emit | 可预览产物：打开预览 + 刷列表 | ctx.g.openPreview；reloadArtifacts |
 | preview.invalidate | 被盯文件变更：FileViewer 重取 | ctx.g.notifyPreviewInvalidate |
 
-## 05-workers（4）— handlers/05-workers.ts
+## 05-workers（6）— handlers/05-workers.ts
 
 | 事件 | 处理语义 | 状态副作用 |
 |---|---|---|
 | worker.waiting | 等待可见化三态之一：订阅建立（三键一体，体按 ev.event 分支） | pushNotice(info, dedupeKey 按事件+目标) |
 | worker.progress | digest 进度节选到达（非完成） | pushNotice(info) |
 | worker.resumed | 终态结果注入 | pushNotice(info) |
+| worker.pending_questions | 按订阅会话、来源会话与原题去重 | 排除已结束来源后通知 |
+| worker.question_resolved | 合并来源终态与副本身份 | 折叠信封、解除匹配问答卡、移除对应通知 |
 | linked.done | 订阅会话 turn 完成：📡 前缀进 reply 合并窗（与 message.end 同窗同冷却） | replyMerge.push(targetSid)；shouldNotify 门 |
 
 ## 06-steer（5）— handlers/06-steer.ts

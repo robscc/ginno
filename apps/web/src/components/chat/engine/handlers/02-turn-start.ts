@@ -8,12 +8,10 @@ import { foldSubagentResultBlocks, type Block } from "@/components/chat/blocks";
 import type { ChatMsg } from "../../streamCore";
 import { mid } from "../../streamCore";
 import { ensureLive, markDelivered, upsertTurnMeta } from "../liveBubble";
-import { markSessionTodosResolved } from "@/lib/notice";
+import { relayEnvelope } from "../relayQuestions";
 
 export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   markDelivered(ctx, sid);
-  // P01-04：该会话起了新 turn = 之前的待确认问题已被处理，待办才清（已读不清）。
-  markSessionTodosResolved(sid);
   ctx.seenTurnStartRef.current[sid] = true;
   // 新 turn 清上一轮的 auto-retry 提示追踪（残留 chunk 属于旧气泡，
   // stripFromLive 找不到本来也无害，这里只是不让它跨 turn 存活）。
@@ -102,7 +100,7 @@ export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     const store = ctx.storeRef.current[sid] ?? [];
     if (!store.some((m) => m.role === "user" && m.turnId === srvTurn)) {
       const echoBlocks = omitRepeatedCollaborationBlocks(foldSubagentResultBlocks([
-        ...(echoText ? [{ kind: "text" as const, text: echoText }] : []),
+        ...(echoText ? [{ kind: "text" as const, text: echoText, ...relayEnvelope(ctx.historyRef?.current.get(sid)?.relay, echoText) }] : []),
         ...echoImgs.map((i) => ({
           kind: "image" as const,
           url: `data:${i.media_type || "image/png"};base64,${i.data}`,

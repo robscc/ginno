@@ -586,3 +586,251 @@ def test_relay_choice_self_corrects(client, create_session, ws_conv, isolated_ho
     assert relay.find_pending(QID) is None
     tb = relay.tombstone_of(QID)
     assert tb and tb["answered_by"] == sub
+
+
+# 来源结束时，订阅方的真实中断、配对回执和 WS 状态必须一起收口。
+_FREE_TEXT = "🧭 表示先做预检，暂不安装"
+
+
+def _pending_ids(cp, sid):
+    pending = cp.get_pending_interrupt({"configurable": {"thread_id": sid}}) or []
+    return [getattr(item, "value", item)["qid"] for item in pending]
+
+
+def _receipts(messages, call_id):
+    return [m.content for m in messages if getattr(m, "tool_call_id", None) == call_id]
+
+
+def _drain(conv):
+    conv.send({"type": "ping"})
+    return conv.recv_until("pong")
+
+
+@pytest.mark.parametrize(
+    "case,outcome",
+    [
+        ("free", "answered"),
+        ("skip", "skipped"),
+        ("stop", "cancelled"),
+        ("choice", "answered"),
+        ("partial", "answered"),
+        ("all_skipped", "skipped"),
+        ("before_park", "answered"),
+        ("two_subscribers", "answered"),
+        ("restart", "answered"),
+        ("failed_stop", None),
+    ],
+)
+def test_relay_question_lifecycle(
+    client, create_session, ws_conv, monkeypatch, patch_build_model, case, outcome
+):
+    from contextlib import ExitStack
+
+    from ginno_runtime.testing.fake_model import script_when
+
+    # 固定的仅是来源凭证，副本和后续问题仍各自生成独立 qid。
+    new_qid = relay.new_qid
+    first = [QID]
+    monkeypatch.setattr(relay, "new_qid", lambda: first.pop() if first else new_qid())
+    cp = FileCheckpointer("default")
+    release = asyncio.Event()
+
+    class SubscriberModel(ScriptedChatModel):
+        async def _astream(self, *args, **kwargs):
+            if case == "before_park":
+                await asyncio.wait_for(release.wait(), timeout=15)
+            async for chunk in super()._astream(*args, **kwargs):
+                yield chunk
+
+    multi = case in ("partial", "all_skipped")
+    source = _ask_call()
+    if multi:
+        source["args"] = {
+            "questions": [source["args"], {"question": "是否备份？", "options": ["是", "否"]}]
+        }
+    args = dict(source["args"], relay_qid=QID)
+    if not multi:
+        args["options"] = OPTS[::-1]
+    sub_call = "call_forwarded"
+    models = [
+        SubscriberModel(
+            scripts=[
+                script(tool_calls=[script_tool_call("ask_user", args, sub_call)]),
+                script_when("单独确认备份位置", tool_calls=[_ask_call("call_local")]),
+                script_when("单独确认备份位置", text="已确认备份位置。"),
+            ]
+        )
+        for _ in range(2 if case == "two_subscribers" else 1)
+    ]
+    subs = [create_session(model) for model in models]
+    worker = create_session([script(tool_calls=[source]), script(text="迁移结束。")])
+    for sub in subs:
+        assert client.portal.call(ww.watch_worker, sub, worker, "digest")["ok"]
+
+    with ExitStack() as stack:
+        origin = stack.enter_context(ws_conv(worker))
+        sockets = {sid: stack.enter_context(ws_conv(sid)) for sid in subs}
+        origin.invoke("跑迁移")
+        question = origin.recv_until("user.question", "message.end", "error")[-1]
+        assert question["event"] == "user.question" and question["qid"] == QID
+        assert _wait_for(cp, worker, lambda _: _pending_ids(cp, worker)) == [QID]
+        cards = {}
+        for sid, conv in sockets.items():
+            if case == "before_park":
+                assert conv.recv_until("turn.start", "error")[-1]["event"] == "turn.start"
+                continue
+            card = conv.recv_until("user.question", "error", "message.end")[-1]
+            assert card["event"] == "user.question" and card["id"] == sub_call, card
+            assert card["qid"] != QID
+            assert _wait_for(cp, sid, lambda _: _pending_ids(cp, sid)) == [card["qid"]]
+            cards[sid] = card
+
+        if case == "failed_stop":
+            from ginno_runtime.api.stream import heal
+
+            async def fail_heal(*args, **kwargs):
+                return False
+
+            monkeypatch.setattr(heal, "_heal_interrupted_turn", fail_heal)
+            origin.send({"type": "stop"})
+            origin.recv_until("turn.stopped", "error")
+            assert _pending_ids(cp, worker) == [QID] and relay.find_pending(QID)
+            sid, conv = next(iter(sockets.items()))
+            assert _pending_ids(cp, sid) == [cards[sid]["qid"]]
+            assert not events_of(_drain(conv), "worker.question_resolved")
+            assert not _receipts(_msgs(cp, sid), sub_call)
+            return
+
+        if case == "restart":
+            # 模拟终态已持久化、尚未派发同步任务时进程退出。
+            monkeypatch.setattr(relay, "_notify_resolved", lambda qid: None)
+        started = int(time.time())
+        if case == "stop":
+            origin.send({"type": "stop"})
+            assert origin.recv_until("turn.stopped", "error")[-1]["event"] == "turn.stopped"
+        else:
+            if multi:
+                first_answer = (
+                    {"skip": True}
+                    if case == "all_skipped"
+                    else {"answer": OPTS[0], "option_index": 0}
+                )
+                origin.send(
+                    {
+                        "type": "user_answer",
+                        "multi": True,
+                        "answers": [first_answer, {"skip": True}],
+                    }
+                )
+            elif case == "choice":
+                origin.respond_answer(OPTS[0], option_index=0)
+            elif case == "skip":
+                origin.respond_answer(skip=True)
+            else:
+                origin.respond_answer(_FREE_TEXT)
+            frames = origin.recv_until("message.end", "error", "user.question")
+            assert frames[-1]["event"] == "message.end"
+            result = _ask_settlement(frames)
+            if multi:
+                assert [r["source"] for r in result["results"]] == [
+                    "skipped" if case == "all_skipped" else "option",
+                    "skipped",
+                ]
+            elif case == "skip":
+                assert result["skipped"]
+            else:
+                assert result["answer"] == (OPTS[0] if case == "choice" else _FREE_TEXT)
+        client.portal.call(release.set)
+        assert not _pending_ids(cp, worker)
+
+        if case == "restart":
+            from ginno_runtime import server_shared as shared
+
+            async def restart_subscriber(sub):
+                async with shared._turn_lock(sub):
+                    shared._SESSIONS.pop(sub)
+                    shared._PENDING_KIND.pop(sub)
+                    shared._PENDING_RESUME.remove(sub)
+                    shared._RUNNING_TURNS.pop(sub)
+                    relay._reset_state()
+                    relay.reconcile_relay()
+
+            assert _pending_ids(cp, subs[0]) == [cards[subs[0]]["qid"]]
+            patch_build_model(models[0])
+            client.portal.call(restart_subscriber, subs[0])
+
+        for sid, conv in sockets.items():
+            receipts = _wait_for(cp, sid, lambda ms: _receipts(ms, sub_call), timeout=8)
+            assert len(receipts) == 1, (case, sid, _pending_ids(cp, sid), _drain(conv))
+            receipt = json.loads(receipts[0])
+            assert receipt["resolved_elsewhere"] is True and receipt["outcome"] == outcome
+            if case == "choice":
+                assert receipt["answer"] == OPTS[0] and receipt["option_index"] == 1
+            else:
+                assert receipt["source"] == "resolved_elsewhere"
+                assert not receipt.get("answer") and _FREE_TEXT not in receipts[0]
+
+            # 落盘确认与回合收尾独立调度，带副本键的终态可能晚于 message.end。
+            deadline = time.monotonic() + 8
+            frames = _drain(conv)
+            while time.monotonic() < deadline:
+                if events_of(frames, "message.end") and any(
+                    e.get("tool_call_id") == sub_call and e.get("subscriber_qid")
+                    for e in events_of(frames, "worker.question_resolved")
+                ):
+                    break
+                time.sleep(0.05)
+                frames.extend(_drain(conv))
+            assert events_of(frames, "message.end"), event_names(frames)
+            assert not events_of(frames, "error") and not events_of(frames, "user.question")
+            assert len([e for e in events_of(frames, "tool.end") if e["id"] == sub_call]) == 1
+            resolved = events_of(frames, "worker.question_resolved")
+            assert resolved, event_names(frames)
+            for event in resolved:
+                assert (event["worker_sid"], event["source_qid"], event["outcome"]) == (
+                    worker,
+                    QID,
+                    outcome,
+                )
+                assert started <= event["resolved_at"] <= time.time()
+                assert _FREE_TEXT not in str(event) and "answer" not in event
+            bound = [e for e in resolved if e.get("tool_call_id") == sub_call]
+            assert bound and bound[0].get("subscriber_qid"), (sid, _pending_ids(cp, sid), resolved)
+            assert not _pending_ids(cp, sid)
+            if sid in cards:
+                assert all(e["subscriber_qid"] == cards[sid]["qid"] for e in bound)
+            history = client.get(f"/api/sessions/{sid}/history").json()["messages"]
+            blocks = [b for m in history for b in m["blocks"]]
+            settled = [b for b in blocks if b.get("id") == sub_call]
+            assert len(settled) == 1 and settled[0]["status"] != "pending"
+            assert settled[0]["resolved_elsewhere"] and settled[0]["outcome"] == outcome
+            assert any(
+                r.get("subscriber_qid") == bound[0]["subscriber_qid"]
+                and r["source_qid"] == QID
+                and r["worker_sid"] == worker
+                and r["outcome"] == outcome
+                for block in blocks
+                for r in block.get("relay_resolutions", [])
+            )
+            assert not _relay_tool_results(cp, sid)
+
+            if case == "free":
+                from ginno_runtime.worker_bus.question_sync import sync_answered_subscribers
+
+                # 下一轮同题同选项，迟到窗口只带旧 qid，不能替新卡作答。
+                conv.invoke("单独确认备份位置")
+                local = _wait_for(cp, sid, lambda _: _pending_ids(cp, sid), timeout=8)
+                assert len(local) == 1 and local != [cards[sid]["qid"]]
+                client.portal.call(sync_answered_subscribers, QID)
+                conv.send({"type": "user_answer", "qid": cards[sid]["qid"], "answer": "过期提交"})
+                _drain(conv)
+                assert _pending_ids(cp, sid) == local
+                conv.respond_answer("新的位置")
+                local_receipts = _wait_for(cp, sid, lambda ms: _receipts(ms, "call_local"))
+                assert (
+                    len(local_receipts) == 1
+                    and json.loads(local_receipts[0])["answer"] == "新的位置"
+                )
+                assert _receipts(_msgs(cp, sid), sub_call) == receipts
+        assert len(_receipts(_msgs(cp, worker), source["id"])) == 1
+        assert relay.find_pending(QID) is None

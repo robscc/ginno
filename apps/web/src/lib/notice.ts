@@ -475,3 +475,39 @@ export function clearNotices() {
   emit();
   emitInbox();
 }
+
+// A source may have several subscribers. Scope deduplication to the receiving session too.
+export function relayNoticeKey(sid: string, worker: string, qid: string) {
+  return TODO_PREFIX + JSON.stringify([sid, worker, qid]);
+}
+
+export function resolveRelayNotice(sid: string, worker: string, qid: string, legacyText: (n: number) => string) {
+  const key = relayNoticeKey(sid, worker, qid);
+  function update<T extends Notice | InboxEntry>(entry: T): T[] {
+    if (entry.actionMeta?.id !== sid || !entry.dedupeKey?.startsWith(TODO_PREFIX)) return [entry];
+    if (entry.dedupeKey === key) return [];
+    // Older versions persisted a comma-separated group of qids without worker ids.
+    const group = entry.dedupeKey.slice(TODO_PREFIX.length);
+    if (group.startsWith("[")) return [entry];
+    const ids = group.split(",");
+    if (!ids.includes(qid)) return [entry];
+    const remaining = ids.filter(id => id !== qid);
+    return remaining.length ? [{ ...entry, dedupeKey: TODO_PREFIX + remaining.join(","), text: legacyText(remaining.length) }] : [];
+  }
+  const next = inbox.flatMap(e => update(e));
+  if (next.length !== inbox.length || next.some((e, i) => e !== inbox[i])) {
+    inbox = next;
+    saveNoticebox();
+    emitInbox();
+  }
+  const visible = items.flatMap(e => update(e));
+  if (visible.length !== items.length || visible.some((e, i) => e !== items[i])) {
+    for (const item of items) if (!visible.some(e => e.id === item.id)) {
+      const timer = timers.get(item.id);
+      if (timer?.t) clearTimeout(timer.t);
+      timers.delete(item.id);
+    }
+    items = visible;
+    emit();
+  }
+}

@@ -204,6 +204,11 @@ def _question_block(tid: str | None, args: dict, result: str) -> dict | None:
     header = str(args.get("header") or "").strip()
     if header:
         blk["header"] = header
+    if receipt and receipt.get("resolved_elsewhere"):
+        blk.update(resolved_elsewhere=True, outcome=receipt.get("outcome"))
+        if receipt.get("source") == "resolved_elsewhere":
+            blk.update(status="resolved", relayOutcome=receipt.get("outcome"))
+            res = ""
     # ---- 多问题（契约 v2，ask_tools questions 参数）：args 逐题重建，
     # receipt.results 逐题回填答案（skipped 挂在子题上）。----
     raw_qs = args.get("questions")

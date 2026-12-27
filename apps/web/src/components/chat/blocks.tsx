@@ -614,6 +614,8 @@ export const UserBlocks = React.memo(function UserBlocks({ blocks, sessionId }: 
       <SkillChips skills={skills.map(({ block }) => block)} blockIndexes={skills.map(({ index }) => index)} />
       {imgs.length > 0 && <ImageGallery images={imgs} />}
       {[...texts, ...skillTexts].map(({ text: t, index }) => {
+        const source = blocks[index];
+        const resolutions = source.kind === "text" ? source.relay_resolutions : undefined;
         // worker 代答信封（2026-11-21 中断透传）：整段折卡片，信封外的
         // 普通文本照旧 MentionText。解析失败（未知变体）时 items 为空，
         // 走原路径——永不吞文本。
@@ -622,7 +624,7 @@ export const UserBlocks = React.memo(function UserBlocks({ blocks, sessionId }: 
         const { text, page } = splitPageReference(body);
         return (
           <div key={index} data-block-idx={index}>
-            {items.length > 0 && <WorkerQuestionCard items={items} />}
+            {items.length > 0 && <WorkerQuestionCard items={items} resolutions={resolutions} />}
             {page && <PageReferenceChip page={page} sessionId={sessionId} />}
             {text.trim() && (
               // break-words: pasted terminal output carries long unbroken paths —
@@ -787,7 +789,7 @@ export function SteerBand({ block, sessionId }: { block: Extract<Block, { kind: 
             </div>
           );
         })()}
-        {parsed.items.length > 0 && <WorkerQuestionCard items={parsed.items} />}
+        {parsed.items.length > 0 && <WorkerQuestionCard items={parsed.items} resolutions={block.relay_resolutions} />}
       </div>
       {total > 0 && (
         <span className="mt-[2px] flex shrink-0 items-center gap-1">

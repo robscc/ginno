@@ -59,6 +59,10 @@
       "frontmatterItems": "{count} 项"
     },
     "askUser": {
+      "answered": "原会话已回答，无需代答",
+      "skippedRelay": "原会话已跳过，无需代答",
+      "cancelled": "原会话已停止，代答已取消",
+      "openSource": "返回原会话",
       "chosen": "已选择：{answer}",
       "answeredN": "已回答 {count} 题",
       "skippedItem": "（跳过）",

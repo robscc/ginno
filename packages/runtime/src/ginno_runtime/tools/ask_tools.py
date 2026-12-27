@@ -239,6 +239,7 @@ def build_ask_tools(project_slug: str | None = None, session_id: str | None = No
         header: str = "",
         allow_free_text: bool = True,
         questions: list[dict] | list[str] | None = None,
+        relay_qid: str = "",
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
     ) -> str:
         """Ask the user to choose, when their answer changes what you do next.
@@ -415,7 +416,20 @@ def build_ask_tools(project_slug: str | None = None, session_id: str | None = No
             # 旧形状（旧前端/旧 checkpoint 的重放零感知）。
             payload["multi"] = True
             payload["questions"] = subs
+        if relay_qid:
+            payload["relay_qid"] = relay_qid
         answer = interrupt(payload)
+        if isinstance(answer, dict) and answer.get("relay_closed"):
+            return json.dumps({"ok": True, "source": "resolved_elsewhere",
+                               "resolved_elsewhere": True, "outcome": answer["relay_closed"],
+                               "note": "Already handled at source. Do not call relay_answer."})
+        if isinstance(answer, dict) and answer.get("worker_sync"):
+            receipt = json.loads(_multi_receipt(subs, answer)) if subs else {
+                "ok": True, "skipped": False, "source": "option", "free_text": "",
+                "answer": answer["answer"], "option_index": answer["option_index"],
+            }
+            return json.dumps({**receipt, "resolved_elsewhere": True, "outcome": "answered",
+                               "note": "Already handled at source. Do not call relay_answer."}, ensure_ascii=False)
 
         if subs:
             return _multi_receipt(subs, answer)

@@ -87,11 +87,16 @@ def _persist_unlocked() -> None:
     墓碑；失败原因记 ``relay_state_persist_failed`` 日志。"""
     try:
         now = int(time.time())
-        # 顺带做 TTL 惰性清理：墓碑过 24h 即可丢（晚到答案的幂等窗口
-        # 远小于 24h）。
+        # Keep envelope status and outstanding replica identities beyond the answer TTL.
         for qid in [q for q, tb in _RELAY_TOMBSTONES.items()
                     if now - int(tb.get("answered_at") or 0) > _TOMBSTONE_TTL_S]:
-            _RELAY_TOMBSTONES.pop(qid, None)
+            tb = _RELAY_TOMBSTONES[qid]
+            if not tb.get("subscribers") and not tb.get("copies"):
+                _RELAY_TOMBSTONES.pop(qid, None)
+            else:
+                tb.pop("answer", None)
+                tb.pop("selections", None)
+                tb.pop("payload", None)
         _atomic_write_text(
             _state_path(),
             _json.dumps(
@@ -262,15 +267,16 @@ def _relay_instructions(entry: dict, *, reminder: bool = False) -> str:
             "1. Ask YOUR user with the ask_user tool. You may rephrase the "
             "question. Keep the original option text so a choice made in the "
             "worker session can also answer your card.\n"
-            "2. When you have 3 or fewer pending questions to relay, prefer "
-            "ONE ask_user(questions=[...]) card asking them together.\n"
+            f'2. Pass relay_qid="{qid}". Use one card per source, including its subquestions. '
+            "Never mix sources or local questions. Do not relay resolved_elsewhere results.\n"
             "3. After the user answers, map their answer back to one of the "
             "original options above, WRITE DOWN your mapping reason first, "
             "then call relay_answer with it.\n",
             "转达方式：\n"
             "1. 用 ask_user 工具问你的用户。可以改述问题，保留每个原选项的"
             "完整文本，以便同步 Worker 会话里的选择。\n"
-            "2. 待转达问题 ≤3 个时，建议一次 ask_user(questions=[…]) 一屏问完。\n"
+            f'2. 传 relay_qid="{qid}"，每个来源单独一张卡，保留其全部子题，禁止混入其他来源或本地问题。'
+            "收到 resolved_elsewhere 时不要再转发。\n"
             "3. 用户回答后，把答案映射回上面的原选项，先写下映射理由，再调用 "
             "relay_answer。\n",
         )
@@ -288,6 +294,8 @@ async def note_parked_question(
     """
     if not isinstance(value, dict) or value.get("kind") != "user_question":
         return None
+    if value.get("desktop_confirmation") or value.get("_relay_bound"):
+        return None
     found = _find_meta(worker_sid)
     if not found:
         return None
@@ -296,6 +304,14 @@ async def note_parked_question(
     if not subs:
         return None
     qid = str(value.get("qid") or "") or new_qid()
+    if qid in _RELAY_TOMBSTONES:
+        return None
+    if existing := find_pending(qid):
+        if existing["worker_sid"] == worker_sid:
+            existing["turn_id"] = turn_id
+            _persist_unlocked()
+            return qid
+        return None
     payload = {
         "question": str(value.get("question") or ""),
         "options": [str(o) for o in (value.get("options") or [])],
@@ -315,6 +331,7 @@ async def note_parked_question(
         "worker_sid": worker_sid,
         "turn_id": str(turn_id or ""),
         "worker_title": str(meta.get("title") or worker_sid[:8]),
+        "tool_call_id": value.get("id"),
         "created_at": now,
         "payload": payload,
         "subscribers": subs,
@@ -348,7 +365,9 @@ async def _push_to_subscribers(entry: dict, *, reminder: bool) -> None:
         current = set(_worker_subscribers(worker_sid, found[0]))
         entry["subscribers"] = [s for s in entry.get("subscribers") or [] if s in current]
     for sid in entry.get("subscribers") or []:
-        if sid not in entry["subscribers"]:
+        if find_pending(qid) is not entry or sid not in entry["subscribers"]:
+            continue
+        if reminder and sid in entry.get("copies", {}):
             continue
         # ② digest 增强：pending_questions 列表随事件下发（前端未识别
         # 该事件名时静默忽略——零前端改动的容错语义）。
@@ -361,7 +380,7 @@ async def _push_to_subscribers(entry: dict, *, reminder: bool) -> None:
             )
         except Exception:
             pass
-        if sid not in (entry.get("subscribers") or []):
+        if find_pending(qid) is not entry or sid not in (entry.get("subscribers") or []):
             continue  # unsubscribed during event push
         try:
             await _inject_result(
@@ -383,7 +402,7 @@ async def _push_to_subscribers(entry: dict, *, reminder: bool) -> None:
 
 
 def mark_answered(
-    qid: str, answered_by: str, answer: str, *, value: dict | None = None,
+    qid: str, answered_by: str, answer: str, *, value: dict | None = None, outcome: str = "answered",
 ) -> None:
     """Close a relay registration and retain the accepted choice for 24 hours."""
     qid = str(qid or "")
@@ -391,6 +410,10 @@ def mark_answered(
     if ent is None:
         return
     record = {
+        "outcome": outcome,
+        "payload": ent.get("payload", {}),
+        "copies": ent.get("copies", {}),
+        "reason": answered_by if outcome == "cancelled" else outcome,
         "answered_by": str(answered_by or ""),
         "answer": str(answer or "")[:400],
         "answered_at": int(time.time()),
@@ -401,10 +424,15 @@ def mark_answered(
         from .question_sync import selected_options
 
         record["selections"] = selected_options(ent.get("payload") or {}, value)
+        if not record["selections"]:
+            # Never return user free text to a late relay_answer caller.
+            record["answer"] = ""
+        elif not value.get("multi"):
+            record["answer"] = record["selections"][0]["answer"][:400]
     _PENDING_RELAY.pop(qid)
     _RELAY_TOMBSTONES[qid] = record
     _persist_unlocked()
-    _log.info("relay_answered qid=%s by=%s", qid, answered_by)
+    _log.info("relay_resolved qid=%s by=%s outcome=%s", qid, answered_by, outcome)
 
 
 def note_session_resumed(
@@ -412,22 +440,40 @@ def note_session_resumed(
 ) -> None:
     """Record the accepted answer to the worker's current parked question."""
     if not qid:
-        matches = [q for q, e in _PENDING_RELAY.items() if e.get("worker_sid") == session_id]
-        if len(matches) != 1:
-            return
-        qid = matches[0]
+        return
     entry = find_pending(qid)
     if not entry or entry.get("worker_sid") != session_id:
         return
     summary = str(value.get("answer") or "")
     if value.get("multi"):
         summary = "; ".join(str(a.get("answer") or "") for a in value["answers"])
-    mark_answered(qid, answered_by, summary, value=value)
-    if _RELAY_TOMBSTONES[qid].get("selections"):
-        from ..server_shared import spawn_bg
-        from .question_sync import sync_answered_subscribers
+    rows = value.get("answers") if value.get("multi") else [value]
+    skipped = all(a.get("skip") or (value.get("multi") and a.get("option_index") is None
+                  and not str(a.get("answer") or "").strip()) for a in rows)
+    outcome = "skipped" if skipped else "answered"
+    mark_answered(qid, answered_by, summary, value=value, outcome=outcome)
+    _notify_resolved(qid)
 
-        spawn_bg(sync_answered_subscribers(qid))
+
+def cancel_question(session_id: str, qid: str, reason: str) -> None:
+    if (find_pending(qid) or {}).get("worker_sid") == session_id:
+        mark_answered(qid, reason, "", outcome="cancelled")
+        _notify_resolved(qid)
+
+
+def _notify_resolved(qid: str) -> None:
+    from ..server_shared import spawn_bg
+    from .question_sync import sync_answered_subscribers
+
+    spawn_bg(sync_answered_subscribers(qid))
+
+
+def active_delivery(sid: str, extra: dict) -> bool:
+    msg = extra.get("ginno_worker_msg") or {}
+    if msg.get("kind") != "question":
+        return True
+    entry = find_pending(msg.get("qid")) or {}
+    return entry.get("worker_sid") == msg.get("from") and sid in entry.get("subscribers", [])
 
 
 # --------------------------------------------------------------------------- #
@@ -436,6 +482,11 @@ def note_session_resumed(
 
 
 def _already_answered_shape(tb: dict) -> dict:
+    if tb.get("outcome") in ("skipped", "cancelled"):
+        return {"ok": False, "already_answered": True, "outcome": tb["outcome"],
+                "answered_at": tb["answered_at"],
+                "note": t("Question skipped", "原问题已跳过") if tb["outcome"] == "skipped"
+                else t("Question cancelled", "原问题已取消")}
     return {
         "ok": False,
         "already_answered": True,
@@ -520,6 +571,10 @@ async def relay_answer_impl(
     entry = find_pending(qid)
     if entry is None:
         tb = tombstone_of(qid)
+        if tb and (tb.get("worker_sid") != worker_session or (
+            "subscribers" in tb and subscriber_id not in tb["subscribers"]
+        )):
+            return _json.dumps({"ok": False, "error": "unknown relay source"})
         if tb is not None:
             # 纯只读四不——直接返回墓碑 shape。
             return _json.dumps(_already_answered_shape(tb), ensure_ascii=False)
@@ -545,6 +600,8 @@ async def relay_answer_impl(
                        "请使用 pending_questions 信封里的 worker_session")},
             ensure_ascii=False,
         )
+    if subscriber_id not in entry["subscribers"]:
+        return _json.dumps({"ok": False, "error": "not subscribed"})
     if not str(mapping_reason or "").strip():
         return _json.dumps(
             {"ok": False,
@@ -558,8 +615,13 @@ async def relay_answer_impl(
     value, err = _map_choice(entry, choice)
     if err:
         return _json.dumps({"ok": False, "error": err}, ensure_ascii=False)
+    from ..api.sessions import _ensure_session
+
+    session = _ensure_session(entry["worker_sid"])
     ok = await resume_question(
         entry["worker_sid"],
+        session=session,
+        arm_from_checkpoint=True,
         answer=str(value.get("answer") or ""),
         option_index=value.get("option_index"),
         skip=bool(value.get("skip", False)),
@@ -568,8 +630,11 @@ async def relay_answer_impl(
         base_config=None,
         answered_by=subscriber_id,
         relayed_by=subscriber_id,
+        expected_qid=qid,
     )
     if not ok:
+        if tb := tombstone_of(qid):
+            return _json.dumps(_already_answered_shape(tb), ensure_ascii=False)
         return _json.dumps(
             {"ok": False,
              "error": t("the worker turn could not be resumed (it may have "
@@ -731,7 +796,13 @@ def reconcile_relay() -> None:
 
     async def _push_all() -> None:
         await sync_answered_subscribers(restore=True)
+        from .question_sync import reconcile_source
+
         for ent in list(_PENDING_RELAY.values()):
-            await _push_to_subscribers(ent, reminder=True)
+            try:
+                if await reconcile_source(ent):
+                    await _push_to_subscribers(ent, reminder=True)
+            except Exception:
+                _log.exception("relay_reconcile_failed qid=%s", ent.get("qid"))
 
     spawn_bg(_push_all())

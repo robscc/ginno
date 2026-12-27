@@ -677,7 +677,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
   // Open (or reuse) a per-session WebSocket（实现见 ./engine/socketOpen.ts）。
   const openSessionSocketNow = createOpenSessionSocketNow({
     ctx, missingSessionsRef, resourcesRef, socketGenRef, coldActivity,
-    handle, abandonLiveTurn, armSocketReady, confirmBackgroundRows, showComposerHint,
+    handle, abandonLiveTurn, armSocketReady, confirmBackgroundRows, refreshSessionHistory, showComposerHint,
     clearSessionTimers, getCurrentCtx: () => currentCtx.current,
   });
 
@@ -807,8 +807,8 @@ export function useChatStreamEngine(deps: EngineDeps) {
   function respondPropose(decision: "allow" | "deny") {
     respondProposeImpl(ctx, decision);
   }
-  function answerQuestion(id: string, answer: string, optionIndex: number | null, skip: boolean) {
-    answerQuestionImpl(ctx, id, answer, optionIndex, skip);
+  function answerQuestion(id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string) {
+    answerQuestionImpl(ctx, id, answer, optionIndex, skip, qid);
   }
   function decideSubagentPlan(
     planId: string,

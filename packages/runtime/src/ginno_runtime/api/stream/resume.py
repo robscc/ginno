@@ -179,6 +179,9 @@ async def recover_code_mode_approval(session: dict, config: dict, pending: dict)
         return await _settle_approval_locked(session, config, pending) != "waiting"
 
 
+_stopping_questions: set[str] = set()
+
+
 def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None:
     """Revoke a targeted gate while the existing stop-heal retires its checkpoint."""
     from . import _stop_parked_turn
@@ -192,7 +195,15 @@ def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None
         _log.exception("stop_interrupt_read_failed session=%s", session_id)
         current = None
     if current is None:
-        spawn_bg(_stop_parked_turn(session, session_id, turn_id))
+        _stopping_questions.add(session_id)
+
+        async def stop_ordinary() -> None:
+            try:
+                await _stop_parked_turn(session, session_id, turn_id)
+            finally:
+                _stopping_questions.discard(session_id)
+
+        spawn_bg(stop_ordinary())
         return
 
     _stopping_code_mode.add(session_id)
@@ -246,6 +257,7 @@ async def resume_question(
     answered_by: str = "user",
     relayed_by: str | None = None,
     expected_qid: str = "",
+    relay_closed: str = "",
     question_id: str | None = None,
 ) -> bool:
     """user_question 的统一 resume 段（relay-question 设计 ⑤，零复制抽取）。
@@ -265,9 +277,25 @@ async def resume_question(
 
     sess = session if session is not None else shared._SESSIONS.get(session_id)
     parked = _parked_user_question(sess, session_id) if sess is not None else None
+    if session_id in _stopping_questions:
+        return False
     needs_arm = arm_from_checkpoint and session_id not in _PENDING_RESUME
     if expected_qid and (not parked or parked.get("qid") != expected_qid):
         return False
+    if question_id is not None and (not parked or question_id != parked.get("id")):
+        return False
+    if relayed_by and relayed_by not in (relay.find_pending(expected_qid) or {}).get("subscribers", []):
+        return False
+    if parked and answered_by != "worker_sync" and not parked.get("desktop_confirmation"):
+        from ...worker_bus.question_sync import closed_rows
+
+        closed = closed_rows(session_id, parked)
+        if closed is None:
+            return False  # The source already settled the entire replica.
+        if closed:
+            if not multi and not skip:
+                return False
+            answers = [{"skip": True} if i in closed else row for i, row in enumerate(answers or [])]
     if parked and parked.get("desktop_confirmation"):
         local = ((base_config or {}).get("configurable") or {}).get(DELEGATED_CHAT_OWNER_TURN) is True
         if not local or not question_id or question_id != parked.get("id") or multi:
@@ -275,10 +303,11 @@ async def resume_question(
         if not skip and (type(option_index) is not int or option_index not in (0, 1)):
             return False
     if needs_arm and parked is not None:
+        if (task := _TURN_TASKS.get(session_id)) and not task.done():
+            return False
         if expected_qid:
             # An accepted resume can still be draining the old checkpoint.
-            task = _TURN_TASKS.get(session_id)
-            if session_id in shared._RUNNING_TURNS or (task is not None and not task.done()):
+            if session_id in shared._RUNNING_TURNS:
                 return False
         _PENDING_RESUME.add(session_id)
         _PENDING_KIND[session_id] = "user_question"
@@ -296,13 +325,18 @@ async def resume_question(
                 "skip": bool(skip),
             }
         )
+    if answered_by == "worker_sync" and expected_qid:
+        value["worker_sync"] = True
+        if relay_closed:
+            value["relay_closed"] = relay_closed
     ok = resume_pending_interrupt(session_id, value, base_config=base_config)
     if ok:
         # Close the original relay registration before returning the receipt.
         try:
-            relay.note_session_resumed(
-                session_id, answered_by, value, qid=str((parked or {}).get("qid") or ""),
-            )
+            if answered_by != "worker_sync" and parked:
+                relay.note_session_resumed(
+                    session_id, answered_by, value, qid=str(parked.get("qid") or ""),
+                )
         except Exception:
             _log.exception("relay_note_resumed_failed session=%s", session_id)
     return ok
@@ -404,6 +438,14 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
             # draining its stream generator; resuming before the suspension
             # checkpoint lands would re-run the interrupted tool from scratch.
             async with _turn_lock(session_id):
+                if target := _cfg["configurable"].get("_relay_target"):
+                    # Scheduling released the lock. Never continue a replacement
+                    # question (or an approval) if the graph changed in between.
+                    live = _parked_user_question(session, session_id)
+                    if (shared._SESSIONS.get(session_id) is not session or not live
+                            or live.get("desktop_confirmation") or (live.get("qid"), live.get("id")) != target):
+                        stopping = True
+                        return
                 if has_approval_target(_val):
                     current = _current_approval(session.get("graph"), _cfg)
                     if current is None or _approval_target(current) != _approval_target(_val):

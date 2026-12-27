@@ -73,7 +73,7 @@ export function AskUserCard({
 }: {
   block: QuestionBlock;
   live?: boolean;
-  onAnswer?: (id: string, answer: string, optionIndex: number | null, skip: boolean) => void;
+  onAnswer?: (id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string) => void;
 }) {
   const [freeText, setFreeText] = useState("");
   // 多问题卡的逐题草稿：选项点选（非立即发送）与自由文本，提交时一次发完。
@@ -86,6 +86,12 @@ export function AskUserCard({
   // Answered/skipped collapse to a one-line receipt (same shape as
   // HumanInputCard's done state) — the card must not dominate the transcript
   // after the choice was made.
+  const outcome = block.relayOutcome ?? (block.resolved_elsewhere ? block.outcome : undefined);
+  if (outcome && !(block.status === "answered" && (block.answer || multiSubs?.some(q => q.answer)))) {
+    return <div className="mt-2 text-xs text-muted">
+      {t(outcome === "skipped" ? "askUser.skippedRelay" : `askUser.${outcome}`)}
+    </div>;
+  }
   if (block.status === "answered") {
     if (multiSubs) {
       return (
@@ -129,7 +135,7 @@ export function AskUserCard({
 
   const interactive = !!live && !!onAnswer;
   const send = (answer: string, optionIndex: number | null, skip: boolean) => {
-    if (interactive) onAnswer!(block.id ?? "", answer, optionIndex, skip);
+    if (interactive) onAnswer!(block.id ?? "", answer, optionIndex, skip, block.qid);
   };
 
   // ---- 多问题卡：每题独立选/填，一次提交（answers 序列化进 answer 字段，
@@ -138,13 +144,15 @@ export function AskUserCard({
     const draftOf = (i: number) => drafts[i] ?? { optionIndex: null, text: "" };
     const setDraft = (i: number, patch: Partial<{ optionIndex: number | null; text: string }>) =>
       setDrafts((prev) => ({ ...prev, [i]: { ...draftOf(i), ...patch } }));
-    const allAnswered = multiSubs.every((_, i) => {
+    const allAnswered = multiSubs.some((_, i) => !block.closedRows?.[i]) && multiSubs.every((_, i) => {
+      if (block.closedRows?.[i]) return true;
       const d = draftOf(i);
       return d.optionIndex !== null || d.text.trim() !== "";
     });
     const submitAll = () => {
       if (!interactive || !allAnswered) return;
       const answers = multiSubs.map((_, i) => {
+        if (block.closedRows?.[i]) return { skip: true };
         const d = draftOf(i);
         return d.optionIndex !== null
           ? { answer: d.text.trim(), option_index: d.optionIndex, skip: false }
@@ -176,7 +184,11 @@ export function AskUserCard({
           </div>
         )}
         <div className="flex flex-col gap-2.5">
-          {multiSubs.map((sq, i) => (
+          {multiSubs.map((sq, i) => block.closedRows?.[i] ? (
+            <div key={i} className="text-xs text-muted">
+              {i + 1}. {sq.question} · {t(block.closedRows[i] === "skipped" ? "askUser.skippedRelay" : `askUser.${block.closedRows[i]}`)}
+            </div>
+          ) : (
             <SubQuestionFields
               key={i}
               idx={i}

@@ -221,7 +221,13 @@ async def _stop_parked_turn(session: dict, session_id: str, turn_id: str) -> Non
                     cancel_pending_run(session["project_slug"], session_id, current["runId"])
             except Exception:
                 _log.exception("code_mode_stop_failed session=%s", session_id)
-            await _heal_interrupted_turn(graph, config, parked=True)
+            from .resume import _parked_user_question
+            from ...worker_bus import relay
+
+            question = _parked_user_question(session, session_id)
+            healed = await _heal_interrupted_turn(graph, config, parked=True)
+            if healed and question and not graph.checkpointer.get_pending_interrupt(config):
+                relay.cancel_question(session_id, question.get("qid"), "stopped")
             from ...lastwords import note_parked_stop
 
             await note_parked_stop(session_id, turn_id)

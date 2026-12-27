@@ -2,6 +2,7 @@ import type { McpAppResult } from "@/lib/mcpApps";
 
 "use client";
 
+import type { RelayResolution } from "../engine/relayQuestions";
 import type { WorkflowRun } from "@/lib/types";
 import { useChatT } from "./i18n";
 
@@ -50,7 +51,7 @@ export type CodeModeStep = {
 export type HistoryToolRef = { sessionId: string; key: string; lines: number; chars: number };
 
 export type Block =
-  | { kind: "text"; text: string; requestId?: string }
+  | { kind: "text"; text: string; relay_resolutions?: RelayResolution[]; requestId?: string }
   // `url` is set for user uploads (data URL). Code-generated images carry a
   // file-ledger `fileId` (+ mtime for cache-busting) resolved via imageUrl().
   | { kind: "image"; url?: string; fileId?: string; name?: string; mtime?: number }
@@ -71,11 +72,12 @@ export type Block =
   // History replay rebuilds it from the checkpoint (api/messages_ui.py).
   // multi（契约 v2，2026-10-29）：一次 ask 携带多个独立问题（questions[]），
   // 每题自己的 options；answered 后每题的答案挂在子题上。
-  | { kind: "question"; id?: string; requestId?: string; question: string; header?: string;
+  | { kind: "question"; id?: string; qid?: string; relayOutcome?: RelayResolution["outcome"]; requestId?: string; question: string; header?: string;
       options: string[]; allowFreeText: boolean;
-      status: "pending" | "answered" | "skipped";
+      resolved_elsewhere?: boolean; outcome?: RelayResolution["outcome"];
+      status: "pending" | "answered" | "skipped" | "resolved";
       answer?: string; optionIndex?: number | null;
-      multi?: boolean; questions?: QuestionSub[] }
+      multi?: boolean; closedRows?: Record<number, RelayResolution["outcome"]>; questions?: QuestionSub[] }
   | { kind: "thinking"; text: string }
   // One Responses summary per model request. History has the same request ID;
   // older sidecars send a single turn-wide snapshot without an ID.
@@ -124,7 +126,7 @@ export type Block =
   // band (ChatStream) and the server's replay summary use this shape: images
   // carry a display URL (data URL) when available, files a name (+ optional
   // id/path/kind). Kept tolerant — a summary may omit the image payload.
-  | { kind: "steer"; text: string; steerId?: string | null; injectedAt?: number;
+  | { kind: "steer"; text: string; relay_resolutions?: RelayResolution[]; steerId?: string | null; injectedAt?: number;
       images?: SteerBandImage[]; files?: SteerBandFile[] }
   // ---- subagent（subagent-design.md §6.3，P1 web 侧）----
   // 发起卡片：由 subagent.spawned WS 事件驱动（live 追加，不持久化——持久层

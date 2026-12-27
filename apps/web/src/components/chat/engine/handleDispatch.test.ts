@@ -171,6 +171,7 @@ function makeBag(overrides: AnyRec = {}): Bag {
       evText: (_e: unknown, f: string) => f,
     }),
     activeSidRef: ref<string | null>(SID),
+    historyRef: ref(new Map()),
     storeRef: ref<AnyRec>({}),
     liveBySessionRef: ref<AnyRec>({}),
     socketsRef: ref<AnyRec>({}),
@@ -272,7 +273,7 @@ const EXPECTED_CASES = [
   "run.bind", "run.event", "run.status",
   "artifacts.changed", "code.changed",
   "preview.emit", "preview.invalidate",
-  "worker.waiting", "worker.progress", "worker.resumed", "worker.pending_questions",
+  "worker.waiting", "worker.progress", "worker.resumed", "worker.pending_questions", "worker.question_resolved",
   "linked.done",
   "steer.recalled", "steer.accepted", "steer.answered", "steer.absorbed",
   "delegate_update",
@@ -316,7 +317,7 @@ describe("① handle() 事件类型全集枚举快照（防拆分丢 case）", (
     );
     // ask 通知仍是 user.question handler 的专属首副作用（不进共享函数）。
     expect(STREAM_SRC).toMatch(
-      /export function onQuestion\(ctx: EngineCtx, sid: string, ev: ServerEvent\) \{\s*\n\s*maybeNotifyAskUser\(ctx, sid, ev\);/,
+      /export function onQuestion\(ctx: EngineCtx, sid: string, ev: ServerEvent\) \{\s*\n\s*if \(resolvedCopy\(.*\)\) return;\s*maybeNotifyAskUser\(ctx, sid, ev\);/,
     );
   });
 });
@@ -539,7 +540,14 @@ const DISPATCH_TABLE: CaseSpec[] = [
   {
     event: "worker.pending_questions", desc: "代答请求 notice（按 qid 集去重，观看中静默）",
     ev: { target: "s2", questions: [{ qid: "q1", worker_title: "T" }] },
-    probe: (b) => expect(pushNotice).toHaveBeenCalledWith("info", expect.any(String), expect.objectContaining({ dedupeKey: "worker.pending_questions-q1" })),
+    probe: (b) => expect(pushNotice).toHaveBeenCalledWith("info", expect.any(String), expect.objectContaining({ dedupeKey: 'worker.pending_questions-["s1","s2","q1"]' })),
+  },
+  {
+    event: "worker.question_resolved", desc: "原题终态解除匹配的代答卡",
+    pre: [{ event: "user.question", id: "call", qid: "local", question: "?" }],
+    ev: { worker_sid: "s2", source_qid: "q1", subscriber_qid: "local", tool_call_id: "call", outcome: "cancelled", resolved_at: 123 },
+    probe: b => expect(b.ctx.storeRef.current[SID].flatMap(m => m.blocks)).toContainEqual(
+      expect.objectContaining({ kind: "question", status: "resolved", relayOutcome: "cancelled" })),
   },
   {
     event: "linked.done", desc: "推进 reply 合并窗（与 message.end 同窗，不直发）",

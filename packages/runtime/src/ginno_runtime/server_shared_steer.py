@@ -155,7 +155,10 @@ def steer_merge_pending(
 
 def steer_drain(session_id: str) -> list[dict]:
     """Pop every steered message awaiting absorption (graph.agent_node entry)."""
-    return _STEER_STASH.pop(session_id, None) or []
+    from .worker_bus.relay import active_delivery
+
+    return [e for e in _STEER_STASH.pop(session_id, None) or []
+            if active_delivery(session_id, e.get("extra_kwargs") or {})]
 
 
 def steer_clear(session_id: str) -> None:

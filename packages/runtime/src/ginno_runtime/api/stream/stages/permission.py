@@ -109,6 +109,9 @@ async def publish_parked_question(ctx: StreamTurnCtx, value: dict) -> None:
         from ....worker_bus.question_sync import sync_parked_answer
         from ....worker_bus.relay import note_parked_question
 
+        # A model-supplied relay_qid is only a lookup hint. The binder sets
+        # _relay_bound on this local projection after reading the checkpoint.
+        value = dict(value)
         if await sync_parked_answer(ctx.session_id, value):
             return
         await note_parked_question(ctx.session_id, ctx.turn_id, value)

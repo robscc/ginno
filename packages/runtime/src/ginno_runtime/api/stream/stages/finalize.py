@@ -71,6 +71,13 @@ def _capture_input(ctx: StreamTurnCtx) -> tuple[str | None, str | None]:
 
 async def finalize_completed(ctx: StreamTurnCtx) -> None:
     """legacy engine.py:1182-1433 — 正常完成分支(not saw_interrupt)。"""
+    for source in (ctx.config.get("configurable") or {}).get("_relay_sources", []):
+        from ....worker_bus.question_sync import confirm_completed
+
+        try:
+            await confirm_completed(ctx.session_id, source)
+        except Exception:
+            eng._log.exception("relay_confirmation_failed sub=%s", ctx.session_id)
     # Prose stranded behind muted narration (see _ZAI_MUTED) is only
     # for the memory pool — the live bubble already showed everything
     # before the first dump.

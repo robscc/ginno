@@ -222,3 +222,96 @@ def test_raw_envelope_expandable(app):
     page.get_by_role("button", name="收起", exact=True).first.click()
     page.wait_for_timeout(300)
     assert "转达方式" not in page.locator("body").inner_text()
+
+
+@pytest.mark.parametrize(("action", "receipt"), [
+    ("free_text", "Answered in the original chat. No reply needed."),
+    ("skip", "Skipped in the original chat. No reply needed."),
+    ("stop", "Original turn stopped. Relay cancelled."),
+])
+def test_original_retires_live_relay_and_history(tmp_path, action, receipt):
+    """真实订阅产生信封。浏览器始终停在 B，只通过 A 的 WS 回答。"""
+    import test_packaged_ui_tasks_overview as smoke
+
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+    from websockets.sync.client import connect
+
+    def until(ws, event):
+        while True:
+            frame = json.loads(ws.recv(timeout=15))
+            if frame["event"] in {event, "error", "message.end", "user.question"}:
+                assert frame["event"] == event, frame
+                return frame
+
+    home = tmp_path / "relay-home"
+    home.mkdir()
+    # 两个会话各用一份脚本。旧版转达没有 relay_qid，靠服务端注入和唯一选项组绑定。
+    scripts = [
+        {"tool_calls": [{"name": "ask_user", "args": {"question": QUESTION, "options": OPTIONS}}]},
+        {"when": "继续检查输入", "content": "订阅方输入已恢复"},
+        {"when": "请求迁移", "content": "迁移已结束"},
+    ]
+    runtime = smoke._spawn_isolated(home, extra_env={"GINNO_FAKE_LLM_SCRIPTS": json.dumps(scripts)})
+    try:
+        runtime.wait_health()
+        port = runtime.port
+        worker, sub = [
+            smoke._api(
+                port,
+                "POST",
+                "/api/sessions",
+                {
+                    "project_slug": "default",
+                    "title": title,
+                    "workspace": str(tmp_path),
+                },
+            )["id"]
+            for title in ("迁移来源", "迁移接收方")
+        ]
+        assert smoke._api(port, "POST", f"/api/sessions/{sub}/subscriptions", {"target": worker})[
+            "ok"
+        ]
+        with (
+            sync_playwright() as pw,
+            connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{worker}") as ws,
+        ):
+            browser = pw.chromium.launch()
+            page = browser.new_page()
+            page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+            page.goto(f"http://127.0.0.1:{port}")
+            page.locator(".nav-item").filter(has_text="迁移接收方").first.click()
+            ws.send(json.dumps({"type": "invoke", "message": "请求迁移"}))
+            question = until(ws, "user.question")
+            envelope = page.get_by_text("Relay needed", exact=True).first
+            skip = page.get_by_text("let the agent use its best judgment").first
+            expect(envelope).to_be_visible(timeout=15000)
+            expect(skip).to_be_visible(timeout=15000)
+            payload = {"type": "user_answer", "qid": question["qid"], "question_id": question["id"]}
+            if action == "stop":
+                payload = {"type": "stop"}
+            elif action == "skip":
+                payload["skip"] = True
+            else:
+                payload["answer"] = "🧭 暂缓执行"
+            started = time.monotonic()
+            ws.send(json.dumps(payload))
+            expect(skip).to_be_hidden(timeout=10000)
+            print(f"relay {action} card retired in {time.monotonic() - started:.3f}s")
+            until(ws, "turn.stopped" if action == "stop" else "message.end")
+            expect(envelope).to_be_hidden()
+            summary = page.locator("details summary").filter(has_text=receipt).first
+            expect(summary).to_be_visible()
+            composer = page.locator("textarea:visible").first
+            composer.fill("继续检查输入")
+            composer.press("Enter")
+            reply = page.get_by_text("订阅方输入已恢复", exact=True).first
+            expect(reply).to_be_visible(timeout=15000)
+            page.reload(wait_until="load")
+            expect(reply).to_be_visible(timeout=15000)
+            expect(skip).to_be_hidden()
+            expect(envelope).to_be_hidden()
+            expect(summary).to_be_visible()
+            browser.close()
+    finally:
+        runtime.stop()

@@ -510,7 +510,10 @@ async def get_session_history(
     The search index shares the page revision. A matching revision returns
     an unchanged response without rows.
     """
-    if turns is not None:
+    from ...worker_bus.question_sync import reconcile_on_read
+
+    has_resolutions = await reconcile_on_read(session_id)
+    if turns is not None and not has_resolutions:
         slug = _session_slug(session_id)
         if slug:
             fast = await run_in_threadpool(

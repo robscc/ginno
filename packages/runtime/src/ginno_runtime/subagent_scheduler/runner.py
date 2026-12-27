@@ -332,6 +332,11 @@ def _merge_entries(entries: list[dict]) -> tuple[str, dict]:
     merged_extra: dict = {"ginno_subagent_result": ids}
     for e in entries:
         merged_extra.update(e.get("extra") or {})
+    refs = [(e.get("extra") or {}).get("ginno_worker_msg") or {} for e in entries]
+    questions = [ref for ref in refs if ref.get("kind") == "question"]
+    if questions:
+        merged_extra["ginno_relay_refs"] = questions
+        merged_extra["ginno_relay_only"] = len(entries) == 1
     return merged, merged_extra
 
 
@@ -342,7 +347,10 @@ async def _flush_injections(parent_id: str) -> None:
                 _injection_flush_timer(parent_id)
             )
         return
-    entries = _NS._PENDING_INJECTIONS.pop(parent_id, [])
+    from ..worker_bus.relay import active_delivery
+
+    entries = [e for e in _NS._PENDING_INJECTIONS.pop(parent_id, [])
+               if active_delivery(parent_id, e.get("extra") or {})]
     if not entries:
         return
     pfound = _NS._find_meta(parent_id)
@@ -432,7 +440,10 @@ async def _wake_parent_turn(
         batch = _WAKING_BATCHES.get(parent_id)
         entries = None
         if batch and batch[0] is extra_kwargs:
+            from ..worker_bus.relay import active_delivery
+
             _, entries = _WAKING_BATCHES.pop(parent_id)
+            entries = [e for e in entries if active_delivery(parent_id, e.get("extra") or {})]
             if not entries:
                 return "refused:recalled"
             text, extra_kwargs = _merge_entries(entries)
@@ -582,8 +593,15 @@ async def _reevaluate_waiting_parent(parent_id: str | None) -> None:
     )
     # Fold any queued result injections into this wrap-up wake: one turn, one
     # message (the merged-injection queue owns idle wakes for results).
-    entries = _NS._PENDING_INJECTIONS.pop(parent_id, [])
+    from ..worker_bus.relay import active_delivery
+
+    entries = [e for e in _NS._PENDING_INJECTIONS.pop(parent_id, [])
+               if active_delivery(parent_id, e.get("extra") or {})]
+    wrap_extra = {"ginno_subagent_result": "stopped-children"}
     if entries:
+        _, metadata = _merge_entries(entries)
+        if refs := metadata.get("ginno_relay_refs"):
+            wrap_extra["ginno_relay_refs"] = refs
         _t = _NS._INJECTION_FLUSH_TASKS.pop(parent_id, None)
         if _t is not None:
             _t.cancel()
@@ -596,6 +614,6 @@ async def _reevaluate_waiting_parent(parent_id: str | None) -> None:
         _NS._wake_parent_turn(
             parent_id,
             wrap_up,
-            {"ginno_subagent_result": "stopped-children"},
+            wrap_extra,
         )
     )

@@ -59,6 +59,10 @@
       "frontmatterItems": "{count} items"
     },
     "askUser": {
+      "answered": "Answered in the original chat. No reply needed.",
+      "skippedRelay": "Skipped in the original chat. No reply needed.",
+      "cancelled": "Original turn stopped. Relay cancelled.",
+      "openSource": "Open original chat",
       "chosen": "Chosen: {answer}",
       "answeredN": "Answered {count, plural, one {# question} other {# questions}}",
       "skippedItem": "(skipped)",

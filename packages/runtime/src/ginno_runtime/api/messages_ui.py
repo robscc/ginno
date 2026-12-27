@@ -389,6 +389,8 @@ def _messages_to_ui(
             # injection point renders as a full-width band inside it (§4.2/§4.3),
             # so the band joins the open accumulator instead of flushing it.
             trace_id = m.response_metadata.get("ginno_original_turn_id") or m.id
+            from ..worker_bus.question_sync import annotate_history
+
             kwargs = m.additional_kwargs
             steer_kw = kwargs.get("ginno_steer")
             # runtime 注入的子代理结果也带 ginno_steer（steer_messages 合并），
@@ -434,6 +436,7 @@ def _messages_to_ui(
                 continue
             if steer_kw:
                 group = _steer_band_blocks(content_raw, steer_kw)
+                annotate_history(session_id, kwargs, group)
                 if acc is not None:
                     acc.extend(group)
                 else:
@@ -490,6 +493,7 @@ def _messages_to_ui(
                 continue
             start_turn()
             blocks = _human_ui_blocks(content_raw)
+            annotate_history(session_id, kwargs, blocks)
             image_names = m.additional_kwargs.get("ginno_image_names")
             if isinstance(image_names, list):
                 images = (block for block in blocks if block["kind"] == "image")

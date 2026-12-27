@@ -72,6 +72,7 @@ export const EVENT_HANDLERS: ReadonlyMap<string, EventHandler> = new Map<string,
   ["worker.progress", workers.onWorkerNotice],
   ["worker.resumed", workers.onWorkerNotice],
   ["worker.pending_questions", workers.onWorkerQuestions],
+  ["worker.question_resolved", workers.onQuestionResolved],
   ["linked.done", workers.onLinkedDone],
   // ── 06 steering 协议与委托进度 ──
   ["steer.recalled", steerEvents.onSteerRecalled],

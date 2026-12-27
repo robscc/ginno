@@ -215,6 +215,21 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
         )
         _parked_q = _parked_user_question(session, session_id)
         if (_guard_parked or _parked_q is not None) and not (_parked_q or {}).get("desktop_confirmation"):
+            # resume_question 共享段（relay-question ⑤）：守卫武装 +
+            # payload 组装 + resume + relay 墓碑收口，与 user_answer /
+            # relay_answer 三路同源。checkpointer 事实武装守卫由共享
+            # 函数内部完成（arm_from_checkpoint）。
+            if not await _resume_question(
+                session_id,
+                answer=steer_text,
+                option_index=None,
+                skip=False,
+                base_config=conn.config_for_resume(),
+                expected_qid=str((_parked_q or {}).get("qid") or ""),
+                arm_from_checkpoint=True,
+                session=session,
+            ):
+                return
             _ANSWERED_STEERS.add(steer_id)
             if len(_ANSWERED_STEERS) > 256:
                 _ANSWERED_STEERS.clear()
@@ -235,19 +250,6 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
                  "question_id": (_parked_q or {}).get("id"),
                  "qid": (_parked_q or {}).get("qid")},
                 _steer_turn,
-            )
-            # resume_question 共享段（relay-question ⑤）：守卫武装 +
-            # payload 组装 + resume + relay 墓碑收口，与 user_answer /
-            # relay_answer 三路同源。checkpointer 事实武装守卫由共享
-            # 函数内部完成（arm_from_checkpoint）。
-            await _resume_question(
-                session_id,
-                answer=steer_text,
-                option_index=None,
-                skip=False,
-                base_config=conn.config_for_resume(),
-                arm_from_checkpoint=True,
-                session=session,
             )
             return
     if _already_queued:
@@ -431,4 +433,5 @@ async def handle_user_answer(conn: WsConn, msg: dict) -> None:
         answers=[a for a in (msg.get("answers") or []) if isinstance(a, dict)],
         base_config=conn.config_for_resume(),
         question_id=msg.get("question_id"),
+        expected_qid=str(msg.get("qid") or ""),
     )

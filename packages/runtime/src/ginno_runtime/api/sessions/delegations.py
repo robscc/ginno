@@ -139,6 +139,11 @@ async def delete_session(
                     "references": refs[:8],
                 },
             )
+    from ...worker_bus import relay
+
+    # Index removal also unlinks watchers and mutates the live registrations.
+    original = [(q, e["worker_sid"], list(e["subscribers"]))
+                for q, e in relay._PENDING_RELAY.items()]
     s = _SESSIONS.pop(session_id, None)
     slug = s["project_slug"] if s else None
     # 授权版本缓存随会话删除清理（tools/session_scope）：被删会话（含级联的
@@ -220,6 +225,15 @@ async def delete_session(
         except Exception:
             _log.exception("goal_cascade_delete_failed session=%s", session_id)
         _stop_goal_driver(session_id)
+    if removed:
+        deleted = {session_id, *cascade}
+        for qid, worker, subscribers in original:
+            if worker in deleted and (entry := relay.find_pending(qid)) and entry["worker_sid"] == worker:
+                entry["subscribers"] = [sid for sid in subscribers if sid not in deleted]
+                _PENDING_RESUME.discard(worker)
+                _PENDING_KIND.pop(worker, None)
+                _RUNNING_TURNS.pop(worker, None)
+                relay.cancel_question(worker, qid, "deleted")
     # Mods/classic SessionEnd (claude-code-mods-design.md §5.3): observe-only;
     # the mods dispatch carries the 1.5s session.end budget internally.
     try:

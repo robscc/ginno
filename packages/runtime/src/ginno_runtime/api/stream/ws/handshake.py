@@ -214,6 +214,19 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
                 }
                 event = "version.propose"
             elif kind == "user_question":
+                from ....server_shared import _TURN_TASKS
+                from ....worker_bus.question_sync import reconcile_on_read
+                from ..resume import _stopping_questions
+
+                if session_id in _stopping_questions:
+                    continue
+                await reconcile_on_read(session_id)
+                task = _TURN_TASKS.get(session_id)
+                if session_id not in _PENDING_RESUME and task and not task.done():
+                    continue
+                current = graph.checkpointer.get_pending_interrupt(config) or []
+                if not any(getattr(i, "value", i) == value for i in current):
+                    continue
                 # An ask_user question parked at disconnect. The payload carries
                 # the tool_call id, which is what lets the client MERGE this
                 # re-emit into the block it already rebuilt from history instead

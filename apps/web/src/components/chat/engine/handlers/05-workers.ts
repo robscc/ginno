@@ -3,9 +3,12 @@
 
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
-import { pushNotice, TODO_PREFIX } from "@/lib/notice";
+import { resolvedSource } from "../relayQuestions";
+import { pushNotice, relayNoticeKey, inboxEntries } from "@/lib/notice";
 import { shouldNotify } from "@/lib/notifyHub";
 import { isWatching, replyMerge } from "../notifyOut";
+
+export { onQuestionResolved } from "../relayQuestions";
 
 /** worker.waiting / worker.progress / worker.resumed 共享体（原三个相邻 case
  *  fall through 到同一体，靠 ev.event 判别文案）。 */
@@ -88,23 +91,17 @@ export function onLinkedDone(ctx: EngineCtx, sid: string, ev: ServerEvent) {
  *  渲染）。这里只做轻量可见化——toast 提醒用户有个决策在路上；真正的
  *  交互走 agent 的 ask_user 转达卡（复用原生问答卡，前端零新交互面）。 */
 export function onWorkerQuestions(ctx: EngineCtx, sid: string, ev: ServerEvent) {
-  const qs = Array.isArray(ev.questions) ? ev.questions : [];
-  const title =
-    (typeof qs[0]?.worker_title === "string" && qs[0].worker_title.trim()) ||
-    ctx.g.sessions.find((x) => x.id === ev.target)?.title?.trim() ||
-    "…";
-  const qidKey = qs.map((q: { qid?: string }) => String(q?.qid ?? "")).join(",");
-  if (!isWatching(ctx, sid)) {
-    pushNotice(
-      "info",
-      ctx.i18nRef.current.tr("worker.questionNotice", { title, n: qs.length }),
-      {
-        dedupeKey: `${TODO_PREFIX}${qidKey}`,
-        // 归属会话（P01-04）：铃铛据此与「会话未读」去重；点条目跳回该会话；
-        // 处理（回答 / 批准 / 新 turn）后才清，单纯已读不清。
-        kind: "session",
-        actionMeta: { kind: "session", id: sid },
-      },
-    );
+  if (isWatching(ctx, sid) || !Array.isArray(ev.questions)) return;
+  for (const q of ev.questions) {
+    const worker = q?.worker_sid || ev.target;
+    if (typeof worker !== "string" || !worker || typeof q?.qid !== "string" || !q.qid ||
+        resolvedSource(ctx, sid, worker, q.qid)) continue;
+    const dedupeKey = relayNoticeKey(sid, worker, q.qid);
+    if (inboxEntries().some(e => e.dedupeKey === dedupeKey)) continue;
+    const title = (typeof q.worker_title === "string" && q.worker_title.trim()) ||
+      ctx.g.sessions.find(x => x.id === worker)?.title?.trim() || "…";
+    pushNotice("info", ctx.i18nRef.current.tr("worker.questionNotice", { title, n: 1 }), {
+      dedupeKey, kind: "session", actionMeta: { kind: "session", id: sid },
+    });
   }
 }

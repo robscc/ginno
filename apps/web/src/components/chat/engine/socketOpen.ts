@@ -19,7 +19,7 @@ import type { SessionResourceManager } from "@/lib/sessionResources";
 
 const SESSION_ACTIVITY_EVENTS = new Set([
   "turn.state", "turn.start", "turn.stopped", "message.end", "error",
-  "user.question", "permission.request", "version.propose",
+  "worker.question_resolved", "user.question", "permission.request", "version.propose",
   "goal.updated", "goal.cleared", "goal.archived",
 ]);
 
@@ -32,6 +32,7 @@ export function createOpenSessionSocketNow({
   handle,
   abandonLiveTurn,
   armSocketReady,
+  refreshSessionHistory,
   confirmBackgroundRows,
   showComposerHint,
   clearSessionTimers,
@@ -45,6 +46,7 @@ export function createOpenSessionSocketNow({
   handle: (sid: string, ev: { event: string; [k: string]: unknown }) => void;
   abandonLiveTurn: (sid: string) => void;
   armSocketReady: (sid: string) => void;
+  refreshSessionHistory: (sid: string) => void;
   confirmBackgroundRows: (sid: string) => void;
   showComposerHint: (msg: string) => void;
   clearSessionTimers: (sid: string) => void;
@@ -80,7 +82,14 @@ export function createOpenSessionSocketNow({
       g.setConnected(true);
       statusRef.current[sid] = "live";
       resourcesRef.current?.noteSocketConnected(sid);
-      if (lastSeenRef.current[sid]) void g.reloadProviders();
+      if (lastSeenRef.current[sid]) {
+        void g.reloadProviders();
+        if (storeRef.current[sid]?.some(m => m.blocks.some(b =>
+          (b.kind === "question" && b.status === "pending") ||
+          ((b.kind === "text" || b.kind === "steer") && b.text.includes("<ginno_worker_question"))))) {
+          refreshSessionHistory(sid);
+        }
+      }
       lastSeenRef.current[sid] = Date.now();
       try {
         probeSeqRef.current[sid] = ++ioSeqRef.current;

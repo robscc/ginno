@@ -47,6 +47,30 @@ function abortAll(c: EngineCtx, sid: string) {
 describe("history reads under resource generations", () => {
   beforeEach(() => { getSessionHistoryPage.mockReset(); });
 
+  it("reconciles the human relay envelope with a live copy on reconnect and keeps stale pages closed", async () => {
+    const c = ctx();
+    const text = '<ginno_worker_question worker="a" qid="origin">Q</ginno_worker_question>';
+    const resolution = { worker_sid: "a", source_qid: "origin", subscriber_qid: "copy",
+      tool_call_id: "call", outcome: "skipped", resolved_at: 100 };
+    const question = { kind: "question", id: "call", qid: "copy", question: "Q", status: "pending",
+      options: [], allowFreeText: true } as const;
+    c.storeRef.current.s1 = [{ id: "live", role: "assistant", blocks: [{ ...question, options: [] }] }];
+    getSessionHistoryPage.mockResolvedValueOnce(response([
+      { id: "envelope", role: "user", blocks: [{ kind: "text", text, relay_resolutions: [resolution] }] },
+    ])).mockResolvedValueOnce(response([
+      { id: "envelope", role: "user", blocks: [{ kind: "text", text }] },
+      { id: "stale", role: "assistant", blocks: [question] },
+    ]));
+    const commit = vi.fn();
+    await readHistory(c, "s1", "latest", commit);
+    expect(commit.mock.calls[0][1][0].blocks[0]).toMatchObject({ status: "resolved", relayOutcome: "skipped" });
+    await readHistory(c, "s1", "latest", commit);
+    expect(commit.mock.calls[1][0]).toMatchObject([
+      { blocks: [{ relay_resolutions: [resolution] }] },
+      { blocks: [{ status: "resolved", relayOutcome: "skipped" }] },
+    ]);
+  });
+
   it("drops a late response after sleep/eviction and never commits stale rows", async () => {
     const c = ctx();
     const d = deferred<ReturnType<typeof response>>();

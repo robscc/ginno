@@ -2,6 +2,7 @@ import { mergeContextActivity, updateToolDisclosure } from "@/lib/contextActivit
 import { getSessionHistoryPage, type HistoryPage, type HistoryResult, type HistoryTarget } from "@/lib/api/sessions";
 import type { Block } from "../blocks/types";
 import type { ChatMsg } from "../streamCore";
+import { reconcileRelayHistory, type RelayIndex } from "./relayQuestions";
 import { mapHistory } from "./connect";
 import type { EngineCtx } from "./ctx";
 
@@ -26,6 +27,7 @@ export function historyFailure(error: unknown): HistoryFailure {
 }
 
 export interface HistoryState {
+  relay?: RelayIndex;
   page?: HistoryPage;
   pending?: Promise<unknown>;
   initial?: InitialHistoryStatus;
@@ -140,7 +142,8 @@ export function readHistory(
       }
     }
     state.page = page;
-    commit(rows, live);
+    const reconciled = reconcileRelayHistory(ctx, sid, rows, live);
+    commit(reconciled.rows, reconciled.live);
     ctx.noteHistoryCommitted(sid);
     return page.target;
   });

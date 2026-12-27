@@ -9,12 +9,36 @@
 // attention——这正是「等你决策」语义；不复用 violet（thinking/agent）或
 // orange（steer 注入）。
 
+import { useTranslations } from "next-intl";
+import { useGinno } from "@/lib/store";
+import type { RelayResolution } from "../engine/relayQuestions";
 import { useState } from "react";
 import { ChevronDown, ChevronUp, MessageCircleQuestion } from "lucide-react";
 import { useChatT } from "./i18n";
 import type { RelayQuestion } from "./workerQuestion";
 
-export function WorkerQuestionCard({ items }: { items: RelayQuestion[] }) {
+export function WorkerQuestionCard({ items, resolutions }: { items: RelayQuestion[]; resolutions?: RelayResolution[] }) {
+  const t = useTranslations("composer.askUser");
+  const g = useGinno();
+  const pending: RelayQuestion[] = [];
+  const receipts = items.map(it => {
+    const result = resolutions?.find(r => r.worker_sid === it.worker && r.source_qid === it.qid);
+    if (!result) {
+      pending.push(it);
+      return null;
+    }
+    return <div key={`${it.worker}/${it.qid}`} className="my-1.5 flex items-start gap-2 rounded-lg border border-line bg-card2/40 px-3 py-2 text-xs text-muted">
+      <details className="min-w-0 flex-1">
+        <summary className="cursor-pointer break-words">{it.title} · {t(result.outcome === "skipped" ? "skippedRelay" : result.outcome)}</summary>
+        <pre className="selectable mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words">{it.raw}</pre>
+      </details>
+      <button type="button" className="shrink-0 hover:text-txt" onClick={() => g.setActiveSession(it.worker)}>{t("openSource")}</button>
+    </div>;
+  });
+  return <>{receipts}{pending.length > 0 && <PendingQuestions items={pending} />}</>;
+}
+
+function PendingQuestions({ items }: { items: RelayQuestion[] }) {
   const { tc } = useChatT();
   const [rawOpen, setRawOpen] = useState(false);
   return (
@@ -35,7 +59,7 @@ export function WorkerQuestionCard({ items }: { items: RelayQuestion[] }) {
         )}
       </div>
       {items.map((it) => (
-        <div key={it.qid || it.worker} className="mt-2 space-y-1.5">
+        <div key={`${it.worker}/${it.qid}`} className="mt-2 space-y-1.5">
           {it.reminder && (
             <div className="text-[11px] text-yellow/90">
               {tc("worker.relayCard.reminder")}

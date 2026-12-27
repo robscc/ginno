@@ -105,6 +105,9 @@ def _capture_resume(monkeypatch, ok=True):
         calls.append((session_id, resume_value, base_config))
         return ok
 
+    if entry := next(iter(relay._PENDING_RELAY.values()), None):
+        monkeypatch.setattr(server_shared, "_SESSIONS", {entry["worker_sid"]: {"graph": None}})
+        monkeypatch.setattr(resume_mod, "_parked_user_question", lambda *_: {"qid": entry["qid"]})
     monkeypatch.setattr(resume_mod, "resume_pending_interrupt", _fake)
     return calls
 
@@ -802,3 +805,137 @@ async def test_persist_replace_failure_keeps_old_state(
     assert relay.find_pending(q2) is not None         # 旧 pending 保留
     assert relay.tombstone_of(q1) is not None         # 旧墓碑保留
     assert relay.find_pending(q3) is None             # 失败批次按设计丢弃
+
+
+@pytest.mark.parametrize("action", ["delete", "other_subscriber", "steer", "offline"])
+def test_resolved_replica_checkpoint_and_history(action, client, create_session, ws_conv):
+    from conftest import script, script_tool_call
+
+    from ginno_runtime.checkpointer import FileCheckpointer
+    from ginno_runtime.worker_bus.watch import watch_worker
+
+    def ask(call):
+        return script(tool_calls=[script_tool_call(
+            "ask_user", {"question": "选哪一项？", "options": ["A", "B"]}, call,
+        )])
+
+    worker = create_session([ask("original"), script(text="完成")])
+    sub = create_session([ask("copy")])
+    assert client.portal.call(watch_worker, sub, worker, "digest")["ok"]
+    if action == "other_subscriber":
+        other = create_session([script(text="已收到")])
+        assert client.portal.call(watch_worker, other, worker, "digest")["ok"]
+    with ws_conv(worker) as w, ws_conv(sub) as b:
+        w.invoke("开始")
+        source = w.recv_until("user.question", "error")[-1]["qid"]
+        copy = b.recv_until("user.question", "error")[-1]["qid"]
+        assert relay.find_pending(source)["copies"][sub]["subscriber_qid"] == copy
+        if action == "offline":
+            async def drop_guards():
+                async with server_shared._turn_lock(sub):
+                    server_shared._PENDING_RESUME.discard(sub)
+                    server_shared._PENDING_KIND.pop(sub, None)
+                    server_shared._RUNNING_TURNS.pop(sub, None)
+
+            client.portal.call(drop_guards)
+            w.respond_answer("异地处理")
+        elif action == "delete":
+            assert client.delete(f"/api/sessions/{worker}?force=true").status_code == 200
+        elif action == "other_subscriber":
+            result = client.portal.call(relay.relay_answer_impl, other, worker, source, "A", "exact")
+            assert json.loads(result)["resumed"]
+        else:
+            w.send({"type": "steer", "message": "使用自定义位置", "steer_id": "reply"})
+        frames = b.recv_until("message.end", "error")
+        assert frames[-1]["event"] == "message.end"
+        assert not FileCheckpointer("default").get_pending_interrupt({"configurable": {"thread_id": sub}})
+        expected = question_sync.resolution(sub, source, relay.tombstone_of(source))
+        assert expected["subscriber_qid"] == copy and expected["tool_call_id"] == "copy"
+        assert expected["outcome"] == ("cancelled" if action == "delete" else "answered")
+        for suffix in ("", "?turns=5"):
+            rows = client.get(f"/api/sessions/{sub}/history{suffix}").json()["messages"]
+            assert [r for m in rows for block in m["blocks"] for r in block.get("relay_resolutions", [])] == [expected]
+        late = json.loads(client.portal.call(relay.relay_answer_impl, sub, worker, source, "B", "late"))
+        assert late["already_answered"] and not late["ok"]
+        if action == "delete":
+            assert late["outcome"] == "cancelled"
+
+
+@pytest.mark.parametrize("kind", ["permission_request", "version_propose", "desktop", "unrelated"])
+async def test_no_cross_resume(kind, monkeypatch):
+    from types import SimpleNamespace
+
+    parked = {"kind": "user_question", "id": "new", "qid": "q_new"}
+    if kind == "desktop":
+        parked["desktop_confirmation"] = True
+    elif kind != "unrelated":
+        parked["kind"] = kind
+    cp = SimpleNamespace(get_pending_interrupt=lambda cfg: [parked])
+    session = {"graph": SimpleNamespace(checkpointer=cp)}
+    calls = _capture_resume(monkeypatch)
+    for qid, call in (("q_old", "new"), ("q_new", "old")):
+        assert not await resume_mod.resume_question("sub", session=session, expected_qid=qid, question_id=call)
+    if kind != "unrelated":
+        assert not await resume_mod.resume_question("sub", session=session, expected_qid="q_new", question_id="new")
+    assert not calls
+
+
+def test_legacy_mixed_requires_all_sources_and_preserves_indices(isolated_home):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    rows = [{"question": "位置？", "options": ["内", "外"]}, {"question": "时间？", "options": ["早", "晚"]}]
+    for i, row in enumerate(rows):
+        relay._PENDING_RELAY[str(i)] = {"worker_sid": f"w{i}", "subscribers": ["s"], "payload": row}
+    question = {"kind": "user_question", "multi": True, "questions": rows[::-1], "id": "c", "qid": "local"}
+    h = HumanMessage(content="\n".join(f'<ginno_worker_question worker="w{i}" qid="{i}">' for i in range(2)),
+                     additional_kwargs={"ginno_subagent_result": "w0,w1", "ginno_worker_msg": {
+                         "kind": "question", "from": "w1", "qid": "1"}})
+    ai = AIMessage(content="", tool_calls=[{"name": "ask_user", "id": "c", "args": {}}])
+    assert not question_sync._legacy_group("s", [h, ai], {**question, "questions": [rows[0], rows[0]]})
+    assert len(question_sync._legacy_group("s", [h, ai], question)) == 2
+    relay.mark_answered("0", "user", "内")
+    assert question_sync.closed_rows("s", question) == {1}
+    event = question_sync.resolution("s", "0", relay.tombstone_of("0"))
+    assert "subscriber_qid" not in event
+    assert event["closed_row"] == {"subscriber_qid": "local", "tool_call_id": "c", "index": 1}
+    relay.mark_answered("1", "user", "早")
+    assert question_sync.closed_rows("s", question) is None
+
+
+async def test_resolution_event_and_ttl_contract(isolated_home, monkeypatch):
+    qid, _ = await _park(monkeypatch)
+    events, _ = _capture_pushes(monkeypatch)
+    copy = {"subscriber_qid": "local", "tool_call_id": "tc", "turn": "t"}
+    relay.find_pending(qid)["copies"] = {"sess-sub": copy}
+    relay.mark_answered(qid, "user", "private", value={"answer": "private"})
+    record = relay.tombstone_of(qid)
+    assert not record["answer"]
+    await question_sync.sync_answered_subscribers(qid)
+    payload = {"worker_sid": "sess-worker", "source_qid": qid,
+               "outcome": "answered", "resolved_at": record["answered_at"]}
+    assert events == [("sess-sub", "worker.question_resolved", payload)]
+    record["answered_at"] -= relay._TOMBSTONE_TTL_S + 1
+    relay._persist_unlocked()
+    relay._reset_state()
+    relay.load_state()
+    saved = relay.tombstone_of(qid)
+    assert "payload" not in saved and "answer" not in saved
+    assert saved["copies"]["sess-sub"] == copy
+    assert not relay.active_delivery("sess-sub", {"ginno_worker_msg": {
+        "kind": "question", "qid": qid, "from": "sess-worker"}})
+
+
+def test_relay_qid_requires_trusted_turn_and_exact_tool_call():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    envelope = '<ginno_worker_question worker="a" qid="source">'
+    h = HumanMessage(content=envelope, id="turn", additional_kwargs={"ginno_worker_msg": {
+        "kind": "question", "qid": "source", "from": "a"}})
+    ai = AIMessage(content="", tool_calls=[{"name": "ask_user", "id": "c", "args": {"relay_qid": "source"}}])
+    card = {"id": "c", "relay_qid": "source"}
+    assert question_sync._origin([h, ai], card) == ("a", "source", envelope, "turn")
+    assert not question_sync._origin([h, HumanMessage(content=envelope), ai], card)
+    assert not question_sync._origin([h, ai], dict(card, id="other"))
+    assert not question_sync._origin([h, ai], dict(card, relay_qid="other"))
+    assert not question_sync._matches({"question": "地址？", "options": ["A", "B"]},
+                                      {"question": "安装？", "options": ["C", "D"]})

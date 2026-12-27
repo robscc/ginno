@@ -213,10 +213,20 @@ return EMPTY_TOOL_RESULT_RE.test(content);
  * unparseable also reads as skipped — a card left "pending" would keep the
  * session stuck in the running state (hasPendingTool counts it). */
 export function foldQuestionResult(q: QuestionBlock, content: string): QuestionBlock {
+if (q.relayOutcome && q.relayOutcome !== "answered") return q;
 if (content.trim() !== "(interrupted)") {
   try {
     const r = JSON.parse(content);
     if (r && typeof r === "object") {
+      if (r.resolved_elsewhere && r.outcome === "answered" && (r.answer || Array.isArray(r.results))) {
+        q = { ...q, resolved_elsewhere: true, outcome: "answered" };
+      } else if (r.resolved_elsewhere || r.source === "resolved_elsewhere") {
+        const outcome = q.relayOutcome ?? r.outcome ?? r.reason;
+        if (["answered", "skipped", "cancelled"].includes(outcome)) {
+          return { ...q, status: "resolved", relayOutcome: outcome, resolved_elsewhere: true, outcome };
+        }
+      }
+      if (q.relayOutcome && !r.resolved_elsewhere) return q;
       if (r.skipped || r.source === "skipped") return { ...q, status: "skipped" };
       // 多问题回执（契约 v2）：results 逐题回填子题（skipped 挂子题上）。
       if (r.multi && Array.isArray(r.results)) {
@@ -247,7 +257,7 @@ if (content.trim() !== "(interrupted)") {
     /* not JSON — falls through to skipped */
   }
 }
-return { ...q, status: "skipped" };
+return q.relayOutcome ? q : { ...q, status: "skipped" };
 }
 
 /** Close a dead turn's unfinished blocks so `running` unsticks: pending tool
@@ -522,7 +532,11 @@ switch (ev.event) {
     // of a duplicate card — an existing card may already carry an optimistic
     // answer, so it is kept as-is.
     const id = (ev.id as string | undefined) || undefined;
-    if (id && blocks.some((b) => b.kind === "question" && b.id === id)) return blocks;
+    if (id && blocks.some((b) => b.kind === "question" && b.id === id)) {
+      if (typeof ev.qid !== "string" || !ev.qid) return blocks;
+      const qid = ev.qid;
+      return blocks.map(b => b.kind === "question" && b.id === id && !b.qid ? { ...b, qid } : b);
+    }
     // 多问题（契约 v2）：questions 数组逐题进卡；单问题走旧字段。
     const rawQs = ev.questions as
       | Array<{ question?: string; header?: string; options?: string[]; allow_free_text?: boolean }>
@@ -541,6 +555,7 @@ switch (ev.event) {
     const card: QuestionBlock = {
       kind: "question",
       id,
+      ...(typeof ev.qid === "string" && ev.qid && { qid: ev.qid }),
       ...(requestId && { requestId }),
       question: (ev.question as string) || "",
       header: (ev.header as string) || undefined,

@@ -24,6 +24,7 @@ from xml.sax.saxutils import escape as _xml_escape
 
 from anyio import ClosedResourceError
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphBubbleUp
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -765,7 +766,21 @@ def build_graph(
     # turn 中压缩（P1）：工具循环每轮回 agent 前过一遍软限检查——
     # 未超时直通零开销（本地估算 <1ms），超软限做「摘要旧轮次 + 保留
     # 当前 turn 尾窗」的部分压缩（全量重建仍归 turn 边界 E3）。
-    g.add_edge("tools", "compact_check")
+    def after_tools(state, config: RunnableConfig):
+        cfg = config["configurable"]
+        if call := cfg.get("_relay_only_call"):
+            from .server_shared import _STEER_STASH
+
+            last = state["messages"][-1]
+            if (isinstance(last, ToolMessage) and last.tool_call_id == call
+                    and not _STEER_STASH.get(cfg["thread_id"])):
+                return "relay_done"
+        return "compact_check"
+
+    # Commit an ordinary write after the interrupt, even without a model step.
+    g.add_node("relay_done", lambda state: {"pending_tool_calls": []})
+    g.add_edge("relay_done", END)
+    g.add_conditional_edges("tools", after_tools, ["compact_check", "relay_done"])
     g.add_edge("compact_check", "agent")
 
     # NOTE: pending_writes intentionally stay hidden from langgraph here (the

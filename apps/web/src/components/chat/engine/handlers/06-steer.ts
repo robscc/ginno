@@ -1,6 +1,7 @@
 // 06-steer — steering 队列协议与委托实时进度。等价迁移自 handle() switch
 // （批次 6-2），case 体逐字一致。
 
+import { relayEnvelope } from "../relayQuestions";
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { omitRepeatedCollaborationBlocks } from "../../blocks/subagentParse";
@@ -113,7 +114,8 @@ export function onSteerAbsorbed(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   }
   const band: Block = {
     kind: "steer",
-    text: entry ? entry.text : foreignText,
+    text: effText,
+    ...relayEnvelope(ctx.historyRef?.current.get(sid)?.relay, effText),
     steerId: absorbedId,
     injectedAt: Number(ev.injected_at) || Math.floor(Date.now() / 1000),
     // Attachments ride the band so the injection point shows what the

@@ -12,6 +12,7 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { adoptOrphanStream, mutateLive, stripFromLive } from "../liveBubble";
+import { projectLiveRelay, resolvedCopy } from "../relayQuestions";
 import { maybeNotifyAskUser } from "../notifyOut";
 
 /** tool.* 三帧的共享体（也是 widget/ref/image.emit、llm.request/response、
@@ -49,7 +50,9 @@ export function onDelta(ctx: EngineCtx, sid: string, ev: ServerEvent) {
  *  permission.request: the card lives (and is merged by id) inside the live
  *  bubble's blocks）。通知是本 handler 专属副作用——绝不能并入共享体。 */
 export function onQuestion(ctx: EngineCtx, sid: string, ev: ServerEvent) {
+  if (resolvedCopy(ctx.historyRef?.current.get(sid)?.relay, ev.id, ev.qid)) return;
   maybeNotifyAskUser(ctx, sid, ev);
   adoptOrphanStream(ctx, sid);
   mutateLive(ctx, sid, ev);
+  if (ev.multi) projectLiveRelay(ctx, sid);
 }

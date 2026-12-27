@@ -307,12 +307,16 @@ async def test_stale_relay_snapshot_cannot_restore_cancelled_watch(isolated_home
 
     seed("a", subscribers=[{"session_id": "c", "want": "digest"}])
     entry = {"worker_sid": "a", "qid": "q", "subscribers": ["b", "c"]}
+    monkeypatch.setattr(relay, "_PENDING_RELAY", {"q": entry})
     inject = AsyncMock()
     monkeypatch.setattr(sched, "_inject_result", inject)
     monkeypatch.setattr(relay, "_push_session_event", AsyncMock())
     await relay._push_to_subscribers(entry, reminder=True)
     assert [call.args[0] for call in inject.await_args_list] == ["c"]
     assert entry["subscribers"] == ["c"]
+    relay._PENDING_RELAY.clear()
+    await relay._push_to_subscribers(entry, reminder=True)
+    assert inject.await_count == 1
 
 
 def test_external_replace_rejects_stale_snapshot(client, monkeypatch):

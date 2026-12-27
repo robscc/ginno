@@ -6,9 +6,10 @@ import {
   subagentPlanCancelFrame,
   subagentPlanConfirmFrame,
 } from "@/lib/runtime";
-import { markSessionTodosResolved, pushNotice } from "@/lib/notice";
+import { pushNotice } from "@/lib/notice";
 import { uiText } from "@/i18n/uiText";
 import type { SubagentPlanSubtask } from "@/lib/types";
+import type { Block, QuestionBlock } from "../blocks/types";
 import type { EngineCtx } from "./ctx";
 import { withoutPageReference } from "../mcpApps/pageReference";
 import { requeueSteersOnResume } from "./steer";
@@ -143,7 +144,6 @@ export function retryFromCheckpoint(ctx: EngineCtx, msgId: string) {
 export function respond(ctx: EngineCtx, decision: "allow" | "deny", expected?: CodeModeApprovalTarget) {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
-  markSessionTodosResolved(sid); // P01-04：处理后才清待办
   const prompt = ctx.permsRef.current[sid];
   if (!prompt) return;
   const { target } = prompt;
@@ -229,7 +229,6 @@ export function decideSubagentPlan(
 export function respondPropose(ctx: EngineCtx, decision: "allow" | "deny") {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
-  markSessionTodosResolved(sid); // P01-04：处理后才清待办
   // Reuses the permission_response channel; the server resumes the proposal
   // interrupt with {decision}, and the propose_edit tool applies on allow.
   requeueSteersOnResume(ctx, sid);
@@ -255,14 +254,21 @@ export function respondPropose(ctx: EngineCtx, decision: "allow" | "deny") {
 // pending copy of the card by id — a post-reload re-emit can briefly have
 // the history card and a live one on screen; the authoritative receipt still
 // arrives via the tool's tool.end.
-export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optionIndex: number | null, skip: boolean) {
+export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string) {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
-  markSessionTodosResolved(sid); // P01-04：处理后才清待办
+  // A history card may lack qid while a live duplicate already carries it.
+  // Check before requeueing steers so a stale click has no side effects.
+  const matches = (b: Block): b is QuestionBlock => b.kind === "question" && b.id === id && b.status === "pending";
+  const copies = (ctx.storeRef.current[sid] ?? []).flatMap(m => m.blocks.filter(matches));
+  if (!id || !copies.length) return;
+  const localId = qid || copies.find(b => b.qid)?.qid;
+  if (copies.some(b => b.qid && b.qid !== localId)) return;
+  const identity = { question_id: id, qid: localId };
   // 多问题卡（AskUserCard 提交）把逐题答案序列化成 JSON 数组放在 answer 里
   // ——这里解包走 multi 恢复通道（服务端 user_answer.multi/answers）。
   let multiAnswers: Array<{ answer: string; option_index: number | null; skip: boolean }> | null = null;
-  if (!skip && optionIndex === null && answer.startsWith("[")) {
+  if (copies.some(b => b.multi) && !skip && optionIndex === null && answer.startsWith("[")) {
     try {
       const parsed = JSON.parse(answer);
       if (Array.isArray(parsed) && parsed.length >= 2 && parsed.every((a) => a && typeof a === "object")) {
@@ -283,19 +289,19 @@ export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optio
     ctx.socketsRef.current[sid]?.send(
       JSON.stringify(
         multiAnswers
-          ? { type: "user_answer", multi: true, answers: multiAnswers }
-          : { type: "user_answer", question_id: id, answer, option_index: optionIndex, skip },
+          ? { type: "user_answer", ...identity, multi: true, answers: multiAnswers }
+          : { type: "user_answer", ...identity, answer, option_index: optionIndex, skip },
       ),
     );
   } catch {
     /* socket gone — reconnect re-emits user.question if still parked */
   }
   ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).map((m) =>
-    m.blocks.some((b) => b.kind === "question" && b.id === id && b.status === "pending")
+    m.blocks.some(matches)
       ? {
           ...m,
           blocks: m.blocks.map((b) => {
-            if (b.kind !== "question" || b.id !== id || b.status !== "pending") return b;
+            if (!matches(b)) return b;
             if (skip) return { ...b, status: "skipped" as const };
             if (multiAnswers && b.multi && b.questions) {
               // 乐观回填逐题答案（receipt 由 tool.end 权威覆盖）
