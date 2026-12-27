@@ -1,15 +1,14 @@
 "use client";
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { useLocale } from "next-intl";
+import { useTranslations } from "next-intl";
 import { invoke } from "@tauri-apps/api/core";
 import { lease, visibleRect, type DocumentTarget, type ViewState } from "./dingdocs";
-import { dingdocsCopy } from "./dingdocsCopy";
 
 const button = "min-h-7 rounded-md px-2 text-body text-violet hover:bg-violet/10";
 
 export function DingDocsView({ target, children }: { target?: DocumentTarget; children: ReactNode }) {
-  const copy = dingdocsCopy[useLocale().startsWith("zh") ? "zh" : "en"];
+  const t = useTranslations("chat.dingdocs");
   const [opened, setOpened] = useState<{ key: string; owner: number }>();
   const key = JSON.stringify(target);
   const owner = opened?.key === key ? opened?.owner : undefined;
@@ -53,16 +52,16 @@ export function DingDocsView({ target, children }: { target?: DocumentTarget; ch
     {target && <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-line px-3 py-1 text-body">
       <bdi className="min-w-0 flex-1 truncate text-txt" title={title}>{title}</bdi>
       <span className="break-all text-meta text-muted" title={`/i/nodes/${nodeId}`}>{host} · …{target.nodeId.slice(-6)}</span>
-      {!supported ? <span className="text-muted">{copy.unsupported}</span> : owner ? <>
-        {state !== "login" && <button type="button" className={button} onClick={() => setFocus(!focus)}>{focus ? copy.restore : copy.focus}</button>}
-        <button type="button" className={button} onClick={() => setOpened(undefined)}>{copy.close}</button>
-        <span className="basis-full text-muted" role="status">{copy[state]}</span>
+      {!supported ? <span className="text-muted">{t("unsupported")}</span> : owner ? <>
+        {state !== "login" && <button type="button" className={button} onClick={() => setFocus(!focus)}>{focus ? t("restore") : t("focus")}</button>}
+        <button type="button" className={button} onClick={() => setOpened(undefined)}>{t("close")}</button>
+        <span className="basis-full text-muted" role="status">{t(state)}</span>
       </> : <button type="button" className={button} onClick={event => {
         if (!event.isTrusted) return;
         setFocus(true);
         setState("loading");
         setOpened({ key, owner: crypto.getRandomValues(new Uint32Array(1))[0] || 1 });
-      }}>{copy.open}</button>}
+      }}>{t("open")}</button>}
     </div>}
     {owner ? <div className="min-h-0 flex-1" ref={surface} /> : children}
   </>;
