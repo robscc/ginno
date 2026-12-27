@@ -11,12 +11,14 @@ test_reconcile_orphan_subagents_settles_live_metas 存档：收编确实会把
 """
 
 import asyncio
+import json
+import os
 import socket
 import sys
 
 import pytest
 
-from ginno_runtime import server
+from ginno_runtime import paths, server
 from ginno_runtime.server import ensure_sole_runtime, main
 
 
@@ -100,6 +102,62 @@ def test_main_proceeds_when_port_free(monkeypatch):
     monkeypatch.setattr(uvicorn, "run", _fake_run)
     main()
     assert seen == {"port": port, "app": True}
+
+
+def test_claim_writes_owner_and_lock_error_names_holder(monkeypatch):
+    """持锁者把 pid/ppid/shell_pid/started_at/argv0 写到锁旁 owner 文件；
+    第二个实例的 "already in use" 报错必须带出这些信息（幽灵 runtime 溯源）。"""
+    monkeypatch.setenv("GINNO_SHELL_PID", "4242")
+    with server._claim_runtime_home():
+        owner = json.loads((paths.home() / "runtime.lock.owner").read_text(encoding="utf-8"))
+        assert owner["pid"] == os.getpid()
+        assert owner["ppid"] == os.getppid()
+        assert owner["shell_pid"] == "4242"
+        assert owner["started_at"]
+        assert "argv0" in owner
+        with pytest.raises(RuntimeError) as ei:
+            with server._claim_runtime_home():
+                pytest.fail("second runtime entered the same data directory")
+        msg = str(ei.value)
+        assert "already in use" in msg
+        assert f"pid={os.getpid()}" in msg
+        assert "shell_pid=4242" in msg
+        assert "started_at=" in msg
+
+
+def test_lock_error_without_owner_file_says_unknown():
+    """owner 文件缺失（老版本持锁 / 写失败）时不能把锁错误本身搞挂。"""
+    import fcntl
+
+    home = paths.home()
+    home.mkdir(parents=True, exist_ok=True)
+    fd = os.open(home / "runtime.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(RuntimeError, match="owner unknown"):
+            with server._claim_runtime_home():
+                pytest.fail("lock should be held by the raw fd")
+    finally:
+        os.close(fd)
+
+
+def test_main_logs_runtime_start_identity(monkeypatch):
+    """runtime 启动首行把 pid/ppid/argv0 写进 sidecar.log（幽灵溯源用）。"""
+    port = _free_port()
+    monkeypatch.setenv("GINNO_RUNTIME_PORT", str(port))
+    monkeypatch.setenv("GINNO_SHELL_PID", "777")
+    import uvicorn
+
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: None)
+    main()
+    log = (paths.home() / "logs" / "sidecar.log").read_text(encoding="utf-8")
+    lines = [ln for ln in log.splitlines() if "runtime_start" in ln]
+    assert len(lines) == 1
+    line = lines[0]
+    assert f"pid={os.getpid()}" in line
+    assert f"ppid={os.getppid()}" in line
+    assert "argv0=" in line
+    assert "shell_pid=777" in line
 
 
 @pytest.mark.asyncio

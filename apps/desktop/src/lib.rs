@@ -467,60 +467,25 @@ pub fn run() {
                 // bundle replaced by a rebuild → unusable); reclaim it first.
                 kill_stale_sidecar();
                 match spawn_sidecar(app) {
-                    Ok(child) => {
+                    Ok(spawned) => {
                         if let Some(state) = app.try_state::<RuntimeProcess>() {
-                            if let Ok(mut guard) = state.child.lock() {
-                                *guard = Some(child);
-                            }
+                            state.track(spawned);
                         }
-                        // Child-exit watcher (runtime-hot-swap-design.md P1): an
-                        // *unexpected* backend death (crash) respawns it so the
-                        // app never sits on a dead port. Guarded by:
-                        //   - "seen online first" — a slow cold start is not a
-                        //     crash (the port simply hasn't come up yet);
-                        //   - RestartLock — restart/dev-swap flows hold it over
-                        //     their kill+spawn window, and a real quit is on
-                        //     its way out anyway.
-                        {
-                            let h = app.handle().clone();
-                            let quitting = runtime_quitting.clone();
-                            std::thread::spawn(move || {
-                                let mut seen_up = false;
-                                loop {
-                                    std::thread::sleep(Duration::from_secs(3));
-                                    if quitting.load(Ordering::SeqCst) {
-                                        return;
-                                    }
-                                    if sidecar_listening() {
-                                        seen_up = true;
-                                        continue;
-                                    }
-                                    if !seen_up {
-                                        continue; // cold start, not a crash
-                                    }
-                                    let Some(lock) = h.try_state::<RestartLock>() else {
-                                        return;
-                                    };
-                                    let Ok(_guard) = lock.0.try_lock() else {
-                                        continue; // restart/swap in flight
-                                    };
-                                    if quitting.load(Ordering::SeqCst) {
-                                        return;
-                                    }
-                                    if sidecar_listening() {
-                                        continue; // raced back up
-                                    }
-                                    crate::common::shell_log(
-                                        &h,
-                                        "sidecar watcher: backend died — respawning",
-                                    );
-                                    restart_sidecar(&h);
-                                    seen_up = false;
-                                }
-                            });
-                        }
+                        // Child-exit watcher (runtime-hot-swap-design.md P1):
+                        // polls the tracked child every tick, logs any early
+                        // exit (code + stderr tail) and respawns with bounded
+                        // backoff — even when the very first spawn failed
+                        // during a cold start (seen_up=false). See
+                        // sidecar::watch_runtime for the full state machine.
+                        let h = app.handle().clone();
+                        let quitting = runtime_quitting.clone();
+                        std::thread::spawn(move || crate::sidecar::watch_runtime(h, quitting));
                     }
                     Err(e) => {
+                        crate::common::shell_log(
+                            app,
+                            &format!("runtime: initial spawn failed: {e}"),
+                        );
                         panic!("failed to spawn sidecar: {e}");
                     }
                 }

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 use crate::common::{ginno_home_path, shell_log};
@@ -23,11 +23,36 @@ pub(crate) fn sidecar_port() -> u16 {
         .unwrap_or(8787)
 }
 
+/// A freshly spawned runtime plus the byte offset in `sidecar-stdio.log`
+/// where its stdout/stderr begins. The offset lets the watcher quote only
+/// *this* child's stderr tail when it exits early (e.g. exit 3 from the
+/// single-instance home guard).
+pub(crate) struct SpawnedRuntime {
+    pub(crate) child: Child,
+    pub(crate) log_offset: u64,
+}
+
+/// Result of non-blocking poll of the tracked runtime child.
+pub(crate) enum TrackedPoll {
+    Alive,
+    /// Slot is empty (never spawned yet, or a restart is mid-flight).
+    NoChild,
+    Exited(ExitedRuntime),
+}
+
+/// A tracked runtime child that already exited (or could not be waited on).
+pub(crate) struct ExitedRuntime {
+    pub(crate) pid: u32,
+    pub(crate) status: Option<std::process::ExitStatus>,
+    pub(crate) wait_error: Option<String>,
+    pub(crate) log_offset: u64,
+}
+
 /// Handle to the spawned runtime process, so `RunEvent::Exit` / Debug → Restart
 /// can terminate it. Present in both release (bundled ginno-runtime) and dev
 /// (`uv run uvicorn`) so the menu can restart the backend without quitting.
 pub(crate) struct RuntimeProcess {
-    pub(crate) child: Mutex<Option<Child>>,
+    pub(crate) child: Mutex<Option<SpawnedRuntime>>,
     quitting: Arc<AtomicBool>,
 }
 
@@ -43,36 +68,77 @@ impl RuntimeProcess {
         self.quitting.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn track(&self, spawned: SpawnedRuntime) {
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(spawned);
+    }
+
+    /// Non-blocking ownership check. An exited child is removed from the slot
+    /// and returned so the watcher can log its exit code / stderr tail and
+    /// decide whether to respawn — even during a cold start (`seen_up=false`).
+    pub(crate) fn poll_tracked(&self) -> TrackedPoll {
+        let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(rt) = slot.as_mut() else {
+            return TrackedPoll::NoChild;
+        };
+        let pid = rt.child.id();
+        let log_offset = rt.log_offset;
+        match rt.child.try_wait() {
+            Ok(None) => TrackedPoll::Alive,
+            Ok(Some(status)) => {
+                slot.take();
+                TrackedPoll::Exited(ExitedRuntime {
+                    pid,
+                    status: Some(status),
+                    wait_error: None,
+                    log_offset,
+                })
+            }
+            Err(e) => {
+                slot.take();
+                TrackedPoll::Exited(ExitedRuntime {
+                    pid,
+                    status: None,
+                    wait_error: Some(e.to_string()),
+                    log_offset,
+                })
+            }
+        }
+    }
+
     // Serialize only process ownership with Exit, not the subsequent 60s
     // readiness wait or WebView operations (which can need the UI thread).
+    // Returns the stop report of the replaced child so the caller can log its
+    // pid/exit status into shell.log.
     fn replace(
         &self,
         reclaim: impl FnOnce(),
-        spawn: impl FnOnce() -> Result<Child, String>,
-    ) -> Result<bool, String> {
+        spawn: impl FnOnce() -> Result<SpawnedRuntime, String>,
+    ) -> Result<Option<String>, String> {
         let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
         if self.stopping() {
-            return Ok(false);
+            return Ok(None);
         }
-        if let Some(mut child) = slot.take() {
-            stop_child_gracefully(&mut child);
-        }
+        let stop_report = match slot.take() {
+            Some(mut rt) => stop_child_gracefully(&mut rt.child),
+            None => "runtime_stop result=no_tracked_child".to_string(),
+        };
         if self.stopping() {
-            return Ok(false);
+            return Ok(None);
         }
         reclaim();
         if self.stopping() {
-            return Ok(false);
+            return Ok(None);
         }
         *slot = Some(spawn()?);
-        Ok(true)
+        Ok(Some(stop_report))
     }
 
     pub(crate) fn shutdown(&self) -> String {
         self.quitting.store(true, Ordering::SeqCst);
         let mut slot = self.child.lock().unwrap_or_else(|e| e.into_inner());
         match slot.take() {
-            Some(mut child) => stop_child_gracefully(&mut child),
+            Some(mut rt) => stop_child_gracefully(&mut rt.child),
             None => "runtime_stop result=no_tracked_child".to_string(),
         }
     }
@@ -90,13 +156,12 @@ pub(crate) struct RestartLock(pub(crate) Mutex<()>);
 /// archive (observed: sidecar.log.3 at 12MB vs the 5MB cap, timestamps out of
 /// order). Truncate at spawn when past 5MB so one runaway session cannot grow
 /// the file unboundedly; the previous session's tail survives normal restarts.
-fn open_log_file_for<M: tauri::Manager<tauri::Wry>>(app: &M) -> Option<std::fs::File> {
+fn open_log_file_for<M: tauri::Manager<tauri::Wry>>(app: &M) -> Option<(std::fs::File, u64)> {
     let logs = ginno_home_path(app).join("logs");
     std::fs::create_dir_all(&logs).ok()?;
     let path = logs.join("sidecar-stdio.log");
-    let oversized = std::fs::metadata(&path)
-        .map(|m| m.len() > 5_000_000)
-        .unwrap_or(false);
+    let existing = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let oversized = existing > 5_000_000;
     let mut opts = std::fs::OpenOptions::new();
     opts.create(true).write(true);
     if oversized {
@@ -104,7 +169,10 @@ fn open_log_file_for<M: tauri::Manager<tauri::Wry>>(app: &M) -> Option<std::fs::
     } else {
         opts.append(true);
     }
-    opts.open(&path).ok()
+    let file = opts.open(&path).ok()?;
+    // Offset where this child's output starts in the shared stdio log.
+    let offset = if oversized { 0 } else { existing };
+    Some((file, offset))
 }
 
 /// Read `built_at` from a PyInstaller onedir bundle's build-info.json
@@ -311,7 +379,9 @@ fn runtime_src_dir() -> Option<std::path::PathBuf> {
     None
 }
 
-pub(crate) fn spawn_sidecar<M: tauri::Manager<tauri::Wry>>(app: &M) -> Result<Child, String> {
+pub(crate) fn spawn_sidecar<M: tauri::Manager<tauri::Wry>>(
+    app: &M,
+) -> Result<SpawnedRuntime, String> {
     let port = sidecar_port();
     let mut cmd = if cfg!(debug_assertions) {
         let runtime = runtime_src_dir().ok_or_else(|| {
@@ -420,13 +490,23 @@ pub(crate) fn spawn_sidecar<M: tauri::Manager<tauri::Wry>>(app: &M) -> Result<Ch
             cmd.env("GINNO_MOD_RUNNER_PATH", runner);
         }
     }
-    if let Some(log) = open_log_file_for(app) {
+    let mut log_offset = 0u64;
+    if let Some((log, offset)) = open_log_file_for(app) {
+        log_offset = offset;
         let log_err = log
             .try_clone()
             .map_err(|e| format!("clone log handle: {e}"))?;
         cmd.stdout(Stdio::from(log)).stderr(Stdio::from(log_err));
     }
-    cmd.spawn().map_err(|e| format!("spawn sidecar: {e}"))
+    let child = cmd.spawn().map_err(|e| format!("spawn sidecar: {e}"))?;
+    shell_log(
+        app,
+        &format!(
+            "runtime: spawned pid={} log_offset={log_offset}",
+            child.id()
+        ),
+    );
+    Ok(SpawnedRuntime { child, log_offset })
 }
 
 pub(crate) fn wait_for_sidecar(timeout: Duration) -> bool {
@@ -520,8 +600,10 @@ pub(crate) fn restart_sidecar(app: &tauri::AppHandle) {
     }
 
     match state.replace(kill_stale_sidecar, || spawn_sidecar(app)) {
-        Ok(true) => {}
-        Ok(false) => return,
+        Ok(Some(stop_report)) => {
+            shell_log(app, &format!("debug: previous runtime: {stop_report}"));
+        }
+        Ok(None) => return,
         Err(e) => {
             shell_log(app, &format!("debug: spawn sidecar FAILED: {e}"));
             return;
@@ -589,6 +671,206 @@ pub(crate) fn restart_sidecar(app: &tauri::AppHandle) {
     shell_log(app, "debug: sidecar restarted");
 }
 
+// ---------------------------------------------------------------------------
+// Runtime child-exit watcher (runtime-hot-swap-design.md P1 + respawn backoff).
+//
+// 背景（2026-12-27 实锤）：退出后快速重开时，新壳首次 spawn 的 runtime 可能
+// 被另一个持有 ~/.ginno/runtime.lock 的幽灵 runtime 挡住，启动即 exit 3
+// （"Ginno runtime data directory is already in use"）。旧 watcher 只按端口
+// 探活且 `seen_up=false` 时一律 continue（"冷启动中"），于是首次启动失败
+// 被永久忽略；用户只能再退再开。现在每 tick 先 poll_tracked()：
+//   - tracked child 已非 0 退出（无论 seen_up）→ shell_log 退出码+stderr 尾行
+//     → 0.5/1/2/4/4s 有限退避重试（最多 MAX_RESPAWN_ATTEMPTS 次）；
+//   - 端口探活 + seen_up 逻辑保留，作为「进程还在但端口没了」的兜底。
+// ---------------------------------------------------------------------------
+
+/// Backoff schedule for respawning a runtime that exited unexpectedly.
+pub(crate) const RESPAWN_BACKOFF_MS: [u64; 4] = [500, 1_000, 2_000, 4_000];
+/// Hard cap on consecutive respawn attempts before the watcher gives up.
+pub(crate) const MAX_RESPAWN_ATTEMPTS: u32 = 5;
+const WATCH_TICK: Duration = Duration::from_secs(3);
+const STDIO_TAIL_MAX_CHARS: usize = 600;
+
+/// Delay before respawn attempt number `attempt` (0-based). `None` = give up.
+pub(crate) fn respawn_delay_ms(attempt: u32) -> Option<u64> {
+    if attempt >= MAX_RESPAWN_ATTEMPTS {
+        return None;
+    }
+    let idx = (attempt as usize).min(RESPAWN_BACKOFF_MS.len() - 1);
+    Some(RESPAWN_BACKOFF_MS[idx])
+}
+
+/// Collapse a runtime's stdout/stderr bytes into one single-line tail suitable
+/// for `shell.log`: blank lines dropped, lines joined with " | ", and only the
+/// last `max_chars` characters kept.
+pub(crate) fn summarize_stdio_tail(bytes: &[u8], max_chars: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let joined = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if joined.is_empty() {
+        return "<empty>".to_string();
+    }
+    let count = joined.chars().count();
+    if count <= max_chars {
+        return joined;
+    }
+    let tail: String = joined.chars().skip(count - max_chars).collect();
+    format!("…{tail}")
+}
+
+/// Read `sidecar-stdio.log` from `offset` (clamped to the current file size;
+/// 0 if the file was truncated by a later spawn) and summarize the tail.
+fn read_stdio_tail<M: tauri::Manager<tauri::Wry>>(
+    app: &M,
+    offset: u64,
+    max_chars: usize,
+) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let path = ginno_home_path(app).join("logs").join("sidecar-stdio.log");
+    let Ok(mut f) = std::fs::File::open(&path) else {
+        return "<no stdio log>".to_string();
+    };
+    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+    let start = if offset <= len { offset } else { 0 };
+    let _ = f.seek(SeekFrom::Start(start));
+    let mut buf = Vec::new();
+    let _ = f.take(64 * 1024).read_to_end(&mut buf);
+    summarize_stdio_tail(&buf, max_chars)
+}
+
+/// Log one tracked runtime exit into `shell.log` (pid + status/exit code +
+/// this child's stderr tail).
+pub(crate) fn log_runtime_exit<M: tauri::Manager<tauri::Wry>>(app: &M, exit: &ExitedRuntime) {
+    let status = match (&exit.status, &exit.wait_error) {
+        (Some(s), _) => {
+            let code = s
+                .code()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "signal".to_string());
+            format!("{s:?} code={code}")
+        }
+        (None, Some(e)) => format!("wait_error={e}"),
+        (None, None) => "unknown".to_string(),
+    };
+    let tail = read_stdio_tail(app, exit.log_offset, STDIO_TAIL_MAX_CHARS);
+    shell_log(
+        app,
+        &format!(
+            "runtime_exit pid={} status={status} stderr_tail={tail}",
+            exit.pid
+        ),
+    );
+}
+
+/// Sleep up to `total`, returning false early if the shell is quitting.
+fn sleep_unless_quitting(total: Duration, quitting: &AtomicBool) -> bool {
+    let deadline = Instant::now() + total;
+    loop {
+        if quitting.load(Ordering::SeqCst) {
+            return false;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        std::thread::sleep((deadline - now).min(Duration::from_millis(100)));
+    }
+}
+
+/// One respawn attempt with bounded exponential backoff.
+/// Returns false when the watcher should stop (quitting or attempts exhausted).
+fn respawn_with_backoff(
+    app: &tauri::AppHandle,
+    quitting: &AtomicBool,
+    attempts: &mut u32,
+    reason: &str,
+) -> bool {
+    let Some(delay_ms) = respawn_delay_ms(*attempts) else {
+        shell_log(
+            app,
+            &format!(
+                "sidecar watcher: giving up after {} respawn attempts ({reason})",
+                *attempts
+            ),
+        );
+        return false;
+    };
+    *attempts += 1;
+    shell_log(
+        app,
+        &format!(
+            "sidecar watcher: {reason} — respawn attempt {}/{} in {delay_ms}ms",
+            *attempts, MAX_RESPAWN_ATTEMPTS
+        ),
+    );
+    if !sleep_unless_quitting(Duration::from_millis(delay_ms), quitting) {
+        return false;
+    }
+    let Some(lock) = app.try_state::<RestartLock>() else {
+        return false;
+    };
+    let Ok(_guard) = lock.0.try_lock() else {
+        shell_log(
+            app,
+            "sidecar watcher: restart already in flight — retry next tick",
+        );
+        *attempts = attempts.saturating_sub(1);
+        return true;
+    };
+    if quitting.load(Ordering::SeqCst) {
+        return false;
+    }
+    restart_sidecar(app);
+    true
+}
+
+/// Watch the tracked runtime for the whole shell lifetime.
+pub(crate) fn watch_runtime(app: tauri::AppHandle, quitting: Arc<AtomicBool>) {
+    let mut seen_up = false;
+    let mut attempts: u32 = 0;
+    loop {
+        std::thread::sleep(WATCH_TICK);
+        if quitting.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(state) = app.try_state::<RuntimeProcess>() else {
+            return;
+        };
+        match state.poll_tracked() {
+            TrackedPoll::Exited(exit) => {
+                log_runtime_exit(&app, &exit);
+                if !respawn_with_backoff(
+                    &app,
+                    &quitting,
+                    &mut attempts,
+                    &format!("tracked runtime exited (pid={})", exit.pid),
+                ) {
+                    return;
+                }
+                seen_up = false;
+            }
+            TrackedPoll::Alive | TrackedPoll::NoChild => {
+                if sidecar_listening() {
+                    seen_up = true;
+                    attempts = 0;
+                    continue;
+                }
+                if !seen_up && attempts == 0 {
+                    continue; // cold start, not a crash (yet)
+                }
+                if !respawn_with_backoff(&app, &quitting, &mut attempts, "backend died") {
+                    return;
+                }
+                seen_up = false;
+            }
+        }
+    }
+}
+
 #[cfg(all(test, unix))]
 mod shutdown_tests {
     use super::*;
@@ -615,19 +897,21 @@ mod shutdown_tests {
     fn quit_during_reclaim_prevents_respawn() {
         let closing = Arc::new(AtomicBool::new(false));
         let state = RuntimeProcess::new(closing.clone());
-        assert!(!state
+        assert!(state
             .replace(
                 || closing.store(true, Ordering::SeqCst),
                 || panic!("unexpected spawn")
             )
-            .unwrap());
+            .unwrap()
+            .is_none());
         state.shutdown();
-        assert!(!state
+        assert!(state
             .replace(
                 || panic!("unexpected reclaim"),
                 || panic!("unexpected spawn")
             )
-            .unwrap());
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -649,13 +933,99 @@ mod shutdown_tests {
                             .arg("15")
                             .spawn()
                             .map_err(|e| e.to_string())
+                            .map(|child| SpawnedRuntime {
+                                child,
+                                log_offset: 7,
+                            })
                     },
                 )
                 .unwrap()
         });
         rx.recv_timeout(Duration::from_secs(3)).unwrap();
         state.shutdown();
-        assert!(thread.join().unwrap());
+        assert!(thread.join().unwrap().is_some());
         assert!(state.child.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn respawn_backoff_is_bounded_and_capped() {
+        assert_eq!(
+            (0..MAX_RESPAWN_ATTEMPTS)
+                .map(|i| respawn_delay_ms(i).unwrap())
+                .collect::<Vec<_>>(),
+            vec![500, 1_000, 2_000, 4_000, 4_000]
+        );
+        assert_eq!(respawn_delay_ms(MAX_RESPAWN_ATTEMPTS), None);
+        assert_eq!(respawn_delay_ms(99), None);
+    }
+
+    #[test]
+    fn poll_tracked_reports_early_exit_and_clears_slot() {
+        let state = RuntimeProcess::new(Arc::new(AtomicBool::new(false)));
+        let child = Command::new("/bin/sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .unwrap();
+        state.track(SpawnedRuntime {
+            child,
+            log_offset: 42,
+        });
+        let mut got = None;
+        for _ in 0..200 {
+            match state.poll_tracked() {
+                TrackedPoll::Exited(exit) => {
+                    got = Some(exit);
+                    break;
+                }
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let exit = got.expect("child should be reported as exited");
+        assert_eq!(exit.status.unwrap().code(), Some(3));
+        assert_eq!(exit.wait_error, None);
+        assert_eq!(exit.log_offset, 42);
+        assert!(matches!(state.poll_tracked(), TrackedPoll::NoChild));
+    }
+
+    #[test]
+    fn poll_tracked_reports_alive_child_as_alive() {
+        let state = RuntimeProcess::new(Arc::new(AtomicBool::new(false)));
+        let child = Command::new("/bin/sleep").arg("15").spawn().unwrap();
+        state.track(SpawnedRuntime {
+            child,
+            log_offset: 0,
+        });
+        assert!(matches!(state.poll_tracked(), TrackedPoll::Alive));
+        state.shutdown();
+    }
+
+    #[test]
+    fn summarize_tail_joins_lines_and_keeps_tail() {
+        assert_eq!(summarize_stdio_tail(b"", 50), "<empty>");
+        assert_eq!(
+            summarize_stdio_tail(b"line1\n\n  line2  \nRuntimeError: boom\n", 100),
+            "line1 | line2 | RuntimeError: boom"
+        );
+        let long = format!("head {} tail", "x".repeat(100));
+        let got = summarize_stdio_tail(long.as_bytes(), 10);
+        assert_eq!(got, "…xxxxx tail");
+        assert_eq!(got.chars().count(), 11);
+    }
+
+    #[test]
+    fn sleep_unless_quitting_stops_on_quit() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let f = flag.clone();
+        let started = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            f.store(true, Ordering::SeqCst);
+        });
+        assert!(!sleep_unless_quitting(Duration::from_secs(5), &flag));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(sleep_unless_quitting(
+            Duration::from_millis(10),
+            &Arc::new(AtomicBool::new(false))
+        ));
     }
 }
