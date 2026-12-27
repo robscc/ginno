@@ -29,6 +29,7 @@ import { SubagentPlanCard } from "../subagentPlanCard";
 import { TeamReplyCard, requestOpenMemberWorkspace } from "../TeamReplyCard";
 import { stashOpenMemberIntent } from "@/components/team/openMemberIntent";
 import { useRouter } from "next/navigation";
+import { messageForActions } from "../mcpApps/pageReference";
 import {
   AssistantBubble,
   ErrorCard,
@@ -395,6 +396,7 @@ const TranscriptRow = memo(function TranscriptRow({
   onFileLink, onInspectProcess, onAnswer, decideSubagentPlan, dismissContext, editResend,
   dismissFailed, retryFailed, retryError, retryFromCheckpoint, delegationActions, remember, userId,
 }: RowProps) {
+  const actionMessage = useMemo(() => messageForActions(m), [m]);
   const bubbleBlocks = useMemo(() => receipt ? m.blocks.slice(1) : m.blocks, [receipt, m.blocks]);
   const tc = useTranslations("chat");
   const router = useRouter();
@@ -416,7 +418,7 @@ const TranscriptRow = memo(function TranscriptRow({
     // RememberMessageActions only looks up this message's turn.
     const userIdByTurn = new Map<string, string>();
     if (m.turnId && userId !== undefined) userIdByTurn.set(m.turnId, userId);
-    return <RememberMessageActions {...remember} message={m} userIdByTurn={userIdByTurn} />;
+    return <RememberMessageActions {...remember} message={actionMessage} userIdByTurn={userIdByTurn} />;
   };
   const findAnchor = {
     "data-find-row": rowKey,
@@ -527,7 +529,7 @@ const TranscriptRow = memo(function TranscriptRow({
     <div key={rowKey} {...findAnchor} className="flex flex-col gap-1">
       {m.blocks
         .map((b, index) => b.kind === "steer" && (
-          <div key={b.steerId ?? index} data-block-idx={index}><SteerBand block={b} /></div>
+          <div key={b.steerId ?? index} data-block-idx={index}><SteerBand block={b} sessionId={sessionId} /></div>
         ))}
     </div>
   ) : m.role === "user" &&
@@ -549,7 +551,7 @@ const TranscriptRow = memo(function TranscriptRow({
     </div>
   ) : m.role === "user" ? (
     <div key={rowKey} {...findAnchor} className="group/delegated-message flex flex-col items-end gap-1">
-      <MessageActions blocks={m.blocks} turnId={m.turnId} remember={rememberActions()} />
+      <MessageActions blocks={actionMessage.blocks} turnId={m.turnId} remember={rememberActions()} />
       {/* w-full (not max-w-full): the row width must be definite so the
           bubble's max-w-[78%] resolves against the column, not against
           the row's own shrink-to-fit width — otherwise the percentage
@@ -600,10 +602,10 @@ const TranscriptRow = memo(function TranscriptRow({
               : "border-line bg-card2 text-txt"
           }`}
         >
-          <UserBlocks blocks={m.blocks} />
+          <UserBlocks blocks={m.blocks} sessionId={sessionId} />
         </div>
       </div>
-      {delegationActions && <DelegatedMessageActions {...delegationActions} message={m} align="right" />}
+      {delegationActions && <DelegatedMessageActions {...delegationActions} message={actionMessage} align="right" />}
       {m.status === "failed" && (
         <div className="selectable text-[10px] text-red/80">
           {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}

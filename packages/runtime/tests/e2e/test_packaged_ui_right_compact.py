@@ -304,7 +304,7 @@ def test_tab_order_and_selection_survive_panel_header_change(app, tmp_path):
     got = [(tabs.nth(i).get_attribute('id') or '').replace('right-panel-tab-', '')
            for i in range(tabs.count())]
     # 560px 放不下的页签进「更多」：行内页签顺序 = 自定顺序的子序列。
-    # 未列出的页签（code / appPreview）追加在自定顺序之后。
+    # 未列出的页签（code）追加在自定顺序之后。
     assert [t for t in got if t in order] == order[:len([t for t in got if t in order])], (got, order)
     assert got[-1] not in order or 'code' in got, got
     assert got[0] == 'memory', got

@@ -14,12 +14,14 @@ import { turnDuration, turnMetaStats } from "@/components/chat/turnMetaStats";
 import { AskUserCard } from "./AskUserCard";
 import { useGinno } from "@/lib/store";
 import { registerFileForPreview } from "@/lib/fileRefOpen";
-import { toolsWithUi, type McpToolUiInfo } from "@/lib/runtime";
+import { useMcpToolsWithUi } from "./mcpApps/useMcpToolsWithUi";
 import { openLinkExternal } from "@/lib/api/knowledge";
 import { delegatedHref, openDelegatedLink, splitDelegatedQuotes } from "@/lib/delegatedReferences";
 import { pushNotice } from "@/lib/notice";
 import { useChatT } from "./blocks/i18n";
 import { McpAppCard } from "./McpAppCard";
+import { splitPageReference } from "./mcpApps/pageReference";
+import { PageReferenceChip } from "./mcpApps/PageReferenceChip";
 import type { Block, SteerBandFile, SteerBandImage } from "./blocks/types";
 import { MentionText } from "./MentionText";
 import { WorkerQuestionCard } from "./blocks/WorkerQuestionCard";
@@ -292,28 +294,6 @@ export function DevSwapResultLine({ block }: { block: Extract<Block, { kind: "de
   );
 }
 
-/** MCP Apps 清单（docs/mcp-apps-design.md §2）：挂载拉一次，store 单飞去重
- * （N 张卡的会话也只发一次请求）；resolved 后 setState 补渲染。MCP 连接
- * 变化靠 staleMs 过期后的下一次挂载/刷新收口，P0 不做推送。 */
-function useMcpToolsWithUi(): Record<string, McpToolUiInfo> {
-  const [map, setMap] = useState<Record<string, McpToolUiInfo>>(() => toolsWithUi.peek() ?? {});
-  useEffect(() => {
-    let alive = true;
-    toolsWithUi
-      .get()
-      .then((m) => {
-        if (alive) setMap(m);
-      })
-      .catch(() => {
-        /* 拉不到清单就不渲染 app 卡（普通气泡照常） */
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return map;
-}
-
 /** Blocks rendered INSIDE the assistant card (everything except refs).
  * onAnswerQuestion/questionLive thread ChatStream's ask_user resume channel
  * down to a pending question card; without them the card renders read-only. */
@@ -525,7 +505,7 @@ const BlockContent = React.memo(function BlockContent({
     } else if (b.kind === "file") {
       out.push(<FileChips key={key++} files={[b]} blockIndexes={[i]} />);
     } else if (b.kind === "steer") {
-      appendRecord(<SteerBand block={b} />);
+      appendRecord(<SteerBand block={b} sessionId={imageSessionId} />);
     } else if (b.kind === "task_event") {
       // 后台任务事件注入点（评审决策 4）：极薄标记行，完整状态在 bg_run
       // 的常驻 TaskCard；此处只为时间线留下「结果何时回来」的锚。
@@ -618,7 +598,7 @@ export function LastwordsCard({ text }: { text: string }) {
   );
 }
 
-export const UserBlocks = React.memo(function UserBlocks({ blocks }: { blocks: Block[] }) {
+export const UserBlocks = React.memo(function UserBlocks({ blocks, sessionId }: { blocks: Block[]; sessionId?: string }) {
   const td = useTranslations("delegatedChat");
   const files = blocks.flatMap((block, index) => block.kind === "file" ? [{ block, index }] : []);
   const skills = blocks.flatMap((block, index) => block.kind === "skill" ? [{ block, index }] : []);
@@ -638,10 +618,12 @@ export const UserBlocks = React.memo(function UserBlocks({ blocks }: { blocks: B
         // 普通文本照旧 MentionText。解析失败（未知变体）时 items 为空，
         // 走原路径——永不吞文本。
         const { rest, items } = parseWorkerQuestions(t);
-        const { text, references } = splitDelegatedQuotes(rest);
+        const { text: body, references } = splitDelegatedQuotes(rest);
+        const { text, page } = splitPageReference(body);
         return (
           <div key={index} data-block-idx={index}>
             {items.length > 0 && <WorkerQuestionCard items={items} />}
+            {page && <PageReferenceChip page={page} sessionId={sessionId} />}
             {text.trim() && (
               // break-words: pasted terminal output carries long unbroken paths —
               // without it the transcript overflows the page into horizontal scroll
@@ -723,7 +705,7 @@ function steerImgUrl(img: SteerBandImage): string {
  * of its own. Used both inside the assistant bubble (history replay and live
  * absorption) and, on its own, in the "queue bar" above the composer.
  */
-export function SteerBand({ block }: { block: Extract<Block, { kind: "steer" }> }) {
+export function SteerBand({ block, sessionId }: { block: Extract<Block, { kind: "steer" }>; sessionId?: string | null }) {
   const clock = steerClock(block.injectedAt);
   const { tc } = useChatT();
   // 注入的图片/附件可点击（2026-11-04 用户反馈）：图片走 Lightbox（与普通
@@ -737,6 +719,7 @@ export function SteerBand({ block }: { block: Extract<Block, { kind: "steer" }> 
   // 忙时 worker 代答信封经 steer 边界注入（relay._inject_result）：信封抽出
   // 折卡片（与 UserBlocks 同一组件），剩余文本走 IIFE 内原有 fold 逻辑。
   const parsed = parseWorkerQuestions(block.text ?? "");
+  const { text, page } = splitPageReference(parsed.rest);
   const steerImages = (block.images ?? []).map(img => ({ url: steerImgUrl(img), name: img.name })).filter(img => img.url);
   // Deliberately NOT the thinking block's shape or colour: that block is violet
   // with a header ROW of its own (blocks.tsx ThinkingBlock), and an early
@@ -763,8 +746,9 @@ export function SteerBand({ block }: { block: Extract<Block, { kind: "steer" }> 
         {tc("steer.injected")}{clock ? ` · ${clock}` : ""}
       </span>
       <div className="min-w-0 flex-1 text-[13px] leading-snug text-txt">
+        {page && <PageReferenceChip page={page} sessionId={sessionId} />}
         {(() => {
-          const t = parsed.rest;
+          const t = text;
           const FOLD_AT = 240;
           if (t.length <= FOLD_AT) {
             return (

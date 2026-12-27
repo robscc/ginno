@@ -6,6 +6,7 @@
 
 import { Loader2, Paperclip, X } from "lucide-react";
 import { useTranslations } from "next-intl";
+import { withoutPageReference } from "../mcpApps/pageReference";
 import type { SteerItem } from "@/lib/steerQueue";
 
 export function QueueBar({
@@ -18,6 +19,7 @@ export function QueueBar({
   onDrop: (sid: string, steerId: string) => void;
 }) {
   const tc = useTranslations("chat");
+  const visible = items.map(item => withoutPageReference(item.text));
   return (
     <div className="mb-1 rounded-lg border border-line bg-card2/60 px-2 py-1.5">
       <div className="flex items-center justify-between px-0.5 pb-1 text-[10px] text-muted">
@@ -31,8 +33,8 @@ export function QueueBar({
             className="group flex items-start gap-1.5 px-0.5 text-xs text-txt"
           >
             <span className="mt-[1px] shrink-0 text-faint">{i + 1}</span>
-            <span className="min-w-0 flex-1 truncate" title={it.text}>
-              {it.text || (it.images.length + it.files.length ? tc("queue.attachmentsOnly") : "")}
+            <span className="min-w-0 flex-1 truncate" title={visible[i]}>
+              {visible[i] || (it.images.length + it.files.length ? tc("queue.attachmentsOnly") : "")}
             </span>
             {it.images.length + it.files.length > 0 && (
               // The queued entry carries attachments too — surface the

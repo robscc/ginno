@@ -32,6 +32,7 @@ import { RightPanel } from "@/components/right/RightPanel";
 import type { SessionWorkTarget } from "@/components/chat/sessionWork";
 import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
 import { SESSION_WIDTH_DEFAULT, useWorkspaceLayout } from "./useWorkspaceLayout";
+import { SessionAppTabs } from "@/components/chat/mcpApps/SessionAppTabs";
 import { McpAppPreviewProvider } from "@/components/chat/mcpApps/McpAppPreviewContext";
 import { RightDock } from "@/components/right/RightDock";
 import { SidebarArchive } from "@/components/shell/SidebarArchive";
@@ -750,9 +751,11 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   delegated={<DelegatedLauncher surface={delegated.surface} />}
                 />
               )}
+              {session && !delegated.surface.target && <SessionAppTabs key={session.id} />}
               <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
                 <div className={`${delegated.surface.target ? delegatedStyles.covered : ""} flex min-h-0 min-w-0 flex-1`}>
                   <ChatStream
+                    sessionApps
                     session={session}
                     onUsageChange={(turn) =>
                       setUsageDelta((d) => ({

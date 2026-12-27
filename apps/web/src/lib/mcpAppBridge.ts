@@ -45,6 +45,9 @@ export interface McpAppBridgeDeps {
   /** POST /api/mcp/call（server 名由组件闭包注入；tool 用 app 上报的原始名）。 */
   callMcp: (tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
   onInitialized?: () => void;
+  beforeCall?: (tool: string, args: Record<string, unknown>) => Promise<boolean>;
+  viewId?: string;
+  subviews?: boolean;
   onCallResult?: (app: McpAppResult) => void;
   theme?: "dark" | "light";
   /** 节流最小间隔，默认 300ms。 */
@@ -170,6 +173,7 @@ export class McpAppBridge {
     const structured =
       payload.structuredContent ?? payload.structured;
     if (structured != null) params.structuredContent = structured;
+    if (this.deps.viewId) params._meta = { "io.ginno/viewId": this.deps.viewId };
     if (payload.isError === true) params.isError = true;
     if (typeof payload.error === "string") {
       // 错误回推：官方 CallToolResult 形态（isError + 文本 content）
@@ -211,7 +215,8 @@ export class McpAppBridge {
           // 构建期从 package.json 注入（next.config.mjs），不再硬编码
           version: process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
         },
-        hostCapabilities: { serverTools: {} },
+        hostCapabilities: { serverTools: {}, ...(this.deps.subviews
+          ? { experimental: { "io.ginno/open-view": {}, "io.ginno/view-state": {} } } : {}) },
         // hostContext 必填（App 类 zod 严格校验，2026-11-07 联调实测）；子字段
         // 全 optional——给主题即可，toolInfo 等按需后续补。
         hostContext: { theme: this.deps.theme ?? "dark" },
@@ -250,6 +255,15 @@ export class McpAppBridge {
   }
 
   private async dispatch(item: _QueueItem): Promise<void> {
+    // Waiting for the person is not part of the MCP transport timeout.
+    if (this.deps.beforeCall) {
+      const approved = await this.deps.beforeCall(item.tool, item.args);
+      if (this.disposed) return;
+      if (!approved) {
+        this.reply(item.id, undefined, { code: -32000, message: "Cancelled" });
+        return;
+      }
+    }
     // no-op 初始化：赋值发生在 Promise 构造回调里，null 初始化会被 TS 控制流
     // narrow 成 never（TS2349）；no-op 哨兵保持 () => void 类型
     let cancelTimeout: () => void = () => {};

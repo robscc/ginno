@@ -2,6 +2,7 @@
 // useChatStreamEngine.ts 机械拆出，函数体逐字一致；原闭包引用改为经 ctx 取用）。
 
 import type { Attachment, ChatMsg, FileAttachment } from "../streamCore";
+import { withoutPageReference } from "../mcpApps/pageReference";
 import type { SteerItem } from "@/lib/steerQueue";
 import type { EngineCtx } from "./ctx";
 
@@ -60,7 +61,7 @@ export function requeueSteersOnResume(ctx: EngineCtx, sid: string) {
  *  本地未发送与服务端已撤回（steer.recalled）共用。 */
 export function restoreSteerItems(ctx: EngineCtx, sid: string, items: SteerItem[]): void {
   if (!items.length) return;
-  const recalled = items.map((i) => i.text).join("\n");
+  const recalled = items.map((i) => withoutPageReference(i.text)).join("\n");
   const recalledImgs = items.flatMap((i) => i.images);
   const recalledFiles = items.flatMap((i) => i.files);
   if (sid !== ctx.curSessionIdRef.current) {

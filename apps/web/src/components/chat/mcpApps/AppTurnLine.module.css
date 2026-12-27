@@ -1,0 +1,26 @@
+/* A new phase replaces the previous row. Token updates reuse the same node. */
+.roll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  white-space: nowrap;
+}
+.cursor {
+  flex: none;
+  width: 6px;
+  height: 13px;
+  background: rgb(var(--accent));
+  border-radius: 1px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-operation-motion-paused])) .roll { animation: advance 185ms ease-out; }
+  :global(html:not([data-operation-motion-paused])) .cursor { animation: blink 1.1s steps(2, jump-none) infinite; }
+}
+@keyframes advance {
+  from { transform: translateY(100%); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes blink {
+  50% { opacity: .2; }
+}

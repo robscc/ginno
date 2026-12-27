@@ -27,8 +27,23 @@
   .lane-head h2, .task-name { font-size: 13px; }
   .cards { display: grid; align-content: start; gap: 6px; margin-top: 5px; }
   .task { display: grid; gap: 5px; min-height: 75px; min-width: 0; width: 100%; padding: 8px; text-align: left; border: 1px solid #e2dfeb; border-radius: 8px; background: white; overflow-wrap: anywhere; }
+  .task { user-select: none; touch-action: pan-y; }
+  .list { grid-template-columns: 1fr; }
+  .list .lane { min-height: 0; }
+  .list .cards { grid-template-columns: 1fr; }
+  .list .task { grid-template-columns: 4em 1fr auto; min-height: 38px; align-items: center; }
+  .list .task-foot { gap: 6px; }
+  #options { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  #options button, #options select { min-height: 30px; border: 1px solid #e0ddea; border-radius: 7px; background: white; font-size: 12px; }
+  #options select { margin-left: auto; }
   .task:hover { border-color: #a987e8; }
-  .task[data-id="LB-28"], .task[data-updated="true"] { border-color: #b69ae5; }
+  .task[data-updated="true"] { border-color: #9970e5; box-shadow: inset 3px 0 #9260e9; }
+  .empty { padding: 16px 4px; color: #767186; text-align: center; font-size: 12px; }
+  .controls button#save:disabled, button:disabled { opacity: .5; }
+  #progress { width: 100%; height: 7px; margin: 0 0 12px; display: block; border: none; }
+  .task-code { display: flex; align-items: center; justify-content: space-between; }
+  .task-code::after { content: "↗"; font-size: 13px; opacity: .7; }
+  .list .task-code::after { content: none; }
   .task-code { color: #676078; font: 11px ui-monospace, monospace; }
   .task-foot { display: flex; align-items: center; justify-content: space-between; color: #5c487f; font-size: 11px; }
   .task-team { padding: 1px 4px; border-radius: 4px; background: #f1ebf8; }
@@ -44,7 +59,31 @@
   .controls { display: flex; justify-content: flex-end; gap: 8px; }
   .controls button { min-height: 36px; padding: 0 10px; border: 1px solid #ddd7ec; border-radius: 7px; background: white; }
   .controls button#save { color: #fff; border-color: #6339c7; background: #6339c7; }
-  @media (max-width: 420px) {
+  [hidden] { display: none !important; }
+  .toolbar { align-items: center; }
+  .toolbar button, #detail button { color: #6339c7; background: #f1ebf8; border: 0; padding: 6px 9px; border-radius: 6px; font-size: 12px; }
+  #stats, #detail { padding: 18px; background: white; border: 1px solid #e3e0ed; border-radius: 10px; }
+  #stats label { display: grid; grid-template-columns: 6em 1fr 3em; align-items: center; gap: 10px; margin: 18px 0; }
+  progress { width: 100%; accent-color: #6339c7; }
+  #detail p { margin: 12px 0 24px; }
+  .toolbar button:hover, #options button:hover, #detail button:hover { filter: brightness(.96); }
+  #detail h2 { overflow-wrap: anywhere; }
+  :root[data-theme="dark"] { color-scheme: dark; color: #eeedf6; background: #16161f; }
+  [data-theme="dark"] :is(.toolbar, .task, #stats, #detail, #options button, #options select, .controls button, .field select, dialog) {
+    color: #eeedf6; background: #252532; border-color: #424256;
+  }
+  [data-theme="dark"] .lane { background: #1c1c28; border-color: #39394a; border-top-color: #85849b; }
+  [data-theme="dark"] .lane[data-status="doing"] { border-top-color: #a07be8; }
+  [data-theme="dark"] .lane[data-status="done"] { border-top-color: #51bda4; }
+  [data-theme="dark"] :is(.lane.over, .task:hover, .task[data-updated="true"]) { border-color: #ad8aea; }
+  [data-theme="dark"] :is(.subtitle, .hint, #summary, .lane-head, .empty, .task-code, #notice) { color: #c7c4d9; }
+  [data-theme="dark"] :is(.task-team, .owner, .toolbar button, #detail button) { background: #3b3058; color: #d4bdff; }
+  [data-theme="dark"] #notice[data-error="true"] { color: #ffb3b8; }
+  [data-theme="dark"] progress { accent-color: #ad8aea; }
+  @media (max-width: 540px) {
+    .toolbar { margin-top: 9px; }
+    #stats label { grid-template-columns: 5em 1fr 3em; gap: 6px; }
+    #options { flex-wrap: wrap; }
     .columns { grid-template-columns: 1fr; }
     .lane { min-height: 62px; }
     .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -56,13 +95,20 @@
     <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
     <div><h1>发布看板</h1><p class="subtitle">Launchboard</p></div>
   </header>
-  <div class="toolbar"><strong>任务看板</strong><span id="summary">正在加载任务…</span></div>
+  <div class="toolbar"><button id="back" hidden>返回看板</button><strong id="view-title">任务看板</strong>
+    <span id="summary">正在加载任务…</span><button id="report" hidden>进度分析</button></div>
+  <progress id="progress" aria-label="任务完成进度" max="1" value="0"></progress>
+  <p id="notice" role="status"></p>
+  <section id="detail" hidden><h2></h2><p></p><button type="button">修改状态</button></section>
+  <section id="stats" hidden aria-label="进度分析"></section>
+  <div id="options"><button type="button" id="layout">列表</button>
+    <button id="reset" type="button" hidden>清除筛选</button>
+    <select id="owner" aria-label="筛选负责人"><option value="">全部负责人</option></select></div>
   <div class="columns" id="board">
     <section class="lane" data-status="todo" aria-labelledby="todo"><div class="lane-head"><h2 id="todo">待办</h2><span></span></div><div class="cards"></div></section>
     <section class="lane" data-status="doing" aria-labelledby="doing"><div class="lane-head"><h2 id="doing">进行中</h2><span></span></div><div class="cards"></div></section>
     <section class="lane" data-status="done" aria-labelledby="done"><div class="lane-head"><h2 id="done">已完成</h2><span></span></div><div class="cards"></div></section>
   </div>
-  <p id="notice" role="status"></p>
   <p class="hint"><span>拖动卡片，或</span>点击卡片修改状态。</p>
   <dialog id="task-dialog" aria-labelledby="task-heading">
     <div>
@@ -74,7 +120,7 @@
       <div class="controls"><button id="cancel" type="button">取消</button><button id="save" type="button">保存状态</button></div>
     </div>
   </dialog>
-  <template id="card-template"><button class="task" type="button" draggable="true"><span class="task-code"></span><strong class="task-name"></strong><span class="task-foot"><span class="task-team"></span><span class="owner"></span></span></button></template>
+  <template id="card-template"><button class="task" type="button"><span class="task-code"></span><strong class="task-name"></strong><span class="task-foot"><span class="task-team"></span><span class="owner"></span></span></button></template>
   <script>
     'use strict';
     const board = document.querySelector('#board');
@@ -85,7 +131,7 @@
     let tasks = [];
     let revision = -1;
     let editingId;
-    let dragId;
+    let drag;
     let nextRequest = 1;
     let pendingMove;
 
@@ -93,13 +139,81 @@
       parent.postMessage({ jsonrpc: '2.0', method, ...(id === undefined ? {} : { id }), params }, '*');
     }
 
+    let tabsEnabled = false;
+    let stateEnabled = false;
+    let previousOwner = '';
+    let updatedId;
+    let previousStatus;
+    const reset = document.querySelector('#reset');
+    const save = document.querySelector('#save');
+    const layout = document.querySelector('#layout');
+    const progress = document.querySelector('#progress');
+    let view;
+    const detail = document.querySelector('#detail');
+    const stats = document.querySelector('#stats');
+    function openView(id, title) {
+      send('io.ginno/open-view', id ? { id, title } : null);
+    }
+    function renderView() {
+      const task = tasks.find(t => t.id === view);
+      const report = view === 'stats';
+      board.hidden = !!task || report;
+      document.querySelector('.hint').hidden = board.hidden;
+      document.querySelector('#options').hidden = board.hidden;
+      document.querySelector('#report').hidden = report || !tabsEnabled;
+      document.querySelector('#back').hidden = !board.hidden;
+      document.querySelector('#view-title').textContent = task ? task.id : report ? '进度分析' : '任务看板';
+      detail.hidden = !task;
+      stats.hidden = !report;
+      if (task) {
+        detail.querySelector('h2').textContent = task.name;
+        detail.querySelector('p').textContent = `${task.team}组 · 负责人 ${task.owner} · ${labels[task.status]}`;
+        detail.querySelector('button').onclick = () => edit(task);
+      }
+      if (report) {
+        stats.replaceChildren();
+        const add = (name, count, total) => {
+          const row = document.createElement('label');
+          const progress = document.createElement('progress');
+          progress.max = total;
+          progress.value = count;
+          row.append(name, progress, `${count} / ${total}`);
+          stats.append(row);
+        };
+        add('全部任务', tasks.filter(t => t.status === 'done').length, tasks.length);
+        for (const owner of new Set(tasks.map(t => t.owner))) {
+          const owned = tasks.filter(t => t.owner === owner);
+          add(`${owner} · 完成`, owned.filter(t => t.status === 'done').length, owned.length);
+        }
+      }
+    }
+    document.querySelector('#report').onclick = () => openView('stats', '进度分析');
+    document.querySelector('#back').onclick = () => openView();
+
     function render(data) {
       if (!data || !Array.isArray(data.tasks) || data.revision < revision) return;
       tasks = data.tasks;
       revision = data.revision;
-      document.querySelector('#summary').textContent = `${tasks.filter((task) => task.status === 'done').length} / ${tasks.length} 已完成`;
+      updatedId = data.updatedId;
+      const selected = owner.value || previousOwner;
+      previousOwner = '';
+      owner.replaceChildren(new Option('全部负责人', ''));
+      for (const person of new Set(tasks.map(t => t.owner))) owner.add(new Option(`负责人 · ${person}`, person));
+      owner.value = tasks.some(t => t.owner === selected) ? selected : '';
+      renderView();
+      const visible = !board.hidden && owner.value ? tasks.filter(t => t.owner === owner.value) : tasks;
+      const completed = visible.filter(t => t.status === 'done').length;
+      progress.hidden = board.hidden;
+      progress.max = visible.length || 1;
+      progress.value = completed;
+      reset.hidden = !owner.value;
+      document.querySelector('#summary').textContent = `${visible.length !== tasks.length ? owner.value + ' · ' : ''}${completed} / ${visible.length} 已完成`;
+      if (dialog.open && tasks.find(t => t.id === editingId)?.status !== previousStatus) {
+        dialog.close();
+        notice.textContent = '任务已由其他操作更新，请重新选择状态。';
+      }
       for (const lane of board.querySelectorAll('.lane')) {
-        const matches = tasks.filter((task) => task.status === lane.dataset.status);
+        const matches = tasks.filter((task) => task.status === lane.dataset.status && (!owner.value || task.owner === owner.value));
         lane.querySelector('.lane-head span').textContent = matches.length;
         lane.querySelector('.cards').replaceChildren(...matches.map((task) => {
           const card = document.querySelector('#card-template').content.firstElementChild.cloneNode(true);
@@ -112,68 +226,139 @@
           card.querySelector('.owner').textContent = task.owner;
           return card;
         }));
+        if (!matches.length) {
+          const empty = document.createElement('p');
+          empty.className = 'empty';
+          empty.textContent = owner.value ? '该负责人暂无任务' : '暂无任务';
+          lane.querySelector('.cards').append(empty);
+        }
       }
     }
 
     window.addEventListener('message', ({ source, data }) => {
       if (source !== parent || data?.jsonrpc !== '2.0') return;
-      if (data.id === 0 && data.result) send('ui/notifications/initialized', {});
-      if (data.method === 'ui/notifications/tool-result') render(data.params?.structuredContent);
-      if (pendingMove === undefined || data.id !== pendingMove) return;
+      const theme = data.method === 'ui/notifications/host-context-changed'
+        ? data.params?.theme : data.id === 0 && data.result?.hostContext?.theme;
+      if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      if (data.method === 'io.ginno/restore-view-state' && stateEnabled) {
+        try {
+          const opts = JSON.parse(data.params);
+          previousOwner = typeof opts.owner === 'string' ? opts.owner : '';
+          setLayout(opts.list === true);
+        } catch { /* Use defaults on an incompatible snapshot. */ }
+      }
+      if (data.id === 0 && data.result) {
+        stateEnabled = !!data.result.hostCapabilities?.experimental?.['io.ginno/view-state'];
+        tabsEnabled = !!data.result.hostCapabilities?.experimental?.['io.ginno/open-view'];
+        if (tabsEnabled) document.querySelector('.hint').textContent = '点击任务打开详情标签，拖动卡片可更新状态。';
+        send('ui/notifications/initialized', {});
+      }
+      if (data.method === 'ui/notifications/tool-result') {
+        view = data.params?._meta?.['io.ginno/viewId'];
+        render(data.params?.structuredContent);
+      }
+      if (!pendingMove || data.id !== pendingMove.request) return;
+      const action = pendingMove;
       pendingMove = undefined;
-      if (data.error || data.result?.isError) {
+      detail.querySelector('button').disabled = false;
+      if (data.error?.message === 'Cancelled') {
+        notice.dataset.error = 'false';
+        notice.textContent = '已取消，任务状态未变更。';
+      } else if (data.error || data.result?.isError) {
         notice.dataset.error = 'true';
-        notice.textContent = data.error?.message ?? data.result.content?.[0]?.text ?? '状态更新失败';
+        notice.textContent = /timed out|timeout|fetch/i.test(data.error?.message || '')
+          ? '尚未确认操作结果，请先刷新数据核对状态。'
+          : data.error?.message ?? data.result?.content?.[0]?.text ?? '状态更新失败';
       } else {
         render(data.result?.structuredContent);
         notice.dataset.error = 'false';
-        notice.textContent = '状态已更新';
+        notice.textContent = `${action.id} 已更新为「${labels[action.status]}」`;
       }
     });
     send('ui/initialize', { protocolVersion: '2025-11-21', appInfo: { name: 'Launchboard', version: '1.0.0' }, appCapabilities: {} }, 0);
 
     function move(id, status) {
       if (!id || pendingMove !== undefined || tasks.find((task) => task.id === id)?.status === status) return;
-      pendingMove = nextRequest++;
+      pendingMove = { request: nextRequest++, id, status };
+      detail.querySelector('button').disabled = true;
       notice.dataset.error = 'false';
       notice.textContent = '正在更新状态…';
-      send('tools/call', { name: 'move_task', arguments: { task_id: id, status } }, pendingMove);
+      send('tools/call', { name: 'move_task', arguments: { task_id: id, status } }, pendingMove.request);
     }
 
     board.addEventListener('click', (event) => {
       const card = event.target.closest('.task');
       if (!card) return;
       const task = tasks.find((item) => item.id === card.dataset.id);
+      if (tabsEnabled) openView(task.id, `${task.id} ${task.name}`);
+      else edit(task);
+    });
+    function edit(task) {
+      if (pendingMove || !task) return;
       editingId = task.id;
+      previousStatus = task.status;
+      save.disabled = true;
       document.querySelector('#task-heading').textContent = task.name;
       statusField.value = task.status;
       dialog.showModal();
-    });
+    }
     document.querySelector('#cancel').onclick = () => dialog.close();
-    document.querySelector('#save').onclick = () => {
+    statusField.onchange = () => { save.disabled = statusField.value === previousStatus; };
+    save.onclick = () => {
       move(editingId, statusField.value);
       dialog.close();
     };
-    board.addEventListener('dragstart', (event) => {
-      dragId = event.target.closest('.task')?.dataset.id;
-      if (dragId) event.dataTransfer.setData('text/plain', dragId);
-    });
-    function clearTarget() { board.querySelector('.over')?.classList.remove('over'); }
-    board.addEventListener('dragover', (event) => {
-      const lane = event.target.closest('.lane');
-      if (!dragId || !lane) return;
-      event.preventDefault();
-      if (!lane.classList.contains('over')) { clearTarget(); lane.classList.add('over'); }
-    });
-    board.addEventListener('drop', (event) => {
-      const status = event.target.closest('.lane')?.dataset.status;
-      if (!dragId || !status) return;
-      event.preventDefault();
-      move(dragId, status);
-      dragId = undefined;
-      clearTarget();
-    });
-    board.addEventListener('dragend', () => { dragId = undefined; clearTarget(); });
+    // Native HTML drag events are unreliable in an opaque-origin iframe.
+    const laneAt = (e) => document.elementFromPoint(e.clientX, e.clientY)?.closest('.lane');
+    board.onpointerdown = (e) => {
+      const card = e.target.closest('.task');
+      if (!card || e.button !== 0 || e.pointerType === 'touch' || pendingMove) return;
+      drag = { card, x: e.clientX, y: e.clientY, pointer: e.pointerId };
+    };
+    board.onpointermove = (e) => {
+      if (!drag || e.pointerId !== drag.pointer) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.copy && Math.hypot(dx, dy) < 6) return;
+      if (!drag.copy) {
+        board.setPointerCapture(e.pointerId);
+        const rect = drag.card.getBoundingClientRect();
+        drag.copy = drag.card.cloneNode(true);
+        drag.copy.inert = true;
+        Object.assign(drag.copy.style, { position: 'fixed', pointerEvents: 'none', width: `${rect.width}px`,
+          left: `${rect.left}px`, top: `${rect.top}px`, boxShadow: '0 6px 20px #39286920' });
+        document.body.append(drag.copy);
+        drag.card.style.opacity = '.4';
+      }
+      drag.copy.style.transform = `translate(${dx}px,${dy}px)`;
+      const lane = laneAt(e);
+      board.querySelectorAll('.lane').forEach(el => el.classList.toggle('over', el === lane));
+    };
+    function finishDrag(e) {
+      if (!drag || e.pointerId !== drag.pointer) return;
+      const previous = drag;
+      drag = undefined;
+      if (!previous.copy) return;
+      previous.copy.remove();
+      previous.card.style.opacity = '';
+      board.querySelector('.over')?.classList.remove('over');
+      if (e.type === 'pointerup') {
+        const next = laneAt(e)?.dataset.status;
+        if (next) move(previous.card.dataset.id, next);
+      }
+    }
+    board.onpointerup = board.onpointercancel = board.onlostpointercapture = finishDrag;
+    board.onpointerleave = () => { if (!drag?.copy) drag = undefined; };
+    const owner = document.querySelector('#owner');
+    function setLayout(list) {
+      board.classList.toggle('list', list);
+      layout.textContent = list ? '看板' : '列表';
+    }
+    function remember() {
+      if (stateEnabled) send('io.ginno/view-state', JSON.stringify({ owner: owner.value, list: board.classList.contains('list') }));
+    }
+    owner.onchange = () => { remember(); render({ tasks, revision, updatedId }); };
+    reset.onclick = () => { owner.value = ''; owner.onchange(); owner.focus(); };
+    layout.onclick = () => { setLayout(!board.classList.contains('list')); remember(); };
   </script>
 </body>
 </html>

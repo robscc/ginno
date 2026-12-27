@@ -247,11 +247,12 @@ export function onTurnStopped(ctx: EngineCtx, sid: string) {
     // the backend heals a parked ask_user to "(interrupted)" too, which
     // replay reads as skipped) so `running` unsticks. pending 的 llm_call
     // 行同治（停在模型调用中途、工具还没起跑的气泡也要收口）。
-    .map((msg) =>
-      hasPendingTool(msg.blocks) || hasPendingLlmCall(msg.blocks)
+    .map((msg) => {
+      const row = hasPendingTool(msg.blocks) || hasPendingLlmCall(msg.blocks)
         ? { ...msg, blocks: closePendingBlocks(msg.blocks) }
-        : msg,
-    );
+        : msg;
+      return msg.id === liveMsgId ? { ...row, stopped: true } : row;
+    });
 }
 
 export function onError(ctx: EngineCtx, sid: string, ev: ServerEvent) {
