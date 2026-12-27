@@ -29,16 +29,17 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
 |---|---|---|
 | `▶N` | 运行中**去重会话数**（主回合/侧问/子代理同属一个 sid 只算一个；含占着发送闸门的 `_TURN_TASKS`；parked 等应答沿用 badge 既有语义） | `badge.running_session_ids()`（`live_running_turns` 活性验证读 + `_TURN_TASKS` + `side_question._ACTIVE`） |
 | `⚙N` | 后台任务数（`bg_run` registry `status=running`，**含 detached**） | `badge._running_tasks()`（registry 异常兜底 0） |
-| `🔥N/s` | **in + out 总 token 吞吐**：最近 10s 窗口内完成的真实模型调用 `Σ(input_tokens + output_tokens) / Σ耗时秒`，耗时取 `timing.total_ms`（缺省 `latency_ms`）；跳过合成行（`context_baseline`） | 新模块 `token_rate.py`（内存滚动窗口，`usage_store.record` 喂样本） |
+| `🔥N/s` | **in + out 总 token 吞吐**：最近 10s 窗口内的真实模型调用 token 总量 / 10s。每个样本按调用实际墙钟区间 `[ts-耗时, ts]` 均匀摊开（耗时取 `timing.total_ms`，缺省 `latency_ms`），只累计与窗口重叠的部分，**并发的多个会话自然叠加**；跳过合成行（`context_baseline`） | 新模块 `token_rate.py`（内存滚动窗口，`usage_store.record` 喂样本） |
 
 - 空闲**保留 0**：显示 `▶0 ⚙0` / `🔥0/s`（不是隐藏数字）。
+- 仅在模型请求结束后获得用量。窗口中的速率是按耗时分摊的估算值，长请求完成前不计入。
 - 计数 ≥100 封顶 `99+`；速率 <1000 取整、<10000 一位小数 `k`、≥10000 整数 `k`；无样本 10s 后归 0。
 - `/api/badge` 新增 `running_sessions` / `running_tasks` / `tok_s`；新壳对老 sidecar 用
   `#[serde(default)]` → 0；老壳忽略新字段。
 
 ## 外观与刷新
 
-- **颜色**：彩色 emoji（🔥）+ 文本色按系统外观选（深色白字 / 浅色黑字）。
+- **颜色和字号**  保留彩色 🔥，文字采用 9pt，深色菜单栏用亮黄，浅色菜单栏用深琥珀。
   外观检测 `tray_label::is_dark_appearance()`（`NSApp.effectiveAppearance`）。
 - **主题切换**：每次轮询 tick 都重新检查外观并重绘（内容 key 不变则跳过 AppKit 更新）；
   轮询节奏：活跃（有运行会话/任务或 tok_s>0）1s，空闲 2s → 主题切换最迟 2s（活跃时 1s）内生效。
