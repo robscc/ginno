@@ -605,6 +605,37 @@ async def _try_send(w: Any, data: str) -> bool:
         return False
 
 
+def _disconnect_dropped_socket(ws: Any, session_id: str | None = None) -> None:
+    from starlette.websockets import WebSocket
+
+    if isinstance(ws, WebSocket):  # skip in-process channel taps
+        _log.warning("ws_send_failed session=%s", session_id or "activity")
+        spawn_bg(_close_dropped_socket(ws))
+
+
+async def _close_dropped_socket(ws: Any) -> None:
+    # A suspended client may still receive pongs after a send timeout. Force a
+    # fresh subscription without delaying delivery to the other clients.
+    try:
+        await asyncio.wait_for(ws.close(code=1011), timeout=_WS_SEND_TIMEOUT_S)
+    except Exception:
+        pass  # already disconnected, or its transport is still blocked
+
+
+async def broadcast_session_frame(session_id: str, frame: str) -> bool:
+    """Deliver to the current subscribers without replacing a newer registration."""
+    for ws in tuple(_SESSION_WS.get(session_id, ())):
+        if await _try_send(ws, frame):
+            continue
+        # close_connection and other senders can replace this list during the
+        # await. Only remove the failed peer, by identity, from the latest list.
+        current = _SESSION_WS.get(session_id)
+        if current and any(peer is ws for peer in current):
+            current[:] = [peer for peer in current if peer is not ws]
+            _disconnect_dropped_socket(ws, session_id)
+    return bool(_SESSION_WS.get(session_id))
+
+
 # Lightweight global activity subscribers (/api/ws/activity). Hints only —
 # never message bodies — so dormant sessions can be woken selectively.
 _ACTIVITY_WS: set[Any] = set()
@@ -630,13 +661,10 @@ async def push_activity_hint(
                 payload[key] = data[key]
     payload["hint_id"] = f"{time.time_ns()}"
     frame = _ev("session.activity.hint", payload, turn_id)
-    alive: list[Any] = []
-    for sock in list(_ACTIVITY_WS):
-        if await _try_send(sock, frame):
-            alive.append(sock)
-        else:
+    for sock in tuple(_ACTIVITY_WS):
+        if not await _try_send(sock, frame) and sock in _ACTIVITY_WS:
             _ACTIVITY_WS.discard(sock)
-    _ = alive
+            _disconnect_dropped_socket(sock)
 
 
 async def _push_session_event(
@@ -660,19 +688,10 @@ async def _push_session_event(
         _ask_relay_on_event(session_id, event, data)
     except Exception:  # noqa: BLE001
         pass
-    socks = _SESSION_WS.get(session_id) or []
-    alive: list[Any] = []
-    for w in socks:
-        # frame_session rides every session-scoped frame so the client can
-        # assert frame ownership (a cross-session frame must never render in
-        # another conversation — 2026-10-01 rendering-leak report). A SEPARATE
-        # key on purpose: subagent.* payloads use "session_id" for the CHILD
-        # the event is about, and broadcasting to ancestors is by design.
-        if await _try_send(
-            w, _ev(event, {"frame_session": session_id, **data}, turn_id)
-        ):
-            alive.append(w)
-    _SESSION_WS[session_id] = alive
+    # A separate key from session_id, which can refer to a child in subagent events.
+    if _SESSION_WS.get(session_id):
+        frame = _ev(event, {"frame_session": session_id, **data}, turn_id)
+        await broadcast_session_frame(session_id, frame)
     if event in _ACTIVITY_HINT_EVENTS or event.startswith("task."):
         await push_activity_hint(session_id, event, data, turn_id)
 

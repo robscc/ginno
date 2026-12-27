@@ -66,14 +66,10 @@ def make_emit(ctx: StreamTurnCtx):
 def make_safe_send(ctx: StreamTurnCtx):
     """legacy engine.py:225-247 的 safe_send 闭包(ws_closed nonlocal→ctx)。"""
 
+    from ....server_shared import broadcast_session_frame
+
     async def safe_send(data: str) -> None:
-        socks = eng._SESSION_WS.get(ctx.session_id) or []
-        alive: list[Any] = []
-        for w in socks:
-            if await eng._try_send(w, data):
-                alive.append(w)
-        eng._SESSION_WS[ctx.session_id] = alive
-        ctx.ws_closed = not alive
+        ctx.ws_closed = not await broadcast_session_frame(ctx.session_id, data)
         # 节点侧 turn 事件汇(可选,默认未注册 → 仅一次 dict.get,零影响):
         # a2a 入站 worker 无活 socket,上面所有帧本会被静默丢弃;注册后
         # 把同一帧交给 sink(写进度 JSONL → SSE 转发给调用方)。解析/

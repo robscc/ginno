@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -48,3 +48,57 @@ async def test_keepalive_ticks_until_cancelled(monkeypatch, connected):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.parametrize("sender", ["turn", "session"])
+async def test_session_broadcast_does_not_overwrite_a_reconnected_socket(monkeypatch, sender):
+    sid = "reconnect-during-send"
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_send(_data):
+        entered.set()
+        await release.wait()
+
+    old = SimpleNamespace(send_text=slow_send)
+    successor = SimpleNamespace(send_text=AsyncMock())
+    monkeypatch.setitem(server_shared._SESSION_WS, sid, [old])
+    ctx = SimpleNamespace(session_id=sid)
+    send = streamio.make_safe_send(ctx)
+    first = send("first") if sender == "turn" else server_shared._push_session_event(sid, "test", {})
+    pending = asyncio.create_task(first)
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        # close_connection replaces the list, then open_connection appends to the new list.
+        server_shared._SESSION_WS[sid] = []
+        server_shared._SESSION_WS[sid].append(successor)
+    finally:
+        release.set()
+        await pending
+    await send("after reconnect")
+    successor.send_text.assert_awaited_once_with("after reconnect")
+    assert server_shared._SESSION_WS[sid] == [successor]
+    assert not ctx.ws_closed
+
+
+@pytest.mark.parametrize("channel", ["session", "activity"])
+async def test_failed_broadcast_disconnects_only_the_failed_websocket(monkeypatch, channel):
+    from starlette.websockets import WebSocket
+
+    sid = "stuck-websocket"
+    failed = Mock(spec=WebSocket)
+    failed.send_text = AsyncMock(side_effect=TimeoutError())
+    closed = asyncio.Event()
+    failed.close = AsyncMock(side_effect=lambda **kwargs: closed.set())
+    peer = Mock(spec=WebSocket)
+    if channel == "session":
+        monkeypatch.setitem(server_shared._SESSION_WS, sid, [failed, peer])
+        await server_shared._push_session_event(sid, "test", {})
+        assert server_shared._SESSION_WS[sid] == [peer]
+    else:
+        monkeypatch.setattr(server_shared, "_ACTIVITY_WS", {failed, peer})
+        await server_shared.push_activity_hint(sid, "test")
+        assert server_shared._ACTIVITY_WS == {peer}
+    peer.send_text.assert_awaited_once()
+    await asyncio.wait_for(closed.wait(), 1)
+    failed.close.assert_awaited_once_with(code=1011)
+    peer.close.assert_not_called()

@@ -3,6 +3,7 @@ import { getReadingAnchor, saveReadingAnchor, clearReadingAnchor } from "@/lib/s
 import { readingMessageId, readingRowKey } from "../stream/transcriptReading";
 import type { EngineCtx } from "./ctx";
 import { mergeSettledHistory, readHistory } from "./history";
+import { createSessionHistoryOps } from "./sessionHistory";
 
 const getSessionHistoryPage = vi.fn();
 vi.mock("@/lib/api/sessions", () => ({
@@ -31,6 +32,8 @@ function ctx(): EngineCtx {
     historyRef: { current: new Map() },
     storeRef: { current: {} },
     liveBySessionRef: { current: {} },
+    orphanStreamRef: { current: {} },
+    syncDisplay: vi.fn(),
     resourceEpochRef: { current: {} },
     readControllersRef: { current: {} },
     i18nRef: { current: { evText: (_e: unknown, fallback: string) => fallback } },
@@ -133,6 +136,37 @@ describe("history reads under resource generations", () => {
     next.resolve(response([]));
     await second;
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  it.each(["persisted", "temporary"])("a late passive refresh keeps one %s live bubble and the unsent row", async id => {
+    const c = ctx();
+    const request = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(request.promise);
+    const { refreshSessionHistory } = createSessionHistoryOps({
+      ctx: c, getCurrentCtx: () => c, resources: { isPurged: () => false }, resourcesRef: { current: null },
+      missingSessionsRef: { current: new Set() }, appendDevSwapResult: vi.fn(), dropAbsorbedSteers: vi.fn(),
+    });
+    c.historyRef.current.set("s1", {
+      page: { mode: "replace", tail: null, before: null, coverage: null, revision: "r0", notice: null, target: null },
+    });
+    refreshSessionHistory("s1");
+    await Promise.resolve();
+    expect(getSessionHistoryPage).toHaveBeenCalledTimes(1);
+    c.liveBySessionRef.current.s1 = id;
+    c.storeRef.current.s1 = [
+      { id: "failed", role: "user", status: "failed", blocks: [] },
+      { id, role: "assistant", history: id === "persisted", turnId: "t", blocks: [{ kind: "text", text: "live update" }] },
+    ];
+    request.resolve(response([
+      { id: "t", role: "user", blocks: [{ kind: "text", text: "hello" }] },
+      { id: "persisted", role: "assistant", blocks: [{ kind: "text", text: "old prefix" }] },
+    ]));
+    await c.historyRef.current.get("s1")?.pending;
+    const rows = c.storeRef.current.s1;
+    expect(rows.filter(row => row.role === "assistant")).toMatchObject([
+      { id: c.liveBySessionRef.current.s1, turnId: "t", blocks: [{ kind: "text", text: "live update" }] },
+    ]);
+    expect(rows.some(row => row.id === "failed" && row.status === "failed")).toBe(true);
   });
 
   it("releases confirmed turns but keeps failed, sending, live and unmatched rows", () => {

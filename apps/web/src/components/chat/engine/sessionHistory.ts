@@ -25,7 +25,7 @@ export function createSessionHistoryOps({
   ctx: EngineCtx;
   missingSessionsRef: { current: Set<string> };
   resourcesRef: { current: SessionResourceManager | null };
-  resources: SessionResourceManager;
+  resources: Pick<SessionResourceManager, "isPurged">;
   appendDevSwapResult: () => void;
   dropAbsorbedSteers: (sid: string, mapped: ChatMsg[]) => void;
   getCurrentCtx: () => EngineCtx;
@@ -34,6 +34,38 @@ export function createSessionHistoryOps({
     historyRef, storeRef, syncDisplay, liveBySessionRef, busyBySessionRef, serverRunningRef,
     resourceEpochRef, curSessionIdRef,
   } = ctx;
+
+  // Both the initial read and a reconnect can race live events. In particular,
+  // the handshake replays parked questions without a turn ID. Match the tool
+  // call before adopting the checkpoint ID so there is only one answerable card.
+  function commitHistory(sid: string, mapped: ChatMsg[], ephemeral: ChatMsg[], initial: boolean) {
+    const lid = liveBySessionRef.current[sid];
+    const active = lid && storeRef.current[sid]?.find(row => row.id === lid);
+    if (active) {
+      const qId = (b: Block) => b.kind === "question" ? b.id : undefined;
+      const questionIds = new Set(active.blocks.map(qId).filter((id): id is string => !!id));
+      const saved = mapped.find(row => row.role === "assistant" && (
+        row.id === active.id || (active.turnId && row.turnId === active.turnId) ||
+        row.blocks.some(b => b.kind === "question" && !!b.id && questionIds.has(b.id))
+      ));
+      if (saved) {
+        // A passive read may have begun before a new local send. Its checkpoint
+        // can lag that stream, so keep the current blocks unless joining mid-turn.
+        const joined = initial || ctx.orphanStreamRef.current[sid] || questionIds.size > 0
+          ? mergeLiveTurn(saved, active)
+          : { ...saved, ...active, id: saved.id, history: true };
+        liveBySessionRef.current[sid] = saved.id;
+        mapped = mapped.map(row => row === saved ? joined : row);
+        ephemeral = ephemeral.filter(row => row.id !== lid);
+      } else if (!ephemeral.some(row => row.id === lid)) {
+        // A live row may already be marked as history after a prior adoption.
+        ephemeral = [...ephemeral, { ...active, history: false }];
+      }
+    }
+    storeRef.current[sid] = initial
+      ? appendLiveHistory(mapped, ephemeral)
+      : mergeSettledHistory(mapped, ephemeral, liveBySessionRef.current[sid]);
+  }
 
   function loadInitialHistory(sid: string) {
     const state = historyRef.current.get(sid) ?? {};
@@ -48,33 +80,7 @@ export function createSessionHistoryOps({
       // steer_id is already in history were absorbed (their acks died with
       // the old page), so drop them rather than re-sending (design §3.3).
       dropAbsorbedSteers(sid, mapped);
-      // Socket events can arrive before the initial checkpoint. Keep one
-      // assistant bubble per matching turn and adopt its persisted message ID.
-      const lid = liveBySessionRef.current[sid];
-      const liveMsg = lid ? (storeRef.current[sid] ?? []).find((m) => m.id === lid) : null;
-      if (liveMsg) {
-        const qId = (b: Block) => (b.kind === "question" ? b.id : undefined);
-        const liveQIds = new Set(
-          liveMsg.blocks.map(qId).filter((x): x is string => !!x)
-        );
-        const dupe = mapped.find(
-          (m) =>
-            m.role === "assistant" && (m.id === liveMsg.id ||
-            (!!liveMsg.turnId && m.turnId === liveMsg.turnId) ||
-            m.blocks.some((b) => qId(b) !== undefined && liveQIds.has(qId(b)!)))
-        );
-        if (dupe) {
-          liveBySessionRef.current[sid] = dupe.id;
-          storeRef.current[sid] = appendLiveHistory(
-            mapped.map((row) => row === dupe ? mergeLiveTurn(row, liveMsg) : row),
-            ephemeral.filter((row) => row.id !== lid),
-          );
-        } else {
-          storeRef.current[sid] = appendLiveHistory(mapped, ephemeral);
-        }
-      } else {
-        storeRef.current[sid] = appendLiveHistory(mapped, ephemeral);
-      }
+      commitHistory(sid, mapped, ephemeral, true);
       syncDisplay(sid);
       // store 就绪后补读总线：终态若在切走/重载期间到达，此处补落块。
       appendDevSwapResult();
@@ -93,21 +99,24 @@ export function createSessionHistoryOps({
     }
   }
 
-  /** Pull the latest history page for a session that changed while asleep. */
+  /** Refresh the cached tail after missed activity without replaying sends. */
   function refreshSessionHistory(sid: string) {
+    if (missingSessionsRef.current.has(sid) || resources.isPurged(sid)) return;
     const state = historyRef.current.get(sid);
     if (!state?.page) {
       if (state?.initial?.kind !== "loading") loadInitialHistory(sid);
       else {
         const epoch = resourceEpochRef.current[sid];
         void state.pending?.then(() => {
-          if (epoch === resourceEpochRef.current[sid] && state.page) refreshSessionHistory(sid);
+          if (epoch === resourceEpochRef.current[sid] && historyRef.current.get(sid) === state && state.page) {
+            refreshSessionHistory(sid);
+          }
         });
       }
       return;
     }
     void readHistory(getCurrentCtx(), sid, "latest", (mapped, live) => {
-      storeRef.current[sid] = mergeSettledHistory(mapped, live, liveBySessionRef.current[sid]);
+      commitHistory(sid, mapped, live, false);
       syncDisplay(sid);
     }).catch(() => { /* next activity hint / poll retries */ });
   }

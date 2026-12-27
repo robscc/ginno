@@ -655,7 +655,10 @@ export function useChatStreamEngine(deps: EngineDeps) {
       resources.warmStart(sessionId ?? null);
     }
     for (const { id } of changed) {
-      if (historyRef.current.get(id)?.page && resources.isAsleep(id)) refreshSessionHistory(id);
+      // A live socket only proves connectivity now. Focus/reconnect can reveal
+      // a completion that neither this socket nor the activity channel saw.
+      if (historyRef.current.get(id)?.page && !liveBySessionRef.current[id] &&
+          !busyBySessionRef.current[id] && !serverRunningRef.current[id]) refreshSessionHistory(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g.sessions, sessionId, resources]);

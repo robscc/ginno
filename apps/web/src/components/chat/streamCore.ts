@@ -12,6 +12,14 @@ import type { EditDiffPayload as ImportDiff, SourceItem } from "@/components/cha
 import type { TeamReplyMeta } from "@/lib/types";
 import { readMcpAppResult } from "@/lib/mcpApps";
 
+/** A live placeholder can already carry the clock and hidden request telemetry.
+ * Only use this when abandoning a placeholder, never to filter normal replies or history.
+ * References, tool output, pending questions and partial text are user-visible content. */
+export function isReplyPlaceholder(blocks: readonly Block[]): boolean {
+  return blocks.every(b => b.kind === "turn_meta" || b.kind === "llm_call" ||
+    (b.kind === "text" && !b.text.trim()));
+}
+
 export interface ChatMsg {
 id: string;
 /** The row came from the paged checkpoint view. */

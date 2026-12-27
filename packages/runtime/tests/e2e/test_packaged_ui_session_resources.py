@@ -343,3 +343,86 @@ def test_packaged_ui_dormant_session_wakes_on_global_activity(tmp_path, offline)
                 browser.close()
     finally:
         sidecar.stop()
+
+
+@pytest.mark.parametrize("gap", ["reconnect", "focus", "question", "settled", "end_only", "missing_text"])
+def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
+    """A second client runs a turn while this window misses both WS channels."""
+    from playwright.sync_api import expect, sync_playwright
+    from test_packaged_ui_transcript_event_rows import capture_socket, open_session, wait_for_session_socket
+    from websockets.sync.client import connect
+
+    smoke._require_runtime()
+    reply = "Completed while the window was away"
+    script = [{"content": reply}]
+    if gap == "question":
+        script.insert(0, {"content": "", "tool_calls": [{"name": "ask_user", "args": {
+            "question": "Which way?", "options": ["Go north", "Go south"],
+        }}]})
+    sidecar = smoke._spawn_isolated(tmp_path, extra_env={
+        "GINNO_FAKE_LLM_SCRIPTS": json.dumps(script),
+    })
+    try:
+        sidecar.wait_health()
+        port = sidecar.port
+        sid = smoke._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": "Resume cached chat",
+        })["id"]
+        with sync_playwright() as pw:
+            browser, page = smoke._new_page(pw)
+            try:
+                capture_socket(page)
+                page.add_init_script("""
+                    window.WebSocket = class extends WebSocket {
+                      constructor(...args) {
+                        super(...args);
+                        this.addEventListener('message', e => {
+                          if (!window.missFrames) return;
+                          const event = JSON.parse(e.data).event;
+                          if (window.missFrames === 'settled' && event === 'session.activity.changed') return;
+                          if (window.missFrames === 'end_only' && event === 'message.end') return;
+                          if (window.missFrames === 'missing_text' && ['turn.start', 'message.end'].includes(event)) return;
+                          e.stopImmediatePropagation();
+                        });
+                      }
+                    };
+                """)
+                with page.expect_response(lambda r: f"/sessions/{sid}/history?" in r.url) as initial:
+                    open_session(page, port, sid)
+                assert initial.value.json()["messages"] == []
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                box = page.locator("textarea").first
+                box.fill("keep this draft")
+                if gap in ("reconnect", "question"):
+                    page.clock.install()
+                    page.clock.pause_at(page.evaluate("new Date(Date.now()+1000).toISOString()"))
+                    page.evaluate("""sid => Promise.all(window.__transcriptTestSockets.filter(ws =>
+                        ws.readyState === WebSocket.OPEN && new URL(ws.url).pathname.endsWith('/' + sid)
+                    ).map(ws => new Promise(resolve => {
+                        ws.addEventListener('close', () => resolve(true), {once:true}); ws.close();
+                    })))""", sid)
+                page.evaluate("mode => { window.missFrames = mode; }", gap)
+                with connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sid}", proxy=None) as ws:
+                    ws.send(json.dumps({"type": "invoke", "message": "external request"}))
+                    while True:
+                        event = json.loads(ws.recv(timeout=10))["event"]
+                        assert event != "error"
+                        if event == ("user.question" if gap == "question" else "message.end"):
+                            break
+                if gap not in ("settled", "end_only", "missing_text"):
+                    page.evaluate("window.missFrames = false")
+                if gap in ("reconnect", "question"):
+                    page.clock.resume()
+                    wait_for_session_socket(page, sid, require_turn_state=True)
+                elif gap == "focus":
+                    page.evaluate("window.dispatchEvent(new Event('focus'))")
+                if gap == "question":
+                    expect(page.get_by_text("external request", exact=True)).to_be_visible(timeout=6000)
+                    page.get_by_text("Go north", exact=True).click(timeout=6000)
+                expect(page.get_by_text(reply, exact=True)).to_be_visible(timeout=6000)
+                expect(page.get_by_text("external request", exact=True)).to_have_count(1)
+                expect(box).to_have_value("keep this draft")
+            finally:
+                browser.close()
+    finally:
+        sidecar.stop()

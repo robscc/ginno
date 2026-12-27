@@ -13,7 +13,7 @@ import { FIND_HISTORY_CHANGED } from "@/lib/sessionFindCache";
 import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
 import { trackReasoningSummaries } from "@/lib/reasoningSummaryStream";
 import { resyncDevSwapRun } from "@/lib/devswap/bus";
-import { closePendingBlocks } from "../streamCore";
+import { closePendingBlocks, isReplyPlaceholder } from "../streamCore";
 import type { EngineCtx } from "./ctx";
 import type { SessionResourceManager } from "@/lib/sessionResources";
 
@@ -71,6 +71,11 @@ export function createOpenSessionSocketNow({
     statusRef.current[sid] = "connecting";
     syncDisplay(sid);
     const sock = openSessionSocket(sid);
+    // The new socket won't replay frames that arrived between subscriptions.
+    // Keep this marker local to its generation, including when the gap spans a whole turn.
+    let catchUp = false;
+    let firstProbe = true;
+    let sawTerminal = false;
     const acceptSummaryFrame = trackReasoningSummaries((frame) => sock.send(JSON.stringify(frame)));
     socketsRef.current[sid] = sock;
     // socket-ready promise: lazy creation (home → first send) must be able to
@@ -84,11 +89,7 @@ export function createOpenSessionSocketNow({
       resourcesRef.current?.noteSocketConnected(sid);
       if (lastSeenRef.current[sid]) {
         void g.reloadProviders();
-        if (storeRef.current[sid]?.some(m => m.blocks.some(b =>
-          (b.kind === "question" && b.status === "pending") ||
-          ((b.kind === "text" || b.kind === "steer") && b.text.includes("<ginno_worker_question"))))) {
-          refreshSessionHistory(sid);
-        }
+        catchUp = historyRef.current.has(sid);
       }
       lastSeenRef.current[sid] = Date.now();
       try {
@@ -134,7 +135,8 @@ export function createOpenSessionSocketNow({
         if (Date.now() - (lastSeenRef.current[sid] ?? Date.now()) > 45000) {
           try { socketsRef.current[sid]?.close(); } catch { /* ignore */ }
         }
-        if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || compactionRef.current[sid]) {
+        if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] ||
+            serverRunningRef.current[sid] || compactionRef.current[sid]) {
           const s = socketsRef.current[sid];
           if (s?.readyState === WebSocket.OPEN) {
             try {
@@ -153,7 +155,7 @@ export function createOpenSessionSocketNow({
       try {
         const ev = JSON.parse(e.data) as {
           event: string; frame_session?: string; stage?: string; code?: string; turn_id?: string;
-          compaction_outcome?: string;
+          compaction_outcome?: string; running?: boolean; text?: string;
         };
         if (ev.frame_session && sid && ev.frame_session !== sid) {
           console.warn(
@@ -191,19 +193,56 @@ export function createOpenSessionSocketNow({
           return;
         }
         if (ev.event === "session.activity.changed") {
+          // This arrives after the server releases the turn lock. If the socket
+          // missed the whole turn, the running poll sees idle both before and after.
+          if (!sawTerminal && historyRef.current.get(sid)?.page && !liveBySessionRef.current[sid] &&
+              !busyBySessionRef.current[sid] && !serverRunningRef.current[sid]) {
+            refreshSessionHistory(sid);
+          }
+          sawTerminal = false;
           window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
           return;
         }
         if (!acceptSummaryFrame(ev)) return;
-        const changesHistory = ["message.end", "turn.stopped", "error", "history.cleared",
-          "context.microcompacted", "context.compacted"].includes(ev.event) ||
+        const terminal = ev.event === "message.end" || ev.event === "turn.stopped" || ev.event === "error";
+        const changesHistory = terminal || ["history.cleared", "context.microcompacted", "context.compacted"].includes(ev.event) ||
           (ev.event === "notice" && ev.compaction_outcome === "saved");
         const revision = changesHistory ? historyRef.current.get(sid)?.page?.revision : undefined;
-        handle(sid, ev);
-        if (["message.end", "turn.stopped", "error"].includes(ev.event)) {
-          coldActivity.current.delete(sid);
-          if (ev.event === "message.end" && curSessionIdRef.current !== sid) confirmBackgroundRows(sid);
+        const idleProbe = ev.event === "turn.state" && ev.running === false;
+        // A probe can be the only evidence of an external turn. Its terminal
+        // frame may arrive before any delta, with no local bubble to reconcile.
+        if (ev.event === "turn.state") {
+          // A parked question can stay open indefinitely. Restore its context
+          // now, then verify the final reply when the resumed turn settles.
+          if (firstProbe && catchUp && ev.running) refreshSessionHistory(sid);
+          firstProbe = false;
+          if (ev.running && !liveBySessionRef.current[sid]) catchUp = true;
         }
+        if (ev.event === "turn.start") sawTerminal = false;
+        if (terminal) {
+          sawTerminal = true;
+          coldActivity.current.delete(sid);
+          // message.end carries a short notification preview, never the full answer.
+          if (ev.event === "message.end" && ev.turn_id && ev.text) {
+            const live = liveBySessionRef.current[sid];
+            const row = live && storeRef.current[sid]?.find(m => m.id === live);
+            if (!row || (row.turnId === ev.turn_id && isReplyPlaceholder(row.blocks))) catchUp = true;
+          }
+        }
+        // The turn handlers already reconcile interrupted live sends and orphan
+        // streams. Don't race their history read or judge a send newer than the probe.
+        let refresh = false;
+        if (catchUp && (terminal || idleProbe)) {
+          const staleProbe = idleProbe && (ctx.sendSeqRef.current[sid] ?? 0) > (probeSeqRef.current[sid] ?? 0);
+          if (!staleProbe) {
+            catchUp = false;
+            refresh = !ctx.orphanStreamRef.current[sid] &&
+              !(idleProbe && (liveBySessionRef.current[sid] || busyBySessionRef.current[sid]));
+          }
+        }
+        handle(sid, ev);
+        if (refresh) refreshSessionHistory(sid);
+        else if (ev.event === "message.end" && curSessionIdRef.current !== sid) confirmBackgroundRows(sid);
         if (SESSION_ACTIVITY_EVENTS.has(ev.event) ||
             (ev.event === "context.compacting" && ev.stage !== "writing") ||
             changesHistory) {
