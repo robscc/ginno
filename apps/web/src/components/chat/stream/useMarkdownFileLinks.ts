@@ -3,7 +3,12 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useTranslations } from "next-intl";
 import { listCodeRoots } from "@/lib/api/code";
-import { splitRootPathIn, type MarkdownFileTarget } from "@/lib/codePaths";
+import {
+  markdownLinkBase,
+  resolveRelativeFilePath,
+  splitRootPathIn,
+  type MarkdownFileTarget,
+} from "@/lib/codePaths";
 import { registerFileForPreview } from "@/lib/fileRefOpen";
 import { pushNotice } from "@/lib/notice";
 import { useGinno } from "@/lib/store";
@@ -26,7 +31,10 @@ export function useMarkdownFileLinks(session: SessionMeta | null) {
     return () => { active.current = null; };
   }, [activeSessionId]);
 
-  const open = useCallback(async ({ path, line }: MarkdownFileTarget) => {
+  const primaryFolder = session?.primary_folder ?? null;
+
+  const open = useCallback(
+    async ({ path, line, relative }: MarkdownFileTarget) => {
     if (!sessionId || active.current !== sessionId) return;
     if (remotePeer) {
       const name = path.split("/").pop() || path;
@@ -38,18 +46,33 @@ export function useMarkdownFileLinks(session: SessionMeta | null) {
     try {
       const roots = await listCodeRoots("default", sessionId);
       if (active.current !== sessionId) return;
-      const target = splitRootPathIn(roots, path);
+      let absolute = path;
+      if (relative) {
+        // The model usually cites repo-relative paths (`docs/x.md`); the
+        // relative base is the session's primary mount (the bash cwd) or its
+        // session workspace — same resolution the runtime uses.
+        const base = markdownLinkBase(roots, primaryFolder);
+        const resolved = base ? resolveRelativeFilePath(base, path) : null;
+        if (!resolved) {
+          pushNotice("error", code("readFailed"), { inbox: false });
+          return;
+        }
+        absolute = resolved;
+      }
+      const target = splitRootPathIn(roots, absolute);
       if (target?.rel) {
         openInCode({ rootId: target.rootId, path: target.rel, line });
       } else {
         // Outside every root: hand the absolute path to the panel, which shows
         // the §3.2 guidance (notice + "add its folder") instead of a dead end.
-        openInCode({ rootId: codeRootId ?? roots[0]?.id ?? "session", path, line });
+        openInCode({ rootId: codeRootId ?? roots[0]?.id ?? "session", path: absolute, line });
       }
     } catch {
       if (active.current === sessionId) pushNotice("error", code("readFailed"), { inbox: false });
     }
-  }, [sessionId, remotePeer, peerName, codeRootId, openInCode, code, tc]);
+    },
+    [sessionId, remotePeer, peerName, codeRootId, openInCode, code, tc, primaryFolder],
+  );
 
   return sessionId ? open : undefined;
 }
@@ -67,20 +90,49 @@ export function useFileLinkPreview(sessionId: string | null | undefined) {
     return () => { alive.current = false; };
   }, []);
 
-  const open = useCallback(async ({ path }: MarkdownFileTarget) => {
+  const open = useCallback(
+    async ({ path, relative }: MarkdownFileTarget) => {
     if (!sessionId) return;
-    const name = path.slice(path.lastIndexOf("/") + 1);
-    const opened = await registerFileForPreview(sessionId, path, name);
+    let absolute = path;
+    if (relative) {
+      let roots;
+      try {
+        roots = await listCodeRoots("default", sessionId);
+      } catch {
+        pushNotice("error", tc("refChip.connectionFailed", { name: path }), {
+          dedupeKey: `file-link-open:${sessionId}:${path}`,
+          inbox: false,
+        });
+        return;
+      }
+      const primary =
+        g.sessions.find((s) => s.id === sessionId)?.primary_folder ?? null;
+      const base = markdownLinkBase(roots, primary);
+      const resolved = base ? resolveRelativeFilePath(base, path) : null;
+      if (!resolved) {
+        const name = path.slice(path.lastIndexOf("/") + 1);
+        pushNotice("error", tc("refChip.fileMissing", { name, path }), {
+          dedupeKey: `file-link-open:${sessionId}:${path}`,
+          inbox: false,
+        });
+        return;
+      }
+      absolute = resolved;
+    }
+    const name = absolute.slice(absolute.lastIndexOf("/") + 1);
+    const opened = await registerFileForPreview(sessionId, absolute, name);
     if (!alive.current) return;
     if (opened.ok) {
       g.openPreview(opened.file);
       return;
     }
-    pushNotice("error", tc(`refChip.${opened.reason}`, { name, path }), {
-      dedupeKey: `file-link-open:${sessionId}:${path}`,
+    pushNotice("error", tc(`refChip.${opened.reason}`, { name, path: absolute }), {
+      dedupeKey: `file-link-open:${sessionId}:${absolute}`,
       inbox: false,
     });
-  }, [sessionId, g, tc]);
+    },
+    [sessionId, g, tc],
+  );
 
   return sessionId ? open : undefined;
 }

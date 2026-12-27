@@ -521,8 +521,18 @@ const ParsedMarkdown = memo(function ParsedMarkdown({ source: src, components }:
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={highlight ? [() => highlight] : []}
-        urlTransform={(url, key, node) => key === "src" && node.tagName === "img" && url.startsWith("file://")
-          ? url : defaultUrlTransform(url)}
+        urlTransform={(url, key, node) => {
+          if (key === "src" && node.tagName === "img" && url.startsWith("file://")) {
+            return url;
+          }
+          // Local file citations (absolute path / file:// / workspace-relative
+          // `docs/x.md`) must survive the default URL sanitizer — it blanks
+          // anything it doesn't recognise as a safe protocol, which left
+          // relative links dead (and file:// links empty). parseMarkdownFileTarget
+          // already rejects every non-file scheme.
+          if (key !== "title" && parseMarkdownFileTarget(url)) return url;
+          return defaultUrlTransform(url);
+        }}
         components={{ ...components, pre: renderPre }}
       >
         {src}
