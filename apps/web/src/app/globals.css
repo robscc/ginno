@@ -578,6 +578,23 @@ html.light [data-operation-state="interrupted"] {
   to { background-position: 300% 0; }
 }
 
+/* ---- Running rainbow text（侧栏子会话「运行中」分节标题，2026-12-27 用户：
+   分节标题也换彩虹色）。与 running-rainbow-edge / running-rainbow-badge 同
+   色谱；background-clip:text 上色，动画同 badge。reduced-motion 降级回
+   状态色（见下方 prefers-reduced-motion 块）。---- */
+.running-rainbow-text {
+  background-image: linear-gradient(
+    90deg,
+    #ff2d55, #ff9500, #ffcc00, #34c759, #00c7be, #007aff, #5856d6, #af52de, #ff2d55
+  );
+  background-size: 300% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: ginno-rainbow-flow 2.4s linear infinite;
+}
+
 /* ---- 方案 E running 指示（2026-11-19 用户选定）：9px 旋转彩虹核心 +
    紫色脉冲波纹扩散。无外框按钮（TopBarFuncButton 退役此位）——指示器
    裸放标题行。 */
@@ -891,6 +908,12 @@ html.light .topbar-session-activity .session-activity-hand {
     animation: none;
     background-image: none;
     background-color: var(--st-running);
+  }
+  .running-rainbow-text {
+    animation: none;
+    background-image: none;
+    color: var(--st-running);
+    -webkit-text-fill-color: var(--st-running);
   }
 }
 

@@ -1,8 +1,8 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { BotOff, Check, ChevronDown, CircleAlert, CircleDot, Hourglass, ListX, Square, SquareMinus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { BotOff, Check, ChevronDown, CircleAlert, Hourglass, ListX, Square, SquareMinus, Trash2 } from "lucide-react";
+import { useId, useState } from "react";
 import styles from "./SidebarSessionRow.module.css";
 import { SessionActivityIndicator } from "./SessionActivityIndicator";
 import { RowFanMenu } from "@/components/shell/RowFanMenu";
@@ -22,13 +22,39 @@ import {
   useStatusLabel,
 } from "@/components/chat/blocks";
 
+/** 运行中图标（2026-12-27 用户：彩色的 ongoing 绿色播放键）——绿色渐变
+ *  实心圆 + 白色播放三角，取代旧的青色空心 CircleDot。 */
+function RunningPlayIcon(props: React.SVGProps<SVGSVGElement>) {
+  const gid = `run-play-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden {...props}>
+      <defs>
+        <linearGradient id={gid} x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stopColor="#6ee787" />
+          <stop offset="1" stopColor="#16a34a" />
+        </linearGradient>
+      </defs>
+      <circle cx="8" cy="8" r="7" fill={`url(#${gid})`} />
+      <path d="M6.4 4.7 11.4 8l-5 3.3V4.7Z" fill="#fff" />
+    </svg>
+  );
+}
+
+/** 运行时长（秒 → 33m / 1h05m / 45s），与 SubagentBoard.subagentElapsed 同格式。 */
+function taskElapsed(sinceSec: number): string {
+  const sec = Math.max(0, Math.floor(Date.now() / 1000 - sinceSec));
+  if (sec < 60) return `${sec}s`;
+  if (sec < 3600) return `${Math.floor(sec / 60)}m`;
+  return `${Math.floor(sec / 3600)}h${Math.floor((sec % 3600) / 60)}m`;
+}
+
 const taskIcons = {
   done: [Check, "text-muted"],
   failed: [CircleAlert, "text-red"],
   stopped: [SquareMinus, "text-muted"],
   waiting: [Hourglass, "text-yellow"],
   summarizing: [Hourglass, "text-muted"],
-  running: [CircleDot, "text-[var(--st-running)]"],
+  running: [RunningPlayIcon, "text-[var(--st-running)]"],
 } as const;
 
 export interface SidebarSessionRowProps {
@@ -158,9 +184,17 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
   const subStatus: string | undefined = s.subagent?.status;
   const subT = useTranslations("chat.subagent");
   const taskTitle = s.title || (isSub && s.subagent?.goal) || t("session.untitled");
-  const time = relTime(s.updated ?? s.created);
   const isTask = isSub || s.type === "delegation";
   const taskStatus = isSub ? subStatus : isTask ? subagentSessionBucket(s) : undefined;
+  // 子任务运行中 → 显示「已运行 Xm」（created 起算，随轮询实时走字）；
+  // 结束态 → 显示上次更新距今。旧实现一律 relTime(updated)：updated 只在
+  // 元数据落盘（spawn/状态变更）时 bump，长时间跑工具的子代理会一直停在
+  // 「N 分钟前」，看着像卡死（2026-12-27 用户反馈不准）。
+  const taskActive =
+    taskStatus === "running" || taskStatus === "waiting" || taskStatus === "summarizing";
+  const time = isTask && taskActive && s.created
+    ? subT("runningFor", { time: taskElapsed(s.created) })
+    : relTime(s.updated ?? s.created);
   const [StatusIcon, taskColor] = taskStatus && Object.hasOwn(taskIcons, taskStatus)
     ? taskIcons[taskStatus as keyof typeof taskIcons] : taskIcons.running;
   // 右键菜单锚点 + 行级「标签与图标」面板开合（onUnread 态取任一未读源：
@@ -433,7 +467,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                 >
                   {!expanded && childRows.some(isUnread) && unreadDot}
                   {doneOnly ? <><Check aria-hidden className="h-3 w-3" />{childRows.length}</>
-                    : activeKids > 0 && <><CircleDot aria-hidden className="h-3 w-3 text-[var(--st-running)]" />{activeKids}</>}
+                    : activeKids > 0 && <><RunningPlayIcon className="h-3 w-3" />{activeKids}</>}
                   <ChevronDown
                     className={`h-3.5 w-3.5 transition-transform ${expanded ? "" : "-rotate-90"}`}
                   />
@@ -538,6 +572,9 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                 const open = subGroupFold[key] ?? (bucket !== "done" || rows.some(isCurrent));
                 const label = subStatusLabel(bucket);
                 const [, color] = taskIcons[bucket];
+                // 运行中分节标题：流动彩虹字（2026-12-27 用户），与侧栏
+                // running-rainbow-edge 同色谱；其余分节沿用状态色。
+                const labelClass = bucket === "running" ? "running-rainbow-text" : color;
                 return (
                   <div key={bucket}>
                     <button
@@ -548,7 +585,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                       className="flex min-h-7 w-full items-center gap-1.5 rounded text-xs text-muted hover:bg-card2/50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-violet"
                     >
                       <ChevronDown aria-hidden className={`h-3 w-3 shrink-0 ${open ? "" : "-rotate-90"}`} />
-                      <span className={color}>{label}</span>
+                      <span className={labelClass}>{label}</span>
                       <span className="tabular-nums">{rows.length}</span>
                       {!open && rows.some(isUnread) && unreadDot}
                     </button>
