@@ -206,6 +206,70 @@ def test_steer_at_a_parked_question_answers_it(create_session, ws_conv):
     assert out["source"] == "free_text" and out["answer"] == "独立 Harness"
 
 
+def test_requeued_queued_steer_does_not_hijack_parked_answer(
+    create_session, ws_conv, monkeypatch
+):
+    """2026-12-27 实录：排队中的 steer 在回答 parked ask_user 前被客户端
+    requeueSteersOnResume 原样重发。旧行为把它当自由文本答案恢复并消费掉
+    守卫，真正的 user_answer 随后因 no_pending_resume 被丢弃（排队注入
+    顶替了用户答案，且恢复后还被再吸收一次）。
+
+    修复后：已在队条里的 steer 重发只幂等 ack（steer.accepted，不转答案、
+    不吞问题），user_answer 正常恢复，排队 steer 仍作为运行中注入被吸收。
+    """
+    import asyncio
+    import threading
+
+    from ginno_runtime.testing.fake_model import ScriptedChatModel
+
+    model = ScriptedChatModel(
+        scripts=[script(tool_calls=[_ask_call()]), script(text="收到，按真实答案继续。")]
+    )
+    started = threading.Event()
+    release = threading.Event()
+    orig = ScriptedChatModel._astream
+    calls = {"n": 0}
+
+    async def held(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            started.set()
+            await asyncio.to_thread(release.wait, 15)
+        async for chunk in orig(self, *args, **kwargs):
+            yield chunk
+
+    monkeypatch.setattr(ScriptedChatModel, "_astream", held)
+    sid = create_session(model)
+    with ws_conv(sid) as conv:
+        conv.invoke("导入 skill")
+        assert started.wait(8)
+        # 模型还在流式返回 ask_user 工具调用时，用户先发了一条运行中注入
+        conv.send({"type": "steer", "steer_id": "m-q1", "message": "顺带把 README 也更新"})
+        queued = conv.recv_until("steer.accepted", "error")
+        assert "steer.accepted" in event_names(queued)
+        release.set()
+        parked = conv.recv_until("user.question", "message.end", "error")
+        assert "user.question" in event_names(parked)
+        assert "message.end" not in event_names(parked)
+
+        # 回答前客户端重发排队 steer（answerQuestion → requeueSteersOnResume）
+        conv.send({"type": "steer", "steer_id": "m-q1", "message": "顺带把 README 也更新"})
+        acked = conv.recv_until("steer.accepted", "steer.answered", "error")
+        assert "steer.answered" not in event_names(acked), acked
+        assert "steer.accepted" in event_names(acked), acked
+        # 紧接着发真正的答案
+        conv.respond_answer("真正的答案", option_index=None)
+        rest = conv.recv_until("message.end", "error")
+        assert not events_of(rest, "error"), rest
+
+    out = _result_of(rest)
+    assert out["source"] == "free_text" and out["answer"] == "真正的答案"
+    # 排队注入没有被吞也没有被丢：恢复后的 turn 仍把它作为 steer 吸收
+    assert any(
+        e.get("steer_id") == "m-q1" for e in events_of(rest, "steer.absorbed")
+    ), rest
+
+
 def test_steer_as_answer_resend_is_idempotent(create_session, ws_conv):
     """断线重发的同 steer_id 只补发 ack:绝不二次吞答案、不落入 steer 队列。"""
     model = [script(tool_calls=[_ask_call()]), script(text="ok")]

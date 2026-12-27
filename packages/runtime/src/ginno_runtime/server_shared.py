@@ -43,6 +43,7 @@ from .server_shared_steer import (  # noqa: F401 — re-export (split-out steeri
     steer_clear_inflight,
     steer_drain,
     steer_enqueue,
+    steer_has_queued,
     steer_keep_channel,
     steer_mark_inflight,
     steer_messages,

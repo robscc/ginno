@@ -70,6 +70,23 @@ def steer_recall(session_id: str, steer_ids: list[str]) -> list[str]:
     return removed
 
 
+def steer_has_queued(session_id: str, steer_id: str) -> bool:
+    """该 steer_id 是否已经在 stash / 取回缓冲 / 未提交排水里（同会话）。
+
+    用来识别「已在队条的 steer 重发」——客户端恢复 parked turn 前会
+    ``requeueSteersOnResume`` 把所有排队条目原样重发一遍（幂等设计）。
+    这类重发**不是**用户在问题卡上输入的新答案，不能走 steer→answer 转换
+    （否则排队注入会顶替真实 user_answer，且真实答案因守卫已被消费被丢弃
+    ——2026-12-27 实录）。"""
+    if not session_id or not steer_id:
+        return False
+    for bucket in (_STEER_STASH, _STEER_RECALL_BUFFER, _STEER_INFLIGHT):
+        for e in bucket.get(session_id) or []:
+            if e.get("steer_id") == steer_id:
+                return True
+    return False
+
+
 def steer_enqueue(session_id: str, entry: dict) -> None:
     """Stash one steered message, keyed by steer_id (idempotent re-send)."""
     if not session_id:
