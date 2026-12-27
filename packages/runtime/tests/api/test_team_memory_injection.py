@@ -107,18 +107,15 @@ def test_member_turn_does_not_receive_other_members_notes(client, patch_build_mo
     assert "甲的私密备注AAA" not in text, "成员 A 的 notes 泄漏进 B 的 turn"
 
 
-def test_non_team_session_gets_no_team_memory(client, patch_build_model, create_session):
+def test_non_team_session_gets_no_team_memory(create_session, ws_conv):
     """普通会话零注入（不得把团队记忆泄给无关会话）。"""
     model = CapturingModel(scripts=[script(text="plain")])
-    model.seen = []
-    patch_build_model(model)
-    sid = create_session([script(text="plain")])
-    # create_session 用的是自己的 model；直接跑一条消息走真实 turn
-    client.post(f"/api/sessions/{sid}/invoke", json={"message": "hello"})
-    deadline = time.time() + 15
-    while time.time() < deadline and not model.seen:
-        time.sleep(0.2)
-    if model.seen:
-        text = _all_text(model.seen)
-        assert "team_context" not in text, "普通会话不该有 team_context 段"
+    sid = create_session(model)
+    with ws_conv(sid) as conv:
+        conv.invoke("hello")
+        events = conv.recv_until("message.end", "error")
+    assert events[-1]["event"] == "message.end", events
+    text = _all_text(model.seen)
+    assert "hello" in text, "普通会话的消息没有到达捕获模型"
+    assert "team_context" not in text, "普通会话不该有 team_context 段"
     assert team_store.get_team("nonexistent") is None

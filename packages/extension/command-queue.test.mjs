@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { webcrypto } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { createContext, runInContext } from "node:vm";
+import { readBackgroundSource } from "./test-support.mjs";
 
 // Keep the real frame handler, queue and tab filter. The tests supply their own transport.
-const source = readFileSync(new URL("./src/background.js", import.meta.url), "utf8")
-  .replace(/\nconnectRelay\(\);\s*$/, "\n");
+const source = readBackgroundSource();
 
 function serviceWorker(runTool, { sendMessage = async () => {} } = {}) {
   const messages = [];

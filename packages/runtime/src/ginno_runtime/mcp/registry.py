@@ -39,53 +39,46 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import math
 import os
 import time
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, BeforeValidator, Field, create_model
-from typing_extensions import Annotated
 
 from ginno_runtime import jsonx as json
 
 from .. import paths, server_shared
 from ..lang import t
 from .app_results import app_result
+from .apps_surface import MCPAppsMixin
+from .errors import (  # noqa: F401  (re-export of the historical namespace)
+    MCPNotConnectedError,
+    MCPToolTimeoutError,
+)
 from .process_path import stdio_path
 from . import naming as mcp_naming
 from . import oauth as mcp_oauth
+from .server_config import (  # noqa: F401  (re-export of the historical namespace)
+    DEFAULT_CALL_TIMEOUT,
+    MCPServerConfig,
+    _compact_connect_error,
+)
+from .tool_schema import (  # noqa: F401  (re-export of the historical namespace)
+    _JSON_TYPE_ANNOTATIONS,
+    _STRING_FIELD,
+    _content_texts,
+    _full_tool_name,
+    _schema_annotation,
+    _schema_to_model,
+    _string_annotation,
+    _tool_detail,
+    _tool_ui,
+    _unpack_rw,
+)
 
 log = logging.getLogger(__name__)
-DEFAULT_CALL_TIMEOUT = 600.0
-
-
-def _full_tool_name(server_name: str, tool_name: str) -> str:
-    """Graph-facing name of one MCP tool. Single source of truth — used by
-    the langchain wrapper AND by cheap name-only comparisons, so the two can
-    never drift (2026-08-10: comparing raw vs wrapped names would have made
-    the per-turn graph-refresh fingerprint mismatch on EVERY turn).
-
-    ASCII 化规则在 ``mcp/naming.py``（2026-10-23：中文服务器名拼进工具名会让
-    provider 以 400 拒绝整个 turn）。"""
-    return mcp_naming.full_tool_name(server_name, tool_name)
-
-
-def _compact_connect_error(e: BaseException) -> str:
-    """连接失败根因压成单行（设置页状态展示用）。
-
-    MCP 客户端经 anyio TaskGroup + httpx/httpcore 多层包装，异常组外层
-    只会说 "unhandled errors in a TaskGroup"，真正的原因（如
-    httpx.ConnectError: DNS 解析失败）在最内层——逐层剥到叶子再取。
-    """
-    while isinstance(e, BaseExceptionGroup):
-        e = e.exceptions[0]
-    text = f"{type(e).__name__}: {e}".strip()
-    return text[:300]
 
 
 def _resolve_live(server_name: str) -> "_LiveServer | None":
@@ -102,133 +95,6 @@ def _resolve_live(server_name: str) -> "_LiveServer | None":
     if isinstance(reg, MCPRegistry):
         return reg._live.get(server_name)
     return None
-
-
-def _unpack_rw(ctx_res: tuple) -> tuple[Any, Any]:
-    """MCP clients return (read, write) or (read, write, extra) — be tolerant."""
-    if len(ctx_res) == 2:
-        return ctx_res[0], ctx_res[1]
-    return ctx_res[0], ctx_res[1]
-
-
-class MCPNotConnectedError(RuntimeError):
-    """Operation needs a live session for a server that is not connected
-    (disabled, disconnected, or still connecting)."""
-
-
-class MCPToolTimeoutError(TimeoutError):
-    """The local deadline expired before the server returned a tool result."""
-
-
-def _tool_ui(mcp_tool: Any) -> dict[str, Any] | None:
-    """MCP Apps 扩展（modelcontextprotocol.io/extensions/apps）：tool
-    description 的 ``_meta.ui`` 块（``{resourceUri, csp, permissions}``）。
-
-    SDK ``mcp.types.Tool`` 把线上的 ``_meta`` 映射为 ``meta`` 字段；非 SDK
-    对象（FakeTool 等）兜底认 ``_meta`` 属性。非 dict / 无 ui 块返回 None。
-    """
-    meta = getattr(mcp_tool, "meta", None)
-    if meta is None:
-        meta = getattr(mcp_tool, "_meta", None)
-    if not isinstance(meta, dict):
-        return None
-    ui = meta.get("ui")
-    return ui if isinstance(ui, dict) and ui else None
-
-
-def _content_texts(contents: list) -> list[str]:
-    """CallToolResult.content → 纯文本块列表（text 原样、其余 model_dump）。
-
-    graph 工具包装器（模型视角，\\n join）与 /api/mcp/call（app 视角，
-    逐块返回）共用，保证两条路径对同一结果产出一致的内容。
-    """
-    texts: list[str] = []
-    for c in contents:
-        text = getattr(c, "text", None)
-        if text:
-            texts.append(text)
-        else:
-            texts.append(json.dumps(c.model_dump() if hasattr(c, "model_dump") else str(c)))
-    return texts
-
-
-@dataclass
-class MCPServerConfig:
-    name: str
-    transport: str  # stdio | sse | streamable-http
-    command: str | None = None
-    args: list[str] | None = None
-    env: dict[str, str] | None = None
-    url: str | None = None
-    # HTTP 类 transport 的自定义请求头（鉴权 token 等）。2026-10-27 前只
-    # 解析不发送——zhishui 的 Knowledge-Token 配了但从未上线，服务端报
-    # missing JWT（session 450c6d15）。值为非字符串时 str() 归一。
-    headers: dict[str, str] | None = field(default=None, repr=False)
-    # 远程服务器的 OAuth 登录（实验）：auth="oauth" 时经授权码 + PKCE 取令牌；
-    # 未配置 client id 则走动态注册。令牌存 ~/.ginno/mcp/oauth/<name>.json。
-    auth: str | None = None
-    oauth_client_id: str | None = None
-    oauth_client_secret: str | None = field(default=None, repr=False)
-    oauth_scope: str | None = None
-    connect_timeout: float = 15.0
-    # 服务器级开关：False 时不建立连接、不注册任何工具（status 里仍可见）。
-    enabled: bool = True
-    # 工具级黑名单：元素为服务器 tools/list 上报的原始工具名，命中者不包装
-    # 进 graph（status 的 toolDetails 里仍完整可见，由前端打禁用标记）。
-    disabled_tools: list[str] = field(default_factory=list)
-    call_timeout: float = DEFAULT_CALL_TIMEOUT
-
-    @classmethod
-    def from_dict(cls, name: str, cfg: dict[str, Any]) -> "MCPServerConfig":
-        # Accept both "transport" (our schema) and "type" (the Claude-style
-        # mcpServers schema many configs in the wild use) — a streamable-http
-        # server declared with "type" would otherwise fall back to stdio and
-        # fail startup with "stdio requires command".
-        #
-        # Normalize the spelling too: configs in the wild spell the HTTP
-        # transport as "streamable-http", "streamable_http", or
-        # "Streamable_HTTP". Underscores/case variants used to raise
-        # "unknown transport" at connect time, silently dropping the server's
-        # tools (the 2026-08 web-search server never registered because its
-        # config said "streamable_http"). Valid transports carry no
-        # underscores, so fold them to hyphens + lowercase.
-        transport = str(cfg.get("transport") or cfg.get("type") or "stdio")
-        transport = transport.strip().lower().replace("_", "-")
-        # disabled_tools 容忍 null / 非数组（历史手编配置常见），逐元素转
-        # str 防御数字型工具名；enabled 只认显式 false 为关闭（缺省即开启）。
-        raw_disabled = cfg.get("disabled_tools")
-        disabled_tools = [str(x) for x in raw_disabled] if isinstance(raw_disabled, list) else []
-        raw_headers = cfg.get("headers")
-        headers = (
-            {str(k): str(v) for k, v in raw_headers.items() if str(v).strip()}
-            if isinstance(raw_headers, dict)
-            else None
-        )
-        raw_timeout = cfg.get("call_timeout", DEFAULT_CALL_TIMEOUT)
-        try:
-            call_timeout = float(raw_timeout)
-        except (TypeError, ValueError, OverflowError):
-            call_timeout = 0.0
-        if isinstance(raw_timeout, bool) or not math.isfinite(call_timeout) or call_timeout <= 0:
-            log.warning("mcp[%s] invalid call_timeout; using %g seconds", name, DEFAULT_CALL_TIMEOUT)
-            call_timeout = DEFAULT_CALL_TIMEOUT
-        return cls(
-            name=name,
-            transport=transport,
-            command=cfg.get("command"),
-            args=cfg.get("args", []),
-            env=cfg.get("env"),
-            url=cfg.get("url"),
-            headers=headers,
-            auth=str(cfg.get("auth") or "").strip().lower() or None,
-            oauth_client_id=(str(cfg.get("oauth_client_id")).strip() or None) if cfg.get("oauth_client_id") else None,
-            oauth_client_secret=(str(cfg.get("oauth_client_secret")) or None) if cfg.get("oauth_client_secret") is not None else None,
-            oauth_scope=(str(cfg.get("oauth_scope")).strip() or None) if cfg.get("oauth_scope") else None,
-            connect_timeout=float(cfg.get("connect_timeout", 15.0)),
-            enabled=bool(cfg.get("enabled", True)),
-            disabled_tools=disabled_tools,
-            call_timeout=call_timeout,
-        )
 
 
 async def _connect_session(stack: AsyncExitStack, cfg: "MCPServerConfig", auth: Any = None) -> tuple[Any, Any]:
@@ -589,111 +455,7 @@ def current_disclosed_tools(tools: list[StructuredTool], session_id: str) -> lis
     return available
 
 
-def _tool_detail(mcp_tool: Any, server_name: str = "") -> dict[str, Any]:
-    """单个工具的设置页详情（GET /api/mcp status[].toolDetails 元素）。
-
-    annotations 的 readOnlyHint/destructiveHint 是 MCP 的可选 hint：旧版 SDK
-    或未声明 annotations 的工具按「未知 → False」处理（不凭空宣称只读/危险），
-    前端只做展示，不依赖它做权限决策。
-
-    ``fullName`` 是 graph 面向名（ASCII slug，见 naming.py）——前端不要自己
-    拼，否则中文服务器名会拼出与运行时不一致的名字。
-    """
-    ann = getattr(mcp_tool, "annotations", None)
-    return {
-        "name": mcp_tool.name,
-        "fullName": _full_tool_name(server_name, mcp_tool.name) if server_name else None,
-        "description": getattr(mcp_tool, "description", None),
-        "readOnly": bool(getattr(ann, "readOnlyHint", False)) if ann is not None else False,
-        "destructive": bool(getattr(ann, "destructiveHint", False)) if ann is not None else False,
-    }
-
-
-def _string_annotation(v: Any) -> Any:
-    """BeforeValidator for string fields: bare numeric model output → str.
-
-    The symmetric half of the 2026-11-07 incident: a server declaring
-    ``{"type": "string"}`` (ids, names...) gets "expected string, received
-    number" when the model emits ``123`` — pydantic v2 lax mode does NOT
-    coerce int/float→str, so restore it here (bool is an int subclass but a
-    stringly "true" is not worth guessing; leave it to fail validation).
-    """
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return str(v)
-    return v
-
-
-_STRING_FIELD = Annotated[str, BeforeValidator(_string_annotation)]
-
-_JSON_TYPE_ANNOTATIONS: dict[str, Any] = {
-    "number": float,
-    "integer": int,
-    "boolean": bool,
-    "string": _STRING_FIELD,
-    # array/object deliberately NOT mapped (stay Any): the legacy
-    # list/dict→json.dumps canonicalization in _wrap_tool._arun depends on
-    # receiving raw values, and the server validates nested shapes anyway.
-}
-
-
-def _schema_annotation(prop: Any) -> Any:
-    """JSON-schema property → pydantic annotation (Any fallback, never str).
-
-    Type fidelity is the whole point (2026-11-07 "expected number, received
-    string"): the annotation drives BOTH the provider-facing tool schema
-    (``{"type": "number"}`` — an Any field drops the type and models emit
-    stringly-typed numbers) and pydantic's lax validation, which restores a
-    stringly value ("139.7449") to the declared type before the MCP server
-    sees it. Handles ``"type": ["number", "null"]`` and single-branch
-    ``anyOf``; anything ambiguous falls back to Any (pass-through, no
-    flattening).
-    """
-    if not isinstance(prop, dict):
-        return Any
-    t = prop.get("type")
-    if isinstance(t, list):  # union with null, e.g. ["number", "null"]
-        t = next((x for x in t if x != "null"), None)
-    if t is None:
-        any_of = prop.get("anyOf")
-        if isinstance(any_of, list):
-            branches = [a for a in any_of if isinstance(a, dict) and a.get("type") != "null"]
-            if len(branches) == 1:
-                return _schema_annotation(branches[0])
-        # A string enum with no explicit type still means string.
-        enum = prop.get("enum")
-        if isinstance(enum, list) and enum and all(isinstance(x, str) for x in enum):
-            return _STRING_FIELD
-        return Any
-    return _JSON_TYPE_ANNOTATIONS.get(t, Any)
-
-
-def _schema_to_model(name: str, schema: dict) -> type[BaseModel]:
-    """Convert a JSON schema dict into a pydantic model for LangChain tool args.
-
-    Field annotations come from the JSON schema's declared types via
-    ``_schema_annotation`` (see the 2026-11-07 incident notes there);
-    descriptions ride along so the provider schema keeps them. Anything
-    unrecognized stays Any — pass-through, never a blanket str that would
-    silently flatten types.
-    """
-    props = (schema or {}).get("properties", {}) or {}
-    required = set((schema or {}).get("required", []) or [])
-
-    fields: dict[str, Any] = {}
-    for k, v in props.items():
-        annotation = _schema_annotation(v)
-        description = v.get("description") if isinstance(v, dict) else None
-        if k in required:
-            fields[k] = (
-                (annotation, Field(..., description=description)) if description else (annotation, ...)
-            )
-        else:
-            fields[k] = (annotation, Field(default=None, description=description))
-
-    return create_model(f"{name}_Args", **fields)
-
-
-class MCPRegistry:
+class MCPRegistry(MCPAppsMixin):
     def __init__(self, config_path: Path | None = None) -> None:
         self.config_path = config_path or paths.mcp_config_path()
         self.servers: dict[str, MCPServerConfig] = {}
@@ -1058,117 +820,3 @@ class MCPRegistry:
         used by todo-provider readiness checks (mcp link)."""
         live = self._live.get(server_name)
         return [t.name for t in live.tools] if live else []
-
-    # ------------------------------------------------------------------ #
-    # MCP Apps（docs/mcp-apps-design.md §2）：ui:// resource 读取与 app
-    # 发起的工具回调。api/mcp_apps.py 是唯一消费方。
-    # ------------------------------------------------------------------ #
-
-    def _live_for(self, server_name: str) -> "_LiveServer | None":
-        """Resolve the CURRENT live session for a server.
-
-        语义与 _wrap_tool 的调用时解析一致（重连/reload 后旧 registry 实例
-        自动路由到 server_shared._mcp 的新连接）：优先 shared 当前 registry
-        的 _live，回退 self（单测、未挂 shared 的场景）。stdio/sse/http 同
-        一 ClientSession——read_resource/call_tool 都走它，没有传输分叉。
-        """
-        return _resolve_live(server_name) or self._live.get(server_name)
-
-    def find_tool_ui(self, server_name: str, graph_tool_name: str) -> dict[str, Any] | None:
-        """``_meta.ui`` of one tool, addressed by its GRAPH-facing name.
-
-        server 名是 mcp.json 的配置名，graph_tool_name 是图内全名
-        （``mcp_<prefix>_<tool>``）——API/前端只持有全名，逐一与 live.tools
-        的全名比对（naming.py 的 slug 化不可逆，不能剥前缀反解原始名）。
-        工具不存在 / 无 ui 块 / server 未连 → None。
-        """
-        live = self._live_for(server_name)
-        if live is None:
-            return None
-        for t in live.tools:
-            if _full_tool_name(server_name, t.name) == graph_tool_name:
-                return _tool_ui(t)
-        return None
-
-    def tools_with_ui(self) -> dict[str, dict[str, Any]]:
-        """轻量清单：graph 全名 → {server, tool, resourceUri, csp, permissions}。
-
-        前端「工具块要不要渲染 app 卡」的判定数据源（GET /api/mcp/tools-with-ui）。
-        只含会进 graph 的工具（_active_tools，disabled 的不出现）；ui 块缺
-        resourceUri 的不出现（没有可加载的 UI 就没有卡）。键序按全名排序，
-        双端 diff/缓存友好。
-        """
-        out: dict[str, dict[str, Any]] = {}
-        for name, live in self._live.items():
-            for t in live._active_tools():
-                ui = _tool_ui(t)
-                if not ui or not ui.get("resourceUri"):
-                    continue
-                full = _full_tool_name(name, t.name)
-                out[full] = {
-                    "server": name,
-                    "tool": full,
-                    "resourceUri": str(ui.get("resourceUri")),
-                    "csp": ui.get("csp"),
-                    "permissions": ui.get("permissions"),
-                }
-        return {k: out[k] for k in sorted(out)}
-
-    async def read_resource(self, server_name: str, uri: str) -> str:
-        """Read one resource of a server, contents joined into a string.
-
-        MCP Apps 的 ``ui://`` resource 是 HTML 文本；TextResourceContents 取
-        ``text``，BlobResourceContents（base64）解码为 UTF-8——blob 解码失败
-        按 ValueError 抛出（不静默给 app 半截 HTML）。空 contents 同样抛错
-        （前端拿到空字符串会渲染白卡，报错更诚实）。
-        """
-        import base64
-
-        live = self._live_for(server_name)
-        session = live.session if live else None
-        if session is None:
-            raise MCPNotConnectedError(f"mcp server '{server_name}' is not connected")
-        result = await session.read_resource(uri)
-        parts: list[str] = []
-        for c in getattr(result, "contents", None) or []:
-            text = getattr(c, "text", None)
-            if text is not None:
-                parts.append(str(text))
-                continue
-            blob = getattr(c, "blob", None)
-            if blob is not None:
-                try:
-                    parts.append(base64.b64decode(str(blob)).decode("utf-8"))
-                except (ValueError, UnicodeDecodeError) as e:
-                    raise ValueError(f"resource {uri}: blob is not UTF-8 text ({e})") from e
-        if not parts:
-            raise ValueError(f"resource {uri} returned no contents")
-        return "\n".join(parts)
-
-    async def call_tool(
-        self, server_name: str, tool_name: str, arguments: dict | None
-    ) -> dict[str, Any]:
-        """Call a tool over the CURRENT live session (app-initiated path).
-
-        与 _wrap_tool._arun 同一 ClientSession（_live_for 重连语义），但结果
-        以结构化 dict 返回：``content`` 是 _content_texts 的逐块列表（app 视
-        角不 join），``structured`` 透传 CallToolResult.structuredContent。
-        调用方（api/mcp_apps.py）负责权限判定——这里不做任何 policy 检查。
-        """
-        live = self._live_for(server_name)
-        session = live.session if live else None
-        if session is None:
-            raise MCPNotConnectedError(f"mcp server '{server_name}' is not connected")
-        result = await live._request_tool(session, tool_name, dict(arguments or {}))
-        texts = _content_texts(getattr(result, "content", None) or [])
-        structured = getattr(result, "structuredContent", None)
-        response = {"content": texts, "structured": structured}
-        if getattr(result, "isError", False):
-            response["isError"] = True
-        active = next((tool for tool in live._active_tools() if tool.name == tool_name), None)
-        if update := app_result(
-            server_name, _full_tool_name(server_name, tool_name), _tool_ui(active), result,
-            read_only=getattr(getattr(active, "annotations", None), "readOnlyHint", None) is True,
-        ):
-            response["mcpApp"] = update
-        return response

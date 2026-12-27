@@ -15,6 +15,7 @@
     "lint": "pnpm -r lint",
     "typecheck": "pnpm -r typecheck",
     "test": "bash packages/runtime/scripts/test.sh",
+    "test:quick": "bash packages/runtime/scripts/test.sh -q -n auto --maxprocesses=6 --dist loadgroup --max-worker-restart=0 --durations=10 tests/unit tests/api",
     "test:unit": "bash packages/runtime/scripts/test.sh -m unit",
     "test:e2e": "bash packages/runtime/scripts/test.sh -m e2e"
   },

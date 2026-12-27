@@ -1,0 +1,104 @@
+/* 自 globals.css 拆出的 code highlighting（hljs）主题 token 配色。
+   由 globals.css 顶部 @import 引入；选择器与声明原样搬移，未改样式。 */
+/* ---- code highlighting (hljs) — theme-aware token palette ---- */
+.hljs {
+  color: rgb(var(--txt));
+  background: transparent;
+}
+.hljs-comment,
+.hljs-quote {
+  color: rgb(var(--faint));
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-built_in,
+.hljs-deletion {
+  color: #bb9af7;
+}
+.hljs-string,
+.hljs-regexp,
+.hljs-addition {
+  color: #9ece6a;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-selector-class {
+  color: #ff9e64;
+}
+.hljs-title,
+.hljs-section,
+.hljs-selector-id {
+  color: #7aa2f7;
+}
+.hljs-title.class_,
+.hljs-class .hljs-title,
+.hljs-type {
+  color: #e0af68;
+}
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable,
+.hljs-property {
+  color: #73daca;
+}
+.hljs-meta,
+.hljs-doctag {
+  color: #565f89;
+}
+.hljs-tag,
+.hljs-name {
+  color: #f7768e;
+}
+.hljs-params {
+  color: rgb(var(--muted));
+}
+.hljs-emphasis {
+  font-style: italic;
+}
+.hljs-strong {
+  font-weight: 600;
+}
+
+html.light .hljs-keyword,
+html.light .hljs-selector-tag,
+html.light .hljs-built_in,
+html.light .hljs-deletion {
+  color: #8956d6;
+}
+html.light .hljs-string,
+html.light .hljs-regexp,
+html.light .hljs-addition {
+  color: #4e8a3c;
+}
+html.light .hljs-number,
+html.light .hljs-literal,
+html.light .hljs-selector-class {
+  color: #b0622a;
+}
+html.light .hljs-title,
+html.light .hljs-section,
+html.light .hljs-selector-id {
+  color: #2f6fd0;
+}
+html.light .hljs-title.class_,
+html.light .hljs-class .hljs-title,
+html.light .hljs-type {
+  color: #9a7422;
+}
+html.light .hljs-attr,
+html.light .hljs-attribute,
+html.light .hljs-variable,
+html.light .hljs-template-variable,
+html.light .hljs-property {
+  color: #1f8a80;
+}
+html.light .hljs-meta,
+html.light .hljs-doctag {
+  color: #8a8fa3;
+}
+html.light .hljs-tag,
+html.light .hljs-name {
+  color: #c24858;
+}

@@ -72,7 +72,10 @@ def build(out: Path) -> Path:
     cs.mkdir(exist_ok=True)
     (cs / "accessibility-tree.js").write_text(ns["ACCESSIBILITY_TREE_JS"])
     (cs / "page-bridge.js").write_text(ns["PAGE_BRIDGE_JS"])
-    for name in ("background.js", "popup.html", "popup.js", "manifest.json"):
+    # background.js 以 importScripts 加载 bg_*.js（同一 service worker 全局
+    # 作用域），构建产物必须一并拷贝，否则 Chrome 加载扩展报缺文件。
+    for name in ("background.js", "bg_relay.js", "bg_bridge.js", "bg_tools.js",
+                 "popup.html", "popup.js", "manifest.json"):
         shutil.copy2(SRC / name, out / name)
     shutil.copy2(SRC / "content-scripts" / "visual-indicator.js",
                  cs / "visual-indicator.js")

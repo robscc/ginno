@@ -5,14 +5,11 @@
 // 不能直接 import——这里从源码提取 nextReconnectDelayMs 及常量定义求值,
 // 源码级钉住:①指数退避 1s→…→60s 封顶 ②±20% 抖动 ③让位档位(attempt=5)
 // 意味着 ≥32s 的让位间隔。函数或常量被误删/改坏,本测试转红。
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { readBackgroundSource } from "./test-support.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const src = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "src", "background.js"), "utf8");
+const src = readBackgroundSource();
 
 function extract(name) {
   const consts = src.match(/^const (RECONNECT_\w+|STABLE_CONN_S) = .*$/gm) || [];

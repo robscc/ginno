@@ -14,7 +14,7 @@ const FOOTER = read("./SidebarFooter.tsx");
 const FOOTER_CSS = read("./SidebarFooter.module.css");
 const SEARCH_CSS = read("./SidebarSearchRow.module.css");
 const TOPBAR = read("./TopBar.tsx");
-const SHELL = read("./AppShell.tsx");
+const SHELL = [read("./AppShell.tsx"), read("./useShellShortcuts.ts")].join("\n");
 
 /** 去掉 JSX 注释后再数：注释里的示例不算入口。 */
 const strip = (src: string) => src.replace(/\{\/\*[\s\S]*?\*\/\}/g, "").replace(/\/\*[\s\S]*?\*\//g, "");

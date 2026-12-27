@@ -1,3 +1,7 @@
+@import "./globals-hljs.css";
+@import "./globals-keyframes.css";
+@import "./globals-select.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -210,167 +214,8 @@ body {
   }
 }
 
-/* ---- 原生 select 全站统一外观：去掉 OS 默认箭头，换中灰 chevron；
-     弹层配色由 :root 的 color-scheme 跟随明暗主题。箭头色用中间灰，
-     两种主题底色上都可读；focus 态换成品牌紫。 ---- */
-select:not([multiple]) {
-  appearance: none;
-  -webkit-appearance: none;
-  cursor: pointer;
-  /* 保证箭头不压文字：右内边距统一（!important 压过各处 px-* 工具类） */
-  padding-right: 1.9rem !important;
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b8b96' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.55rem center;
-  background-size: 0.7rem;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
-}
-select:not([multiple]):hover {
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c5c5cf' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-select:not([multiple]):focus-visible {
-  outline: none;
-  background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b5cf6' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-}
-select:not([multiple]):disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-/* 非 macOS 引擎的弹层底色兜底（macOS WKWebView 原生弹层跟随 color-scheme） */
-select option {
-  background: rgb(var(--card));
-  color: rgb(var(--txt));
-}
-/* .field 系 select 的交互强化（hover 提边、focus 描边与 chevron 同步） */
-select.field:hover {
-  border-color: rgb(var(--line2));
-}
-select.field:focus {
-  border-color: #6d5bd0;
-}
-
-/* ---- code highlighting (hljs) — theme-aware token palette ---- */
-.hljs {
-  color: rgb(var(--txt));
-  background: transparent;
-}
-.hljs-comment,
-.hljs-quote {
-  color: rgb(var(--faint));
-  font-style: italic;
-}
-.hljs-keyword,
-.hljs-selector-tag,
-.hljs-built_in,
-.hljs-deletion {
-  color: #bb9af7;
-}
-.hljs-string,
-.hljs-regexp,
-.hljs-addition {
-  color: #9ece6a;
-}
-.hljs-number,
-.hljs-literal,
-.hljs-selector-class {
-  color: #ff9e64;
-}
-.hljs-title,
-.hljs-section,
-.hljs-selector-id {
-  color: #7aa2f7;
-}
-.hljs-title.class_,
-.hljs-class .hljs-title,
-.hljs-type {
-  color: #e0af68;
-}
-.hljs-attr,
-.hljs-attribute,
-.hljs-variable,
-.hljs-template-variable,
-.hljs-property {
-  color: #73daca;
-}
-.hljs-meta,
-.hljs-doctag {
-  color: #565f89;
-}
-.hljs-tag,
-.hljs-name {
-  color: #f7768e;
-}
-.hljs-params {
-  color: rgb(var(--muted));
-}
-.hljs-emphasis {
-  font-style: italic;
-}
-.hljs-strong {
-  font-weight: 600;
-}
-
-html.light .hljs-keyword,
-html.light .hljs-selector-tag,
-html.light .hljs-built_in,
-html.light .hljs-deletion {
-  color: #8956d6;
-}
-html.light .hljs-string,
-html.light .hljs-regexp,
-html.light .hljs-addition {
-  color: #4e8a3c;
-}
-html.light .hljs-number,
-html.light .hljs-literal,
-html.light .hljs-selector-class {
-  color: #b0622a;
-}
-html.light .hljs-title,
-html.light .hljs-section,
-html.light .hljs-selector-id {
-  color: #2f6fd0;
-}
-html.light .hljs-title.class_,
-html.light .hljs-class .hljs-title,
-html.light .hljs-type {
-  color: #9a7422;
-}
-html.light .hljs-attr,
-html.light .hljs-attribute,
-html.light .hljs-variable,
-html.light .hljs-template-variable,
-html.light .hljs-property {
-  color: #1f8a80;
-}
-html.light .hljs-meta,
-html.light .hljs-doctag {
-  color: #8a8fa3;
-}
-html.light .hljs-tag,
-html.light .hljs-name {
-  color: #c24858;
-}
 
 /* ---- lightbox entrance ---- */
-@keyframes ginno-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@keyframes ginno-zoom-in {
-  from {
-    opacity: 0;
-    transform: scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
 .lightbox-in {
   animation: ginno-fade-in 0.15s ease-out;
 }
@@ -379,16 +224,6 @@ html.light .hljs-name {
 }
 
 /* artifact metadata inspector popover */
-@keyframes ginno-pop-left {
-  from {
-    opacity: 0;
-    transform: translateX(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-  }
-}
 .meta-pop-in {
   animation: ginno-pop-left 0.16s ease-out;
 }
@@ -403,73 +238,22 @@ html.light .hljs-name {
 }
 
 /* Success: green ring fading out (button-level confirmation). */
-@keyframes ginno-success-flash {
-  0% {
-    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55);
-  }
-  100% {
-    box-shadow: 0 0 0 10px rgba(34, 197, 94, 0);
-  }
-}
 .anim-success-flash {
   animation: ginno-success-flash 0.6s ease-out;
 }
 
 /* Failure: horizontal shake + inline message (never fail silently again). */
-@keyframes ginno-shake {
-  0%,
-  100% {
-    transform: translateX(0);
-  }
-  20% {
-    transform: translateX(-4px);
-  }
-  40% {
-    transform: translateX(4px);
-  }
-  60% {
-    transform: translateX(-3px);
-  }
-  80% {
-    transform: translateX(2px);
-  }
-}
 .anim-shake {
   animation: ginno-shake 0.4s cubic-bezier(0.36, 0.07, 0.19, 0.97);
 }
 
 /* New run card entrance: slide up + violet pulse ×2 (run.bind / trigger / retry). */
-@keyframes ginno-devswap-in {
-  from { opacity: 0; transform: translateY(8px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
-}
 .animate-devswap-in {
   animation: ginno-devswap-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-@keyframes ginno-slide-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 .anim-slide-in {
   animation: ginno-slide-in 0.25s ease-out;
-}
-@keyframes ginno-pulse-ring {
-  0% {
-    box-shadow: 0 0 0 0 rgba(139, 92, 246, 0.45);
-  }
-  70% {
-    box-shadow: 0 0 0 8px rgba(139, 92, 246, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(139, 92, 246, 0);
-  }
 }
 .anim-pulse-ring {
   animation: ginno-pulse-ring 1.2s ease-out 2;
@@ -479,11 +263,6 @@ html.light .hljs-name {
    侧栏 running 会话左边缘条：流动彩虹竖条取代静态青色脉冲条（用户选定方案
    01）。彩虹色谱主题无关——暗底鲜亮、白底 crisp；reduced-motion 降级回
    --st-running 静态语义色（见下方 prefers-reduced-motion 块）。 */
-@keyframes ginno-rainbow-edge {
-  to {
-    background-position: 0 300%;
-  }
-}
 .running-rainbow-edge {
   background-image: linear-gradient(
     180deg,
@@ -543,9 +322,6 @@ html.light [data-operation-state="interrupted"] {
     animation: ginno-operation-edge-flow 4.8s linear infinite;
   }
 }
-@keyframes ginno-operation-edge-flow {
-  to { background-position: 0 200%; }
-}
 
 /* ---- Running rainbow dot / badge（彩虹=running；TopBar 点 + 后台任务徽标，
    与 running-rainbow-edge 同色谱。2026-11-19 补提交：PR #228 只带了 tsx
@@ -563,9 +339,6 @@ html.light [data-operation-state="interrupted"] {
   );
   animation: ginno-rainbow-spin 2.4s linear infinite;
 }
-@keyframes ginno-rainbow-spin {
-  to { transform: rotate(360deg); }
-}
 .running-rainbow-badge {
   background-image: linear-gradient(
     90deg,
@@ -573,9 +346,6 @@ html.light [data-operation-state="interrupted"] {
   );
   background-size: 300% 100%;
   animation: ginno-rainbow-flow 2.4s linear infinite;
-}
-@keyframes ginno-rainbow-flow {
-  to { background-position: 300% 0; }
 }
 
 /* ---- 方案 E running 指示（2026-11-19 用户选定）：9px 旋转彩虹核心 +
@@ -613,11 +383,6 @@ html.light [data-operation-state="interrupted"] {
   border: 1.5px solid #5856d6;
   animation: ginno-pulse-ring 1.8s ease-out infinite;
 }
-@keyframes ginno-pulse-ring {
-  0% { transform: scale(0.55); opacity: 0; }
-  40% { opacity: 0.9; }
-  100% { transform: scale(1.6); opacity: 0; }
-}
 
 /* Each segment represents one confirmed stage. Only the current stage moves. */
 .compaction-progress-track {
@@ -648,10 +413,6 @@ html.light [data-operation-state="interrupted"] {
   transform-origin: left;
   animation: none;
   transition: transform 450ms ease-out;
-}
-@keyframes ginno-compaction-glide {
-  0%, 12% { transform: translateX(0); }
-  88%, 100% { transform: translateX(233%); }
 }
 @media (prefers-reduced-motion: reduce) {
   .compaction-progress-track[data-compaction-track="active"]::after { animation: none; transition: none; }
@@ -709,14 +470,6 @@ html.light .session-compaction-roller {
   border-radius: 50%;
   background: currentColor;
 }
-@keyframes ginno-compaction-wheel {
-  0%, 100% { transform: none; }
-  49%, 67% { transform: translateX(5.3px) rotate(240deg); }
-}
-@keyframes ginno-compaction-paper {
-  0%, 100% { transform: none; }
-  49%, 67% { transform: scaleX(0); opacity: 0; }
-}
 
 /* Only the current session's TopBar hand waves. */
 .topbar-session-activity .session-activity-hand {
@@ -728,11 +481,6 @@ html.light .topbar-session-activity .session-activity-hand {
 .topbar-session-activity .session-activity-hand svg {
   transform-origin: 50% 84%;
   animation: ginno-waiting-hand-wave 2.85s ease-in-out infinite;
-}
-@keyframes ginno-waiting-hand-wave {
-  0%, 24%, 100% { transform: rotate(0); }
-  5%, 15% { transform: rotate(-17deg); }
-  10%, 20% { transform: rotate(17deg); }
 }
 @media (prefers-reduced-motion: reduce) {
   .session-compaction-roller .paper,
@@ -784,23 +532,8 @@ html.light .topbar-session-activity .session-activity-hand {
   animation: todo-rainbow-flash 0.55s ease-out 1 forwards;
   pointer-events: none;
 }
-@keyframes todo-rainbow-flash {
-  0% { opacity: 0; transform: scale(0.6); }
-  25% { opacity: 1; transform: scale(1); }
-  100% { opacity: 0; transform: scale(1.5); }
-}
 
 /* ---- TTFT waiting indicator animations ---- */
-@keyframes ginno-wave {
-  0%, 60%, 100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  30% {
-    transform: translateY(-6px);
-    opacity: 1;
-  }
-}
 .animate-wave {
   animation: ginno-wave 1.2s ease-in-out infinite;
 }
@@ -809,42 +542,14 @@ html.light .topbar-session-activity .session-activity-hand {
    wave dots——「仍在监听」隐喻更贴「等待下一轮」语义。环由组件内两个
    span 挂本类，颜色/延迟走内联（多场景复用）；reduced-motion 下环静止
    隐藏，只留核点（与彩虹边缘条同款降级纪律）。 */
-@keyframes ginno-sonar {
-  0% {
-    transform: scale(0.6);
-    opacity: 0.8;
-  }
-  80%, 100% {
-    transform: scale(2.6);
-    opacity: 0;
-  }
-}
 .ginno-sonar-ring {
   animation: ginno-sonar 2s cubic-bezier(0, 0.55, 0.45, 1) infinite;
 }
 
-@keyframes ginno-fade-in-text {
-  from {
-    opacity: 0;
-    transform: translateY(2px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 .animate-fade-in {
   animation: ginno-fade-in-text 0.3s ease-out;
 }
 
-@keyframes ginno-pulse-subtle {
-  0%, 100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.85;
-  }
-}
 .animate-pulse-subtle {
   animation: ginno-pulse-subtle 2s ease-in-out infinite;
 }
@@ -906,17 +611,6 @@ html.light .topbar-session-activity .session-activity-hand {
 
 /* Pill "needs confirmation" bounce — plays once per status transition to
    orange (permission.request) so the pill draws the eye without looping. */
-@keyframes ginno-pill-bounce {
-  0%, 100% {
-    transform: translateY(0);
-  }
-  30% {
-    transform: translateY(-6px);
-  }
-  60% {
-    transform: translateY(-3px);
-  }
-}
 .pin-bounce {
   animation: ginno-pill-bounce 0.6s ease 1;
 }
@@ -943,15 +637,9 @@ html.pin-window body {
 .ginno-duck .gd-hue {
   animation: ginno-duck-hue 5s linear infinite;
 }
-@keyframes ginno-duck-hue {
-  to { filter: hue-rotate(360deg); }
-}
 .ginno-duck .gd-roll {
   animation: ginno-duck-roll 1.6s linear infinite;
   transform-origin: 12px 12px;
-}
-@keyframes ginno-duck-roll {
-  to { transform: rotate(360deg); }
 }
 .ginno-duck .gd-ripple {
   transform-origin: 12px 20px;
@@ -960,34 +648,17 @@ html.pin-window body {
 .ginno-duck .gd-r2 { animation: ginno-duck-ripple 1.2s ease-out infinite 0.6s; }
 .ginno-duck .gd-fr1 { animation: ginno-duck-ripple 2.4s ease-out infinite; }
 .ginno-duck .gd-fr2 { animation: ginno-duck-ripple 2.4s ease-out infinite 1.2s; }
-@keyframes ginno-duck-ripple {
-  0% { transform: scale(0.35); opacity: 0.9; }
-  75% { transform: scale(1.15); opacity: 0; }
-  100% { opacity: 0; }
-}
 .ginno-duck .gd-sway {
   animation: ginno-duck-sway 2.4s ease-in-out infinite;
   transform-origin: 12px 19px;
-}
-@keyframes ginno-duck-sway {
-  0%, 100% { transform: rotate(-2.5deg); }
-  50% { transform: rotate(2.5deg); }
 }
 .ginno-duck .gd-badge {
   animation: ginno-duck-badge 2.4s ease-in-out infinite;
   transform-origin: 18px 5.5px;
 }
-@keyframes ginno-duck-badge {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.18); }
-}
 .ginno-duck .gd-float {
   animation: ginno-duck-float 3s ease-in-out infinite;
   transform-origin: 12px 12px;
-}
-@keyframes ginno-duck-float {
-  0%, 100% { transform: rotate(178deg) translateY(0); }
-  50% { transform: rotate(182deg) translateY(-1.6px); }
 }
 /* 空闲态治理（2026-11-15 性能审计）：终态/停车态鸭静态化配套——翻肚姿态
    静态 transform、水波静态淡环。无限动画只留给真 running 桶。 */
@@ -1001,10 +672,6 @@ html.pin-window body {
 
 /* 有限 pulse：提示性徽标闪 3 次后静态常驻，替代 infinite animate-pulse——
    空闲态无限动画会逐帧驱动 WebKit style+layout+composite（sample 实锤）。 */
-@keyframes ginno-pulse-finite {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .45; }
-}
 .animate-pulse-finite {
   animation: ginno-pulse-finite 1.6s ease-in-out 3;
 }
@@ -1116,10 +783,6 @@ body.ginno-card-dragging * {
     user-select: none;
     animation: stream-caret-breathe 1.4s ease-in-out infinite alternate;
   }
-}
-@keyframes stream-caret-breathe {
-  from { opacity: 0.9; }
-  to { opacity: 0.45; }
 }
 
 /* Cmd+F 会话内搜索（session-find-bar-design §5.2）——CSS Custom Highlight API */

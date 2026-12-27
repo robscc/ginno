@@ -26,10 +26,10 @@ const COMPOSER = readFileSync(
   fileURLToPath(new URL("./Composer.tsx", import.meta.url)),
   "utf8",
 );
-const STREAM = readFileSync(
-  fileURLToPath(new URL("../ChatStream.tsx", import.meta.url)),
-  "utf8",
-);
+const STREAM = [
+  readFileSync(fileURLToPath(new URL("../ChatStream.tsx", import.meta.url)), "utf8"),
+  readFileSync(fileURLToPath(new URL("./composerMenu.ts", import.meta.url)), "utf8"),
+].join("\n");
 const CODE = readFileSync(
   fileURLToPath(new URL("../../right/code/CodePanel.tsx", import.meta.url)),
   "utf8",

@@ -20,24 +20,12 @@ import type { CodeModeApprovalTarget } from "./codeModeApproval";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import type { CompactionActivity, SessionCompaction } from "./compactionState";
-import {
-  listLastwordsPending,
-  listRunning,
-  openSessionSocket,
-  openSocket,
-  wsActivityUrl,
-} from "@/lib/runtime";
 import { pendingInteraction, protectedContent, SessionResourceManager, type MemoryProtection, type ResourceProbe } from "@/lib/sessionResources";
-import { pushNotice } from "@/lib/notice";
 import { useGinno } from "@/lib/store";
 import { useSteerQueue } from "@/lib/steerQueue";
-import { FIND_HISTORY_CHANGED } from "@/lib/sessionFindCache";
-import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
-import { trackReasoningSummaries } from "@/lib/reasoningSummaryStream";
-import { pruneMentions, type ResolvedMention } from "@/components/chat/commandMenu";
-import { useEventI18nText, type Block } from "@/components/chat/blocks";
+import { type ResolvedMention } from "@/components/chat/commandMenu";
+import { useEventI18nText } from "@/components/chat/blocks";
 import { registerModPanePressSender } from "@/components/chat/mod/paneBus";
-import { resyncDevSwapRun } from "@/lib/devswap/bus";
 import {
   getDevSwapRun,
   markDevSwapResultDelivered,
@@ -56,7 +44,6 @@ import {
   type ChatMsg,
   type FileAttachment,
   type PermissionPrompt,
-  closePendingBlocks,
   type SendPayload,
   type VersionPropose,
 } from "./streamCore";
@@ -74,7 +61,7 @@ import {
   reconcileTurnFromHistory as reconcileTurnFromHistoryImpl,
 } from "./engine/connect";
 import {
-  appendLiveHistory, mergeLiveTurn, mergeSettledHistory, historyFailure, HISTORY_LOADING, HISTORY_READY, readHistory,
+  appendLiveHistory, HISTORY_LOADING, HISTORY_READY, readHistory,
   type HistoryLoadStatus, type HistoryReadOptions, type HistoryState,
 } from "./engine/history";
 import {
@@ -110,14 +97,13 @@ import {
   sendModUiPress as sendModUiPressImpl,
   sendModUiAnswer as sendModUiAnswerImpl,
 } from "./engine/actions";
+import { createOpenSessionSocketNow } from "./engine/socketOpen";
+import { createSessionHistoryOps } from "./engine/sessionHistory";
+import { useActivityChannel } from "./engine/activityChannel";
+import { saveTabText } from "./engine/tabText";
+import { useSessionDraftSwitch } from "./engine/sessionSwitch";
 import { btwClearSession } from "./btwStore";
 import { cancelBtw as cancelBtwImpl, sendBtw as sendBtwImpl } from "./engine/btwActions";
-
-const SESSION_ACTIVITY_EVENTS = new Set([
-  "turn.state", "turn.start", "turn.stopped", "message.end", "error",
-  "user.question", "permission.request", "version.propose",
-  "goal.updated", "goal.cleared", "goal.archived",
-]);
 
 export interface EngineDeps {
   g: ReturnType<typeof useGinno>;
@@ -182,21 +168,6 @@ export interface EngineDeps {
 // Draft slot id for the session-less landing view (ChatStream 共用：上传完成的
 // 文件回执要按 slot 归还，不能串会话）。
 export const HOME_SLOT = "__home__";
-
-// Limit persistence to the current tab and existing personal session. No attachment
-// bytes, directory grants, or routing targets go into web storage.
-function saveTabText(id: string, text: string) {
-  try {
-    const key = `ginno.unsent.v1:${id}`;
-    if (text) sessionStorage.setItem(key, text);
-    else sessionStorage.removeItem(key);
-  } catch { /* Quota or storage disabled: in-memory drafts still work. */ }
-}
-
-function readTabText(id: string): string {
-  try { return sessionStorage.getItem(`ginno.unsent.v1:${id}`) ?? ""; }
-  catch { return ""; }
-}
 
 /** 首页草稿槽 id：未选人 = HOME_SLOT；从某人名下进入 = 按人隔离的槽。 */
 export function draftSlotOf(agentId: string | null | undefined): string {
@@ -689,300 +660,26 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [g.sessions, sessionId, resources]);
 
-  // Single lightweight global activity channel: reaches dormant sessions even
-  // when they have no per-session socket. Durable fallback: /api/running poll.
-  useEffect(() => {
-    let alive = true;
-    let ws: WebSocket | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    let hadOpened = false;
-    const socketOpen = (sid: string) => socketsRef.current[sid]?.readyState === WebSocket.OPEN;
+  // 会话历史操作（实现见 ./engine/sessionHistory.ts）。
+  const {
+    loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, warmSessionHistory, retryInitialHistory,
+  } = createSessionHistoryOps({
+    ctx, missingSessionsRef, resourcesRef, resources, appendDevSwapResult, dropAbsorbedSteers,
+    getCurrentCtx: () => currentCtx.current,
+  });
 
-    const announceSettled = (sid: string, hintId: string) => {
-      if (sid === activeSidRef.current) return;
-      ctx.g.markSessionUnread(sid);
-      pushNotice("info", i18nRef.current.tr("notify.replyCompleted"), {
-        dedupeKey: `session-activity:${sid}:${hintId}`,
-        actionMeta: { kind: "session", id: sid },
-      });
-    };
+  // 全局活动通道（实现见 ./engine/activityChannel.ts）。
+  useActivityChannel({
+    ctx, resources, coldActivity, activitySnapshotRef, runningTasks, refreshSessionHistory,
+    getCurrentCtx: () => currentCtx.current,
+  });
 
-    const handleHint = (msg: {
-      event?: string; frame_session?: string; activity_event?: string;
-      hint_id?: string; turn_id?: string; status?: string;
-    }) => {
-      if (!alive || msg.event !== "session.activity.hint") return;
-      const sid = msg.frame_session;
-      const kind = msg.activity_event ?? "";
-      if (!sid || resources.isPurged(sid)) return;
-      if (!resources.hasSession(sid)) {
-        // A session created by another client can precede its list entry.
-        void currentCtx.current.g.reloadSessions();
-        return;
-      }
-      const terminal = ["session.settled", "message.end", "turn.stopped", "error", "linked.done", "task.finished"].includes(kind) ||
-        (kind === "subagent.status" && (msg.status === "done" || msg.status === "failed"));
-      if (socketOpen(sid) && !coldActivity.current.has(sid)) return;
-      if (!terminal) coldActivity.current.add(sid);
-      if (!socketOpen(sid)) resources.requestWake(sid, { connection: true, history: !terminal });
-      if (terminal) {
-        coldActivity.current.delete(sid);
-        refreshSessionHistory(sid);
-        announceSettled(sid, msg.turn_id ?? msg.hint_id ?? kind);
-      } else if (["permission.request", "user.question", "version.propose", "worker.pending_questions"].includes(kind)) {
-        ctx.g.markSessionUnread(sid);
-        window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
-      }
-    };
-
-    let polling = false;
-    const reconcileRunning = async () => {
-      if (polling) return;
-      polling = true;
-      try {
-        const r = await listRunning();
-        if (!alive || r.ok === false || !Array.isArray(r.sessions)) return;
-        if (Array.isArray(r.tasks)) runningTasks.current = new Set(r.tasks.map(t => t.id));
-        const running = new Set([...r.sessions.map(x => x.id), ...(r.compacting ?? [])]);
-        const waiting = new Set((r.waiting ?? []).map(x => x.id));
-        const prev = activitySnapshotRef.current;
-        activitySnapshotRef.current = { running, waiting };
-        for (const sid of new Set([...running, ...waiting])) {
-          if (resources.isPurged(sid) || !resources.hasSession(sid)) continue;
-          if (!socketOpen(sid) && (resources.isAsleep(sid) || (!prev.running.has(sid) && !prev.waiting.has(sid)))) {
-            coldActivity.current.add(sid);
-            resources.requestWake(sid, { connection: true, history: true });
-          }
-        }
-        for (const sid of new Set([...prev.running, ...prev.waiting])) {
-          if (running.has(sid) || waiting.has(sid) || resources.isPurged(sid) || !resources.hasSession(sid)) continue;
-          if (coldActivity.current.delete(sid) || !socketOpen(sid)) {
-            refreshSessionHistory(sid);
-            announceSettled(sid, `poll-${Date.now()}`);
-          }
-          resources.noteActivity(sid);
-        }
-      } catch { /* retry on the next poll */ }
-      finally { polling = false; }
-    };
-
-    const open = () => {
-      try {
-        ws = openSocket(wsActivityUrl());
-        ws.onopen = () => {
-          if (!alive) return;
-          if (hadOpened) {
-            resources.onTransportReset();
-            void currentCtx.current.g.reloadSessions();
-          }
-          hadOpened = true;
-          void reconcileRunning();
-        };
-        ws.onmessage = (e) => {
-          try { handleHint(JSON.parse(e.data)); } catch { /* ignore malformed */ }
-        };
-        ws.onclose = () => {
-          if (!alive) return;
-          retry = setTimeout(open, 2000);
-        };
-        ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
-      } catch { retry = setTimeout(open, 2000); }
-    };
-    open();
-    const poll = setInterval(() => { resources.checkIdle(); void reconcileRunning(); }, 10000);
-    const onActivity = () => { void reconcileRunning(); };
-    window.addEventListener(SESSION_ACTIVITY_CHANGED, onActivity);
-    return () => {
-      alive = false;
-      clearInterval(poll);
-      if (retry) clearTimeout(retry);
-      window.removeEventListener(SESSION_ACTIVITY_CHANGED, onActivity);
-      if (ws) { ws.onclose = null; try { ws.close(); } catch { /* ignore */ } }
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resources]);
-
-  // Open (or reuse) a per-session WebSocket. Sockets stay open when the user
-  // switches sessions while the session is protected; ordinary idle sessions
-  // are actively slept by the resource manager after 60s.
-  function openSessionSocketNow(sid: string) {
-    if (missingSessionsRef.current.has(sid) || resourcesRef.current?.isPurged(sid)) return;
-    const existing = socketsRef.current[sid];
-    if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) return;
-    if (reconnTimerRef.current[sid]) { clearTimeout(reconnTimerRef.current[sid]!); reconnTimerRef.current[sid] = null; }
-    const generation = (socketGenRef.current[sid] = (socketGenRef.current[sid] ?? 0) + 1);
-    statusRef.current[sid] = "connecting";
-    syncDisplay(sid);
-    const sock = openSessionSocket(sid);
-    const acceptSummaryFrame = trackReasoningSummaries((frame) => sock.send(JSON.stringify(frame)));
-    socketsRef.current[sid] = sock;
-    // socket-ready promise: lazy creation (home → first send) must be able to
-    // await the socket instead of racing it into a "连接未就绪" failed bubble.
-    armSocketReady(sid);
-    sock.onopen = () => {
-      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
-      socketReadyRef.current[sid]?.resolve();
-      g.setConnected(true);
-      statusRef.current[sid] = "live";
-      resourcesRef.current?.noteSocketConnected(sid);
-      if (lastSeenRef.current[sid]) void g.reloadProviders();
-      lastSeenRef.current[sid] = Date.now();
-      try {
-        probeSeqRef.current[sid] = ++ioSeqRef.current;
-        sock.send(JSON.stringify({ type: "turn_state", include_context_activity: true }));
-      } catch { /* ignore */ }
-      void resyncDevSwapRun();
-      void (async () => {
-        try {
-          const r = await listLastwordsPending();
-          if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
-          for (const it of r?.pending ?? []) {
-            if (!it?.session_id) continue;
-            handle(sid, { event: "runtime.lastwords_pending", ...it });
-          }
-          for (const receipt of r?.recent ?? []) {
-            handle(sid, { event: "runtime.lastwords_status", ...receipt });
-          }
-        } catch {
-          /* 拉取失败不拦连接：真实广播若到达仍能弹卡 */
-        }
-      })();
-      if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid]) {
-        if (reconcileTimerRef.current[sid]) clearTimeout(reconcileTimerRef.current[sid]!);
-        reconcileTimerRef.current[sid] = setTimeout(() => {
-          if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
-          reconcileTimerRef.current[sid] = null;
-          if (liveBySessionRef.current[sid]) abandonLiveTurn(sid);
-        }, 6000);
-      }
-      syncDisplay(sid);
-      if (pingTimerRef.current[sid]) { clearInterval(pingTimerRef.current[sid]!); pingTimerRef.current[sid] = null; }
-      if (watchTimerRef.current[sid]) { clearInterval(watchTimerRef.current[sid]!); watchTimerRef.current[sid] = null; }
-      pingTimerRef.current[sid] = setInterval(() => {
-        if (socketGenRef.current[sid] !== generation) return;
-        const s = socketsRef.current[sid];
-        if (s?.readyState === WebSocket.OPEN) {
-          try { s.send(JSON.stringify({ type: "ping" })); } catch { /* ignore */ }
-        }
-      }, 20000);
-      watchTimerRef.current[sid] = setInterval(() => {
-        if (socketGenRef.current[sid] !== generation) return;
-        if (Date.now() - (lastSeenRef.current[sid] ?? Date.now()) > 45000) {
-          try { socketsRef.current[sid]?.close(); } catch { /* ignore */ }
-        }
-        if (liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || compactionRef.current[sid]) {
-          const s = socketsRef.current[sid];
-          if (s?.readyState === WebSocket.OPEN) {
-            try {
-              probeSeqRef.current[sid] = ++ioSeqRef.current;
-              s.send(JSON.stringify({ type: "turn_state", include_reasoning_summaries: false,
-                include_context_activity: !!compactionRef.current[sid] }));
-            } catch { /* ignore */ }
-          }
-        }
-      }, 10000);
-    };
-    sock.onmessage = (e) => {
-      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
-      if (resourcesRef.current?.isPurged(sid)) return;
-      lastSeenRef.current[sid] = Date.now();
-      try {
-        const ev = JSON.parse(e.data) as {
-          event: string; frame_session?: string; stage?: string; code?: string; turn_id?: string;
-          compaction_outcome?: string;
-        };
-        if (ev.frame_session && sid && ev.frame_session !== sid) {
-          console.warn(
-            `[ginno] dropped cross-session frame event=${ev.event} frame_session=${ev.frame_session} socket_session=${sid}`,
-          );
-          try {
-            sock.send(JSON.stringify({
-              type: "client_diag",
-              diag_kind: "frame_owner_mismatch",
-              detail: { event: ev.event, frame_session: ev.frame_session, socket_session: sid },
-            }));
-          } catch { /* socket may be closing */ }
-          return;
-        }
-        if (ev.event === "error" && ev.code === "session_not_found" && ev.frame_session === sid) {
-          missingSessionsRef.current.add(sid);
-          statusRef.current[sid] = "offline";
-          if (reconcileTimerRef.current[sid]) clearTimeout(reconcileTimerRef.current[sid]!);
-          reconcileTimerRef.current[sid] = null;
-          socketReadyRef.current[sid]?.reject(new Error("session not found"));
-          permsRef.current[sid] = null;
-          proposeRef.current[sid] = null;
-          serverRunningRef.current[sid] = false;
-          compactionRef.current[sid] = null;
-          if (!currentCtx.current.onSessionMissing(sid, sock, ev.turn_id)) {
-            const live = liveBySessionRef.current[sid];
-            storeRef.current[sid] = (storeRef.current[sid] ?? [])
-              .filter((m) => m.id !== live || m.blocks.length > 0)
-              .map((m) => m.id === live ? { ...m, blocks: closePendingBlocks(m.blocks) } : m);
-            abandonLiveTurn(sid);
-            if (curSessionIdRef.current === sid) showComposerHint(i18nRef.current.tr("sendFailed.sessionMissing"));
-          }
-          sock.close();
-          syncDisplay(sid);
-          return;
-        }
-        if (ev.event === "session.activity.changed") {
-          window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
-          return;
-        }
-        if (!acceptSummaryFrame(ev)) return;
-        const changesHistory = ["message.end", "turn.stopped", "error", "history.cleared",
-          "context.microcompacted", "context.compacted"].includes(ev.event) ||
-          (ev.event === "notice" && ev.compaction_outcome === "saved");
-        const revision = changesHistory ? historyRef.current.get(sid)?.page?.revision : undefined;
-        handle(sid, ev);
-        if (["message.end", "turn.stopped", "error"].includes(ev.event)) {
-          coldActivity.current.delete(sid);
-          if (ev.event === "message.end" && curSessionIdRef.current !== sid) confirmBackgroundRows(sid);
-        }
-        if (SESSION_ACTIVITY_EVENTS.has(ev.event) ||
-            (ev.event === "context.compacting" && ev.stage !== "writing") ||
-            changesHistory) {
-          resourcesRef.current?.noteActivity(sid);
-          window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
-        }
-        if (changesHistory) {
-          void Promise.resolve(historyRef.current.get(sid)?.pending).then(() => {
-            if (socketGenRef.current[sid] !== generation) return;
-            if (historyRef.current.get(sid)?.page?.revision === revision) {
-              window.dispatchEvent(new CustomEvent(FIND_HISTORY_CHANGED, { detail: sid }));
-            }
-          });
-        }
-      } catch { /* ignore */ }
-    };
-    sock.onerror = () => {
-      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
-      socketReadyRef.current[sid]?.reject(new Error("socket error"));
-      try { sock.close(); } catch { /* ignore */ }
-    };
-    sock.onclose = () => {
-      // A stale socket's late close must never clear the successor's timers
-      // or schedule a duplicate reconnect (07E).
-      if (socketGenRef.current[sid] !== generation) return;
-      clearSessionTimers(sid);
-      if (socketsRef.current[sid] !== sock) return;
-      socketReadyRef.current[sid]?.reject(new Error("socket closed"));
-      delete socketsRef.current[sid];
-      if (missingSessionsRef.current.has(sid)) return;
-      const mgr = resourcesRef.current;
-      if (!mgr || mgr.isPurged(sid) || mgr.isAsleep(sid)) {
-        statusRef.current[sid] = "offline";
-        if (curSessionIdRef.current === sid) syncDisplay(sid);
-        return;
-      }
-      statusRef.current[sid] = "reconnecting";
-      syncDisplay(sid);
-      // Abnormal close only: the manager decides between idle sleep and a
-      // batched, exponential-backoff reconnect for necessary sessions.
-      mgr.noteDisconnect(sid);
-    };
-  }
+  // Open (or reuse) a per-session WebSocket（实现见 ./engine/socketOpen.ts）。
+  const openSessionSocketNow = createOpenSessionSocketNow({
+    ctx, missingSessionsRef, resourcesRef, socketGenRef, coldActivity,
+    handle, abandonLiveTurn, armSocketReady, confirmBackgroundRows, showComposerHint,
+    clearSessionTimers, getCurrentCtx: () => currentCtx.current,
+  });
 
   function connectSession(sid: string) {
     resources.userAwake(sid);
@@ -998,263 +695,13 @@ export function useChatStreamEngine(deps: EngineDeps) {
     connectSession(sid);
   }
 
-  function loadInitialHistory(sid: string) {
-    const state = historyRef.current.get(sid) ?? {};
-    if (state.page || state.initial?.kind === "loading") return;
-    state.initial = HISTORY_LOADING;
-    historyRef.current.set(sid, state);
-    // Cleanup on session deletion also needs an entry before history arrives.
-    storeRef.current[sid] ??= [];
-    syncDisplay(sid);
-    void readHistory(currentCtx.current, sid, "latest", (mapped, ephemeral) => {
-      // A reloaded session rebuilds from the checkpoint: entries whose
-      // steer_id is already in history were absorbed (their acks died with
-      // the old page), so drop them rather than re-sending (design §3.3).
-      dropAbsorbedSteers(sid, mapped);
-      // Socket events can arrive before the initial checkpoint. Keep one
-      // assistant bubble per matching turn and adopt its persisted message ID.
-      const lid = liveBySessionRef.current[sid];
-      const liveMsg = lid ? (storeRef.current[sid] ?? []).find((m) => m.id === lid) : null;
-      if (liveMsg) {
-        const qId = (b: Block) => (b.kind === "question" ? b.id : undefined);
-        const liveQIds = new Set(
-          liveMsg.blocks.map(qId).filter((x): x is string => !!x)
-        );
-        const dupe = mapped.find(
-          (m) =>
-            m.role === "assistant" && (m.id === liveMsg.id ||
-            (!!liveMsg.turnId && m.turnId === liveMsg.turnId) ||
-            m.blocks.some((b) => qId(b) !== undefined && liveQIds.has(qId(b)!)))
-        );
-        if (dupe) {
-          liveBySessionRef.current[sid] = dupe.id;
-          storeRef.current[sid] = appendLiveHistory(
-            mapped.map((row) => row === dupe ? mergeLiveTurn(row, liveMsg) : row),
-            ephemeral.filter((row) => row.id !== lid),
-          );
-        } else {
-          storeRef.current[sid] = appendLiveHistory(mapped, ephemeral);
-        }
-      } else {
-        storeRef.current[sid] = appendLiveHistory(mapped, ephemeral);
-      }
-      syncDisplay(sid);
-      // store 就绪后补读总线：终态若在切走/重载期间到达，此处补落块。
-      appendDevSwapResult();
-    }).catch((error: unknown) => {
-      if (historyRef.current.get(sid) !== state || state.page) return;
-      state.initial = { kind: "failed", error: historyFailure(error) };
-      syncDisplay(sid);
-    });
-  }
 
-  function confirmBackgroundRows(sid: string) {
-    if (missingSessionsRef.current.has(sid) || resources.isPurged(sid) || !historyRef.current.get(sid)?.page ||
-        liveBySessionRef.current[sid] || busyBySessionRef.current[sid] || serverRunningRef.current[sid]) return;
-    if (storeRef.current[sid]?.some(row => !row.history && row.role !== "system" && !row.status && row.turnId)) {
-      refreshSessionHistory(sid);
-    }
-  }
-
-  /** Pull the latest history page for a session that changed while asleep. */
-  function refreshSessionHistory(sid: string) {
-    const state = historyRef.current.get(sid);
-    if (!state?.page) {
-      if (state?.initial?.kind !== "loading") loadInitialHistory(sid);
-      else {
-        const epoch = resourceEpochRef.current[sid];
-        void state.pending?.then(() => {
-          if (epoch === resourceEpochRef.current[sid] && state.page) refreshSessionHistory(sid);
-        });
-      }
-      return;
-    }
-    void readHistory(currentCtx.current, sid, "latest", (mapped, live) => {
-      storeRef.current[sid] = mergeSettledHistory(mapped, live, liveBySessionRef.current[sid]);
-      syncDisplay(sid);
-    }).catch(() => { /* next activity hint / poll retries */ });
-  }
-
-  /** Background warm-up for a cold session (manager concurrency-limited). */
-  function warmSessionHistory(sid: string): Promise<unknown> | void {
-    if (missingSessionsRef.current.has(sid) || resourcesRef.current?.isPurged(sid)) return;
-    const state = historyRef.current.get(sid);
-    if (state?.page || state?.initial?.kind === "loading") return state?.pending;
-    loadInitialHistory(sid);
-    return historyRef.current.get(sid)?.pending;
-  }
-
-  function retryInitialHistory(sid: string) {
-    if (curSessionIdRef.current === sid && historyRef.current.get(sid)?.initial?.kind === "failed") {
-      loadInitialHistory(sid);
-    }
-  }
-
-  // When the active session changes: save draft, restore draft, connect socket,
-  // load history, and sync display state from refs → React state.
-  // 首页草稿槽（agent 方案 P01-01/P02：切换入口不丢未发草稿）：没选人时是
-  // 唯一的 HOME_SLOT；侧栏从某人名下进入时是按人隔离的 `draft:<agentId>` 槽，
-  // 文本、附件与待挂载目录都随槽走，互不串。
-  const draftSlot = session?.id ?? (g.draftAgentId ? draftSlotOf(g.draftAgentId) : HOME_SLOT);
-  const tabDraftId = session && (!session.type || session.type === "main") && !session.remote_peer
-    ? session.id : null;
-  // Run before the slot transition below. During a switch input still belongs
-  // to the previous slot, so never write it into the destination session.
-  useEffect(() => {
-    if (tabDraftId && prevSlotRef.current === tabDraftId) saveTabText(tabDraftId, input);
-  }, [tabDraftId, input]);
-  useEffect(() => {
-    const sid = session?.id ?? null;
-    // Draft slots include the landing home so ⌘N → type → open session → ⌘N
-    // round-trips keep the text.
-    const prevSlot = prevSlotRef.current;
-    const nextSlot = draftSlot;
-
-    // Save outgoing draft (before any early return)
-    if (prevSlot && prevSlot !== nextSlot) {
-      draftCacheRef.current[prevSlot] = {
-        input,
-        attachments,
-        files: fileAttachments,
-        mentions: pruneMentions(
-          mentionsRef.current[isDraftSlot(prevSlot) ? "" : prevSlot] ?? [],
-          input,
-        ),
-        ...(isDraftSlot(prevSlot) ? { target } : {}),
-      };
-      // 首页槽 → 另一首页槽：待上传的延迟附件跟着旧草稿回旧槽，不串进另一人的
-      // 新草稿（P03-05：从研究员名下新建不带原附件）。落进会话时不在这里存——
-      // 它们随用户进入该会话（下方 isDraftSlot(prevSlot) && sid 分支）。
-      if (isDraftSlot(nextSlot)) {
-        draftCacheRef.current[prevSlot].pendingDocs = pendingDocsRef.current;
-        draftCacheRef.current[prevSlot].pendingPaths = pendingPathsRef.current;
-        pendingDocsRef.current = [];
-        pendingPathsRef.current = [];
-      }
-      setInput("");
-      setAttachments([]);
-      setFileAttachments([]); // file chips belong to their session's draft, never leak across
-      setTarget(null);
-      setMenu(null); // menu is composer-global state; never leak across sessions
-      // Deferred home attachments follow the user into the session they land
-      // in: start the uploads now so the chips flip to ready instead of
-      // blocking sends forever (they can only flush into a real session).
-      if (isDraftSlot(prevSlot) && sid) {
-        const docs = pendingDocsRef.current;
-        pendingDocsRef.current = [];
-        const natives = pendingPathsRef.current;
-        pendingPathsRef.current = [];
-        // The chips ride along too: move them from the home draft into the
-        // landing session's draft so the restore below shows them (upload
-        // completions target sid and flip them ready there). pendingRefs are
-        // the source of truth — the home-creating send (ChatStream) drains
-        // them itself, so merging by those ids can't resurrect sent chips.
-        const pendingIds = new Set([
-          ...docs.map((d) => d.tmpId),
-          ...natives.map((n) => n.tmpId),
-        ]);
-        const home = draftCacheRef.current[prevSlot];
-        if (home?.files?.length && pendingIds.size) {
-          const moving = home.files.filter((f) => pendingIds.has(f.id));
-          const d = draftCacheRef.current[sid] ?? (draftCacheRef.current[sid] = {
-            input: "", attachments: [],
-          });
-          d.files = [...(d.files ?? []), ...moving];
-          home.files = home.files.filter((f) => !pendingIds.has(f.id));
-        }
-        for (const d of docs) void uploadOneDoc(sid, d.file, d.tmpId);
-        for (const n of natives) void attachOne(sid, n.path, n.tmpId);
-      }
-    }
-    if (prevSlot && prevSlot !== nextSlot && !isDraftSlot(prevSlot)) confirmBackgroundRows(prevSlot);
-    prevSlotRef.current = nextSlot;
-    display.cancel();
-
-    if (!session || !sid) {
-      curSessionIdRef.current = null;
-      resources.setActive(null);
-      // Home is its own display slot: the last displayed session's liveness
-      // state must NOT leak into it. ChatStream derives running/parked from
-      // these mirrored states, and with curSessionIdRef null every background
-      // syncDisplay() is a no-op — leaving them stale would keep the home
-      // send button disabled long after the user left that session (and no
-      // event ever heals it while home is shown). Per-session refs
-      // (storeRef/liveBySessionRef/permsRef/…) stay untouched; re-entering a
-      // session re-syncs everything via syncDisplay(sid).
-      setTranscript(null, EMPTY_MESSAGES, HISTORY_LOADING);
-      displayedRunsRef.current = { source: EMPTY_RUNS, snapshot: EMPTY_RUNS };
-      setRuns(EMPTY_RUNS);
-      setLiveId(null);
-      liveIdRef.current = null;
-      setPermission(null);
-      setPropose(null);
-      setStreamAgent(null);
-      setServerRunning(false);
-      setCompaction(null);
-      if (draftSlot !== HOME_SLOT) {
-        // 按人隔离的草稿槽：没有草稿就是干净的新草稿（不带入别人的文本、
-        // 附件或目录——P03-05「原会话、草稿、附件、目录不随之带入」）。
-        const own = draftCacheRef.current[draftSlot];
-        setInput(own?.input ?? "");
-        setAttachments(own?.attachments ?? []);
-        setFileAttachments(own?.files ?? []);
-        setTarget(own?.target ?? null);
-        pendingDocsRef.current = own?.pendingDocs ?? [];
-        pendingPathsRef.current = own?.pendingPaths ?? [];
-        return;
-      }
-      const draft = draftCacheRef.current[HOME_SLOT];
-      if (draft) {
-        setInput(draft.input);
-        setAttachments(draft.attachments);
-        setFileAttachments(draft.files ?? []);
-        pendingDocsRef.current = draft.pendingDocs ?? [];
-        pendingPathsRef.current = draft.pendingPaths ?? [];
-      }
-      // 手选身份随草稿恢复；已发送的草稿由 createAndSend 清掉 target → 回到默认目标。
-      if (draft) setTarget(draft.target ?? null);
-      return;
-    }
-
-    curSessionIdRef.current = sid;
-    resources.setActive(sid);
-    connectRef.current = () => connectSession(sid);
-
-    connectSession(sid);
-
-    const history = historyRef.current.get(sid);
-    if (!history?.page && !history?.initial) loadInitialHistory(sid);
-    appendDevSwapResult();
-
-    // Load the session's goal snapshot for the TopBar chip (goal-design.md).
-    // Live updates then arrive via goal.updated / goal.cleared WS events.
-    g.loadGoal(sid);
-    // 任务清单（plan-orchestration §2/P3）：同款——打开时 REST 拉取，之后
-    // plan.updated WS 事件实时刷。
-    g.loadPlans(sid);
-    // AgentTeam：@ 投递菜单可见范围需要 teams（team.changed 事件持续回流）。
-    void g.reloadTeams();
-
-    // Restore draft if any (mentions re-pruned against the restored text so a
-    // token the user deleted before switching stays deleted)
-    const draft = draftCacheRef.current[sid];
-    if (!draft && tabDraftId) setInput(readTabText(tabDraftId));
-    if (draft) {
-      setInput(draft.input);
-      setAttachments(draft.attachments);
-      // File chips come back with the draft too — a recalled steer parked in
-      // this session's draft must reappear, not vanish.
-      setFileAttachments(draft.files ?? []);
-      mentionsRef.current[sid] = pruneMentions(draft.mentions ?? [], draft.input);
-    }
-
-    syncDisplay(sid);
-  // draftSlot 进依赖：首页内切换草稿人（侧栏组名 / 首页「问 X」chip）也走同一份
-  // 「存回旧槽、从新槽恢复」。此前只盯 session.id，dev → research 两段首页草稿
-  // 之间不触发，原附件 / 文本被带进另一人的新草稿（P03-05 独立另开，qa-shell 复核）。
-  // 会话内 draftSlot 恒等于 session.id，不会多跑。
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.id, draftSlot]);
+  // 会话切换编排（实现见 ./engine/sessionSwitch.ts）：草稿槽保存/恢复、连接、
+  // 历史加载与显示态同步。
+  const { draftSlot, tabDraftId } = useSessionDraftSwitch({
+    ctx, draftCacheRef, display, displayedRunsRef, resources, confirmBackgroundRows,
+    connectSession, loadInitialHistory, appendDevSwapResult, EMPTY_MESSAGES, EMPTY_RUNS,
+  });
 
   /** Transient, visible feedback in the composer (never a silent no-op). */
   function showComposerHint(msg: string) {

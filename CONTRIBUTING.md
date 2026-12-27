@@ -43,12 +43,14 @@ Layout at a glance:
 **Python runtime** (`packages/runtime`) — the suite is hermetic: no network,
 no API keys, no MCP servers.
 
+From the repository root, `pnpm test:quick` runs runtime unit and API tests with up to six workers and reports the ten slowest phases. Pass `-n 0` for serial debugging. Worker crashes fail the run without a restart. `pnpm test` still includes e2e and packaged UI tests when available.
+
 ```bash
 cd packages/runtime
-uv run --group test pytest -q                    # everything
-uv run --group test pytest -m unit -q            # pure unit tests
-uv run --group test pytest -m api -q             # FastAPI integration
-uv run --group test pytest -m e2e -q             # full LangGraph + WebSocket
+uv run --group test --extra docs pytest -q                    # everything
+uv run --group test --extra docs pytest -m unit -q            # pure unit tests
+uv run --group test --extra docs pytest -m api -q             # FastAPI integration
+uv run --group test --extra docs pytest -m e2e -q             # full LangGraph + WebSocket
 ```
 
 Markers: `unit` / `api` / `e2e` — pick the narrowest one that covers your change.
