@@ -2,8 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, Minus, Plus, RotateCcw, X } from "lucide-react";
 import type { ChatImageSource } from "@/lib/desktopImageSave";
+import { useLightboxZoom } from "./useLightboxZoom";
 import { useDesktopImageActions } from "./useDesktopImageActions";
 import { fileInlineUrl } from "@/lib/runtime";
 import { useChatT } from "./i18n";
@@ -20,7 +21,9 @@ export function imageUrl(b: Extract<Block, { kind: "image" }>): string {
   return b.fileId ? fileInlineUrl(b.fileId, b.mtime) : "";
 }
 
-/** Fullscreen image viewer: ESC / backdrop click closes, ←/→ paginate. */
+const iconButton = "ui-action-icon size-9 text-white hover:bg-white/15 focus-visible:outline-white disabled:opacity-40 disabled:hover:bg-transparent";
+
+/** Fullscreen image viewer. Zoom and pan are local to the current image. */
 export function Lightbox({
   images,
   index,
@@ -36,6 +39,9 @@ export function Lightbox({
   const current = images[index];
   const actions = useDesktopImageActions(current ?? null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const { dialog, view, viewport, image, gestures, move, zoomIn, zoomOut, reset, atMin, atMax } =
+    useLightboxZoom(index, current?.url);
+  const count = images.length;
   useEffect(() => {
     const trigger = document.activeElement as HTMLElement | null;
     closeButton.current?.focus({ preventScroll: true });
@@ -46,82 +52,134 @@ export function Lightbox({
   }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      const root = dialog.current;
+      if (!root || e.defaultPrevented || e.isComposing || e.altKey || e.metaKey || e.ctrlKey) return;
+      // The desktop context menu and save dialog are separate portals with their own shortcuts.
+      if (!(e.target instanceof Node) || (e.target !== document.body && !root.contains(e.target))) return;
+      if (e.key === "Tab") {
+        const items = Array.from(root.querySelectorAll<HTMLElement>('button:enabled, img[tabindex="0"]'));
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        if (i < 0 || (e.shiftKey ? i === 0 : i === items.length - 1)) {
+          e.preventDefault();
+          items[e.shiftKey ? items.length - 1 : 0]?.focus({ preventScroll: true });
+        }
+        return;
+      }
       if (e.key === "Escape") onClose();
-      else if (e.key === "ArrowRight" && images.length > 1) onNav((index + 1) % images.length);
-      else if (e.key === "ArrowLeft" && images.length > 1)
-        onNav((index - 1 + images.length) % images.length);
+      else if (e.key === "+" || e.key === "=") zoomIn();
+      else if (e.key === "-") zoomOut();
+      else if (e.key === "0") reset();
+      else if (e.key === "ArrowRight" && count > 1 && !e.shiftKey) onNav((index + 1) % count);
+      else if (e.key === "ArrowLeft" && count > 1 && !e.shiftKey) onNav((index - 1 + count) % count);
+      else if (e.key === "ArrowRight") move(1, undefined, -64, 0);
+      else if (e.key === "ArrowLeft") move(1, undefined, 64, 0);
+      else if (e.key === "ArrowDown") move(1, undefined, 0, -64);
+      else if (e.key === "ArrowUp") move(1, undefined, 0, 64);
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [index, images.length, onClose, onNav]);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [dialog, index, count, onClose, onNav, zoomIn, zoomOut, reset, move]);
   // Portal to <body>: inside the chat scroller an ancestor with transform or
   // overflow clipping becomes the containing block of `fixed inset-0`, so the
   // overlay only covers the message list and the composer is pushed off (the
   // blank band reported 2026-12-21).
   return createPortal(
     <div
-      className="lightbox-in fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-6"
-      onClick={onClose}
+      ref={dialog}
+      className="lightbox-in fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden overscroll-contain bg-black/85 text-white"
+      onClick={e => {
+        e.stopPropagation();
+        if (e.target === e.currentTarget || e.target === viewport.current) onClose();
+      }}
       role="dialog"
+      aria-modal="true"
       aria-label={tc("lightbox.aria")}
     >
-      <div className="absolute right-4 top-4 flex items-center gap-3 text-xs text-white/70">
-        {images.length > 1 && (
-          <span className="rounded-md bg-white/10 px-2 py-0.5">
-            {index + 1} / {images.length}
+      <div className="flex h-14 min-h-[56px] shrink-0 items-center self-end gap-1 px-2 text-xs sm:gap-3 sm:px-4">
+        {count > 1 && (
+          <span className="whitespace-nowrap rounded-md bg-white/10 px-2 py-0.5 tabular-nums text-white/80">
+            {index + 1} / {count}
           </span>
         )}
         {actions.enabled && (
           <button
             type="button"
-            onClick={e => { e.stopPropagation(); actions.openSave(e.currentTarget); }}
-            className="flex min-h-9 items-center gap-1.5 rounded-md px-2 text-white hover:bg-white/10 focus-visible:outline-white"
+            onClick={e => actions.openSave(e.currentTarget)}
+            aria-label={tc("imageSave.action")}
+            title={tc("imageSave.action")}
+            className="ui-action h-9 justify-center px-2 text-white hover:bg-white/10 focus-visible:outline-white"
           >
-            <FolderOpen size={16} aria-hidden />{tc("imageSave.action")}
+            <FolderOpen size={16} aria-hidden /><span className="hidden sm:inline">{tc("imageSave.action")}</span>
           </button>
         )}
         <button
-          ref={closeButton}
-          onClick={e => { e.stopPropagation(); onClose(); }}
-          aria-label={tc("lightbox.close")}
-          className="rounded-md p-1.5 transition-colors hover:bg-white/10 hover:text-white"
+          type="button" ref={closeButton} onClick={onClose}
+          aria-label={tc("lightbox.close")} className={iconButton}
         >
-          <X className="h-4 w-4" />
+          <X size={18} aria-hidden />
         </button>
       </div>
-      {images.length > 1 && (
+      <div ref={viewport} className="lightbox-img flex min-h-0 w-full flex-1 items-center justify-center overflow-clip">
+        <img
+          ref={image}
+          src={current?.url}
+          alt={current?.name ?? tc("lightbox.aria")}
+          tabIndex={actions.enabled ? 0 : undefined}
+          draggable={false}
+          {...actions.menuProps}
+          {...gestures}
+          onDoubleClick={e => view.scale > 1 ? reset() : move(2 / view.scale, { x: e.clientX, y: e.clientY })}
+          className={`max-h-full max-w-[90vw] shrink-0 touch-none select-none rounded-lg object-contain shadow-2xl focus-visible:outline-white ${
+            view.scale > 1 ? "cursor-grab active:cursor-grabbing" : "cursor-zoom-in"
+          }`}
+          style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
+        />
+      </div>
+      {count > 1 && (
         <>
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onNav((index - 1 + images.length) % images.length);
-            }}
+            type="button" onClick={() => onNav((index - 1 + count) % count)}
             aria-label={tc("lightbox.prev")}
-            className="absolute left-3 rounded-full bg-white/10 p-2 text-white transition-colors hover:bg-white/20"
+            className={`${iconButton} absolute left-2 rounded-full bg-black/55 hover:bg-black/75`}
           >
-            <ChevronLeft className="h-5 w-5" />
+            <ChevronLeft size={20} aria-hidden />
           </button>
           <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onNav((index + 1) % images.length);
-            }}
+            type="button" onClick={() => onNav((index + 1) % count)}
             aria-label={tc("lightbox.next")}
-            className="absolute right-3 rounded-full bg-white/10 p-2 text-white transition-colors hover:bg-white/20"
+            className={`${iconButton} absolute right-2 rounded-full bg-black/55 hover:bg-black/75`}
           >
-            <ChevronRight className="h-5 w-5" />
+            <ChevronRight size={20} aria-hidden />
           </button>
         </>
       )}
-      <img
-        src={current?.url}
-        alt={current?.name ?? tc("lightbox.aria")}
-        tabIndex={actions.enabled ? 0 : undefined}
-        {...actions.menuProps}
-        onClick={(e) => e.stopPropagation()}
-        className="lightbox-img max-h-[85vh] max-w-[90vw] rounded-lg object-contain shadow-2xl focus-visible:outline-white"
-      />
+      <div className="flex h-14 min-h-[56px] shrink-0 items-center">
+        <div className="inline-flex items-center rounded-full border border-white/15 bg-black/60 p-1 shadow-lg">
+          <button
+            type="button" onClick={zoomOut} disabled={atMin} className={`${iconButton} rounded-full`}
+            aria-label={tc("lightbox.zoomOut")} title={`${tc("lightbox.zoomOut")} (−)`} aria-keyshortcuts="-"
+          >
+            <Minus size={18} aria-hidden />
+          </button>
+          <button
+            type="button" onClick={reset}
+            aria-label={tc("lightbox.resetZoom")} title={`${tc("lightbox.resetZoom")} (0)`} aria-keyshortcuts="0"
+            className="ui-action h-9 w-20 justify-center rounded-full px-1 text-xs tabular-nums text-white hover:bg-white/15 focus-visible:outline-white"
+          >
+            <RotateCcw size={14} aria-hidden />
+            <span aria-live="polite">{Math.round(view.scale * 100)}%</span>
+          </button>
+          <button
+            type="button" onClick={zoomIn} disabled={atMax} className={`${iconButton} rounded-full`}
+            aria-label={tc("lightbox.zoomIn")} title={`${tc("lightbox.zoomIn")} (+)`} aria-keyshortcuts="+ ="
+          >
+            <Plus size={18} aria-hidden />
+          </button>
+        </div>
+      </div>
       {actions.overlays}
     </div>,
     document.body,

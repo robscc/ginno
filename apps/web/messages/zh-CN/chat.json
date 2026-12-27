@@ -904,6 +904,9 @@
       }
     },
     "lightbox": {
+      "zoomIn": "放大",
+      "zoomOut": "缩小",
+      "resetZoom": "重置缩放",
       "aria": "图片预览",
       "close": "关闭",
       "prev": "上一张",

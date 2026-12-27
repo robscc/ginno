@@ -904,6 +904,9 @@
       }
     },
     "lightbox": {
+      "zoomIn": "Zoom in",
+      "zoomOut": "Zoom out",
+      "resetZoom": "Reset zoom",
       "aria": "Image preview",
       "close": "Close",
       "prev": "Previous image",
