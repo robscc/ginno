@@ -8,6 +8,7 @@ dist/
 build/
 out/
 .next/
+/apps/web/.ginno-export-*/
 .turbo/
 target/
 __pycache__/

@@ -5,7 +5,7 @@
   "description": "Ginno Next.js UI (static export, served by Tauri)",
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "python3 ../../scripts/build_web.py",
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",

@@ -40,7 +40,7 @@ _SCAN_CAP = 20000
 def snapshot_images(base_dir: Path) -> dict[str, int]:
     """Map ``{absolute_path: mtime_ns}`` for every image file under base_dir.
 
-    Skips hidden directories. Returns an empty dict on any OS error or if the
+    Skips hidden directories, dependencies and Next.js static exports. Returns an empty dict on any OS error or if the
     scan exceeds ``_SCAN_CAP`` files (defensive cap, not an error).
     """
     out: dict[str, int] = {}
@@ -49,7 +49,11 @@ def snapshot_images(base_dir: Path) -> dict[str, int]:
     count = 0
     try:
         for root, dirs, files in os.walk(base_dir):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            dirs[:] = [d for d in dirs if not d.startswith(".") and d not in {"node_modules", "_next"}]
+            # Skip public/ copies too (e.g. out/icon.png), including mid-export.
+            # Keep unrelated out/ folders eligible for user-generated plots.
+            if "out" in dirs and any(f in files for f in ("next.config.js", "next.config.mjs", "next.config.ts")):
+                dirs.remove("out")
             for f in files:
                 if Path(f).suffix.lower() not in IMAGE_EXTS:
                     continue

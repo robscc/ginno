@@ -238,3 +238,16 @@ def test_inline_md_image_remote_and_missing_stay_markdown(tmp_path: Path):
     texts = "".join(b.get("text", "") for b in assistant["blocks"] if b["kind"] == "text")
     assert "![logo](https://example.com/l.png)" in texts
     assert "![gone](nope.png)" in texts
+
+
+def test_snapshot_skips_next_exports_and_dependencies_but_keeps_user_images(tmp_path):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web/next.config.mjs").touch()
+    before = im.snapshot_images(tmp_path)
+    for name in ("web/out/icon.png", "web/out/_next/static/media/pdf.svg", "node_modules/lib/img.jpg",
+                 "other/_next/static/icon.svg", ".ginno-export-abc/icon.png", "out/plot.png", "web/screens/test.png"):
+        image = tmp_path / name
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.touch()
+    found = im.diff_images(before, im.snapshot_images(tmp_path))
+    assert [Path(p).relative_to(tmp_path).as_posix() for p in found] == ["out/plot.png", "web/screens/test.png"]

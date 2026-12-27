@@ -14,6 +14,10 @@ const nextConfig = {
   },
   // Static export — served by Tauri webview. No SSR.
   output: "export",
+  // For static export, Next uses a custom distDir as the export destination.
+  ...(/^\.ginno-export-[a-z0-9_]+$/.test(process.env.GINNO_NEXT_EXPORT_DIR ?? "")
+    ? { distDir: process.env.GINNO_NEXT_EXPORT_DIR }
+    : {}),
   // Tauri dev serves from :3000, production loads the static files.
   images: { unoptimized: true },
   // Strip the trailing `.html` from routes when served by Tauri.
