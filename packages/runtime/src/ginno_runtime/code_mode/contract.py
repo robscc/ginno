@@ -103,10 +103,14 @@ def system_route_text() -> str:
         "When a task has dependent steps that can be expressed as code, submit one Python cell "
         "via repl. Use earlier results to drive later reads, loops, and filters. Use a direct tool "
         "call when it provides the evidence in one step. If the next step needs a fresh judgment, "
-        "finish the cell and return the evidence needed for that decision.",
+        "finish the cell and return the evidence needed for that decision. "
+        "Code Mode does not support thread pools. Do not import or use concurrent.futures "
+        "or ThreadPoolExecutor in repl. Use a for loop to call built-in tools sequentially.",
         "当任务包含可以用代码表达的连续步骤时，把它们写成一段 Python，通过一次 repl 工具调用提交。"
         "用前一步的结果驱动后续读取、循环或筛选。若一次普通工具调用就能得到所需证据，直接使用它。"
-        "若下一步需要重新判断，结束当前单元，返回作出该判断所需的证据。",
+        "若下一步需要重新判断，结束当前单元，返回作出该判断所需的证据。"
+        "Code Mode 不支持线程池。不要在 repl 中导入或使用 concurrent.futures 或 ThreadPoolExecutor。"
+        "批量调用内置工具时，用 for 循环逐个执行。",
     )
 
 
