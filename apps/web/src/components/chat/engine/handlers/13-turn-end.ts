@@ -31,6 +31,7 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   }
   recordContextFrame(sid, ev);
   onContextCompacting(ctx, sid, ev);
+  if (!ev.running && ctx.permsRef.current[sid]?.cuaWaitId) ctx.permsRef.current[sid] = null;
   if (ctx.serverRunningRef.current[sid] !== !!ev.running) {
     ctx.serverRunningRef.current[sid] = !!ev.running;
     // Mirror into React state — this is what makes a history-rebuilt
@@ -256,6 +257,7 @@ export function onTurnStopped(ctx: EngineCtx, sid: string) {
 }
 
 export function onError(ctx: EngineCtx, sid: string, ev: ServerEvent) {
+  if (ctx.permsRef.current[sid]?.cuaWaitId) ctx.permsRef.current[sid] = null;
   // The turn reached the server (it is the run, not the delivery, that
   // failed) → the user bubble counts as delivered; the failure becomes
   // a dedicated error card with a retry action.

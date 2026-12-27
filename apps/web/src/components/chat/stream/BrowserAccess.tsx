@@ -7,10 +7,11 @@ import { BASE, H } from "@/lib/api/core";
 import { Impact } from "../blocks/ActionNotice";
 
 type Resource = { resource: string; generation: string; session: boolean; decision: "allow" | "deny" | "ask" };
-type Card = { session_id: string; request_id: string; tool: string; tab_id?: number; action?: string;
+type Operation = { tool: string; tab_id?: number; action?: string };
+type Card = Operation & { session_id: string; request_id: string; operations?: Operation[]; expired?: boolean;
   resources: string[]; missing: string[]; expires_in: number };
-type Access = { pending: Card[]; resources: Resource[] };
-const button = "min-h-10 rounded-lg border border-line2 bg-card px-3 text-xs text-txt hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet disabled:opacity-50";
+type Access = { wait_id?: string; busy?: boolean; pending: Card[]; resources: Resource[] };
+const button = "min-h-10 rounded-lg border border-line2 bg-card px-3 text-body text-txt hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet disabled:opacity-50";
 const openEvent = "ginno:browser-access";
 
 // AppShell keeps the chat and its local WebSocket mounted on the Connectors route.
@@ -28,8 +29,9 @@ export function BrowserAccessLink({ sid, connector = false }: { sid?: string | n
   </button>;
 }
 
-export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
-  sid: string; running: boolean; parked: boolean; hasDraft: boolean; draft: (text: string) => void;
+export function BrowserAccess({ sid, running, parked, hasDraft, draft, waitId, onResolved }: {
+  onResolved: (sid: string, waitId: string) => void;
+  waitId?: string; sid: string; running: boolean; parked: boolean; hasDraft: boolean; draft: (text: string) => void;
 }) {
   const t = useTranslations("chat.browserAccess");
   const [view, setView] = useState<Access>();
@@ -56,10 +58,16 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
       if (!response.ok) throw new Error();
       const next: Access = await response.json();
       if (current !== revision.current) return;
+      if (waitId && next.wait_id !== waitId) {
+        setView(undefined);
+        setOpen(false);
+        onResolved(sid, waitId);
+        return;
+      }
       const pending = next.pending.filter(c => c.session_id === sid);
       setView({ ...next, pending });
       if (pending.length) setOpen(true);
-      if (body) {
+      if (body && !waitId) {
         focus.current = true;
         setUpdated(true);
       }
@@ -74,11 +82,12 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
         setBusy(false);
       }
     }
-  }, [sid]);
+  }, [sid, waitId, onResolved]);
 
   useEffect(() => {
-    if (!running) void request("list");
-  }, [request, running]);
+    if (waitId) setOpen(true);
+    if (!running || waitId) void request("list");
+  }, [request, running, waitId]);
   useEffect(() => {
     const show = (event: Event) => {
       if ((event as CustomEvent).detail !== sid) return;
@@ -97,25 +106,27 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
     }
   }, [busy, open, parked]);
   useEffect(() => {
-    if (!view?.pending.length) return;
+    if (!view?.pending.length || (!view.busy && view.pending.every(c => c.expired))) return;
     const timeout = window.setTimeout(() => void request("list"),
-      1000 * (1 + Math.min(...view.pending.map(c => c.expires_in))));
+      view.busy ? 2000 : 1000 * (1 + Math.min(...view.pending.map(c => c.expires_in))));
     return () => window.clearTimeout(timeout);
   }, [view, request]);
 
-  if (!open || parked) return null;
+  if (!open || (parked && !waitId)) return null;
+  const waiting = waitId ? view?.busy : running;
   function close() {
+    if (waitId) return;
     setOpen(false);
     previous.current?.focus();
   }
   const label = {
     allow: t("alwaysAllow"), deny: t("alwaysDeny"),
     session: t("allowSession"), ask: t("clearRule"),
-    revoke: t("revoke"),
+    revoke: t("revoke"), cancel: t("reject"), recheck: t("recheck"),
   };
   const control = (decision: keyof typeof label, target: Card | Resource) => {
-    const immediate = decision === "deny" || decision === "revoke";
-    return <button type="button" className={button} disabled={busy || (running && !immediate)}
+    const immediate = decision === "deny" || decision === "revoke" || decision === "cancel";
+    return <button type="button" className={button} disabled={busy || (waiting && !immediate)}
       onClick={() => "request_id" in target
         ? void request("decide", { request_id: target.request_id, decision })
         : void request("manage", { resource: target.resource, generation: target.generation, decision })}>
@@ -124,34 +135,41 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft }: {
   };
   return <section data-browser-access={sid} aria-labelledby="access-heading" aria-busy={busy}
     onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}
-    className="mx-auto mb-2 max-h-[42vh] w-full max-w-3xl shrink-0 overflow-y-auto rounded-xl border border-line bg-card p-3 text-xs leading-5 text-txt [overflow-wrap:anywhere]">
+    className="mx-auto mb-2 max-h-[42vh] w-full max-w-3xl shrink-0 overflow-y-auto rounded-xl border border-line bg-card p-3 text-body leading-5 text-txt [overflow-wrap:anywhere]">
     <div className="flex flex-wrap items-center gap-2">
       <h3 id="access-heading" ref={heading} tabIndex={-1} className="mr-auto text-sm font-semibold focus-visible:ring-2 focus-visible:ring-violet">
         {t("title")}
       </h3>
       <button type="button" className={button} disabled={busy} onClick={() => void request("list")}>{t("refresh")}</button>
-      <button type="button" className={button} onClick={close}>{t("close")}</button>
+      {!waitId && <button type="button" className={button} onClick={close}>{t("close")}</button>}
     </div>
     <p>{t("scope")} · <code>{sid}</code></p>
     <p>{t("explanation")}</p>
-    {running && <p role="status">{t("waiting")}</p>}
-    {error && <p role="alert">{t("unknown")}</p>}
+    {waitId && <p role="status">{t("resume")}</p>}
+    {waiting && <p role="status">{t("waiting")}</p>}
+    {error && <p role="alert">{waitId ? t("changed") : t("unknown")}</p>}
     <p role="status">{busy ? (t("checking")) : updated ? t("updated") : null}</p>
-    {view?.pending.map(card => <article key={card.request_id} className="mt-2 border-t border-line pt-2">
-      <strong>{t("requested")} · {card.tool} {card.action} {card.tab_id != null && `#${card.tab_id}`}</strong>
-      <Impact name={card.tool} action={card.action} />
-      {card.resources.map(key => <div key={key}>
-        {card.missing.includes(key) ? (t("grant")) : (t("existing"))} · <code dir="ltr">{key}</code>
+    {view?.wait_id === waitId && view?.pending.map(card => <article key={card.request_id} className="mt-2 border-t border-line pt-2">
+      {(card.operations ?? [card]).map((op, index) => <div key={index}>
+        <strong>{t("requested")} · {op.tool} {op.action} {op.tab_id != null && `#${op.tab_id}`}</strong>
+        <Impact name={op.tool} action={op.action} />
       </div>)}
-      <div className="mt-2 flex flex-wrap gap-2">{control("session", card)}{control("allow", card)}{control("deny", card)}</div>
+      {card.resources.map(key => <div key={key}>
+        {key.includes("|") ? t("site") : t("connection")} · {card.missing.includes(key) ? t("grant") : t("existing")} · <code dir="ltr">{key}</code>
+      </div>)}
+      {card.expired && <p role="status">{t("expired")}</p>}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {card.expired ? control("recheck", card) : <>{control("session", card)}{control("allow", card)}</>}
+        {control(waitId ? "cancel" : "deny", card)}
+      </div>
     </article>)}
     {view && !view.pending.length && <p>{t("empty")}</p>}
-    {view && <button type="button" className={`${button} my-2`} disabled={running || busy || hasDraft} onClick={() => {
+    {!waitId && view && <button type="button" className={`${button} my-2`} disabled={running || busy || hasDraft} onClick={() => {
       setOpen(false);
       draft(t("inspectPrompt"));
     }}>{t("draftCheck")}</button>}
-    {view && hasDraft && <p>{t("keepDraft")}</p>}
-    {view?.resources.map(row => <article key={row.resource} className="mt-2 border-t border-line pt-2">
+    {!waitId && view && hasDraft && <p>{t("keepDraft")}</p>}
+    {!waitId && view?.resources.map(row => <article key={row.resource} className="mt-2 border-t border-line pt-2">
       <code dir="ltr">{row.resource}</code>
       <p>{row.decision !== "ask" && label[row.decision]} {row.session && label.session}</p>
       <div className="mt-1 flex flex-wrap gap-2">

@@ -638,7 +638,9 @@ async def test_profile_revoke_before_cdp_send(browser):
 @pytest.mark.parametrize("tool", ["browser_read_page", "browser_js"])
 async def test_access_precedes_tool_prompt(browser, monkeypatch, tool):
     from ginno_runtime import graph
-    from ginno_runtime.api.stream.stages.toolloop import _updates_permission
+    from ginno_runtime import cua_wait
+
+    monkeypatch.setattr(cua_wait, "waiting", {})
 
     args = {"tabId": 3}
     if tool == "browser_js":
@@ -653,19 +655,19 @@ async def test_access_precedes_tool_prompt(browser, monkeypatch, tool):
     permission = graph.permission_node_factory(None, None, [])
     blocked = await permission(state, cfg)
     prompt.assert_not_called()
-    assert blocked.goto == "agent"
-    ctx = SimpleNamespace(safe_send=AsyncMock(), emit=lambda name, data: (name, data))
-    await _updates_permission(ctx, blocked.update)
-    event, payload = ctx.safe_send.await_args.args[0]
-    assert event == "tool.end" and payload["id"] == "pending"
-    assert payload["evidence"]["reason"] == "CUA_AUTH_REQUIRED"
-    store = auth.access()
-    (card,) = store.view("a")["pending"]
-    store.decide("a", card["request_id"], "session")
+    assert blocked.goto == "cua_wait"
+    wait = cua_wait.waiting["a"]
+    assert wait.token == blocked.update["cua_wait_id"] and not browser.sent
+    assert not auth.access().view("a")["pending"]
+    auth.access()._apply("a", wait.missing, "session")
+    wait.granted()
+    monkeypatch.setattr(cua_wait, "interrupt", lambda _: {"cua_receipt": wait.receipt})
+    parked = await cua_wait.wait_node(blocked.update, cfg)
     assert not browser.sent
-    parked = await permission(state, cfg)
+    with pytest.raises(auth.Blocked, match="CUA_STALE"):
+        await cua_wait.wait_node(blocked.update, cfg)
     assert parked.goto == "permission_wait"
-    await graph._permission_wait(parked.update, cfg)
+    await graph._permission_wait({**blocked.update, **parked.update}, cfg)
     prompt.assert_called_once()
     from ginno_runtime.api.stream.resume import permission_request_payload
     from ginno_runtime.hooks import prepare
@@ -682,3 +684,44 @@ async def test_access_precedes_tool_prompt(browser, monkeypatch, tool):
         )
     assert result.artifact.reason == "CUA_STALE"
     assert not browser.sent
+
+
+async def test_combined_admission_binds_targets_and_only_missing(browser, monkeypatch):
+    from ginno_runtime import cua_wait
+    from ginno_runtime.hooks import prepare
+
+    monkeypatch.setattr(cua_wait, "waiting", {})
+    store = auth.access()
+    connection = "extension:chrome1"
+    store._apply("a", (connection,), "session")
+    calls = [dict(id=str(i), name="browser_navigate", args={"tabId": 3, "url": url})
+             for i, url in enumerate(["https://a.test/path", "http://a.test:8000/?secret"])]
+    stamp = prepare.authority("a", None)
+    await cua_wait.capture("a", calls, {"0": stamp, "1": stamp}, {}, None)
+    wait = cua_wait.waiting["a"]
+    assert wait.grant.resources == (connection, *wait.missing)
+    assert wait.missing == tuple(connection + "|" + site for site in (
+        "https://example.org", "https://a.test", "http://a.test:8000"))
+    assert "secret" not in str(wait.view())
+    await wait.verify()
+    store.manage("a", connection, store.generation("a", connection), "revoke")
+    with pytest.raises(auth.Stale):
+        await wait.verify()
+    assert not browser.sent
+
+
+def test_parked_browser_target_requires_original_peers_but_accepts_new_subscribers(sessions):
+    from ginno_runtime.hooks.prepare import browser_target
+
+    peers = server_shared._SESSION_WS["a"]
+    original = tuple(peers)
+    frame = SimpleNamespace(
+        backend="extension", tab_id=17, current="https://example.org", target="",
+        grant=auth.access().snapshot("a", ("profile",)), document=(1,), connection=object(), files=(),
+    )
+    stamp = browser_target(frame, original_sockets=original)
+    peers.append(SimpleNamespace(**vars(original[0])))
+    assert browser_target(frame, original_sockets=original) == stamp
+    assert browser_target(frame) != stamp
+    peers.pop(0)
+    assert browser_target(frame, original_sockets=original) != stamp

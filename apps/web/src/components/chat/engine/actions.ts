@@ -145,7 +145,7 @@ export function respond(ctx: EngineCtx, decision: "allow" | "deny", expected?: C
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
   const prompt = ctx.permsRef.current[sid];
-  if (!prompt) return;
+  if (!prompt || prompt.cuaWaitId) return;
   const { target } = prompt;
   if (expected && target?.approvalId !== expected.approvalId) return;
   const socket = ctx.socketsRef.current[sid];

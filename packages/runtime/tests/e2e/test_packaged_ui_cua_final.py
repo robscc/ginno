@@ -292,8 +292,6 @@ def browser_model(monkeypatch):
             sequence = [
                 ("use_skill", dict(name="browser")),
                 read,
-                "Permission checkpoint",
-                read,
                 "DOM baseline",
                 (
                     "browser_read_page",
@@ -390,12 +388,11 @@ def test_browser_dom_round_trip(browser_model, app):  # noqa: F811
         if result:
             expect(page.get_by_text(result, exact=True)).to_be_visible(timeout=20000)
 
-    send("Read the test tab", "Permission checkpoint")
+    send("Read the test tab")
     panel = page.locator(f'[data-browser-access="{sid}"]')
     panel.get_by_role("button", name="Allow for session").press("Enter")
-    expect(panel.get_by_role("button", name="Revoke session access")).to_have_count(2)
-    assert target.evaluate("window.calls") == []
-    send("Read now", "DOM baseline")
+    expect(page.get_by_text("DOM baseline", exact=True)).to_be_visible(timeout=20000)
+    assert len(target.evaluate("window.calls")) == 1
     target.locator("button").first.evaluate("node => node.textContent='changed'")
     send("Read the update", "DOM updated")
     full, delta = browser_model.snapshots
@@ -425,7 +422,7 @@ def test_browser_dom_round_trip(browser_model, app):  # noqa: F811
     calls = target.evaluate("window.calls")
     print("DOM", calls, delta)
     assert [tool for _, tool in calls] == ["browser_read_page"] * 3
-    assert len({i for i, _ in calls}) == 3 and browser_model.calls == 13
+    assert len({i for i, _ in calls}) == 3 and browser_model.calls == 11
     records = history(port, sid)
     (blocked,) = [b for b in records if b["name"] == "browser_form_input"]
     print("blocked", blocked["id"], blocked["evidence"])

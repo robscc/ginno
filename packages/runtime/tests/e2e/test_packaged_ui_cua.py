@@ -133,7 +133,6 @@ def browser_script(monkeypatch, request):
     })
     monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([
         call("use_skill", name="browser"),
-        call("browser_read_page", tabId=17, snapshot=True), {"content": "Access checkpoint"},
         call("browser_read_page", tabId=17, snapshot=True), {"content": "Observed once"},
         call("browser_form_input", tabId=17, ref="ref_1", value="synthetic"), {"content": "Paused safely"},
         call("browser_handoff", tabId=17), {"content": "Control returned"},
@@ -196,24 +195,21 @@ def test_packaged_browser_authority_and_handback(browser_script, app):  # noqa: 
         if expected:
             expect(page.get_by_text(expected, exact=True)).to_be_visible(timeout=20000)
 
-    submit("Inspect synthetic tab", "Access checkpoint")
+    submit("Inspect synthetic tab")
     panel = page.locator(f'[data-browser-access="{sid}"]')
     expect(panel).to_contain_text("extension:synthetic|https://example.test:8443")
     expect(panel).not_to_contain_text("/private")
     expect(panel).to_contain_text("#17")
     assert sum(e["event"] == "turn.start" for e in incoming) == 1
-    assert not [e for e in incoming if e["event"] == "permission.request"]
+    assert len([e for e in incoming if e.get("cuaWaitId")]) == 1
     assert page.evaluate("window.calls") == []
     page.set_viewport_size({"width": 390, "height": 780})
     page.evaluate("document.documentElement.classList.add('dark')")
     assert panel.evaluate("el => el.scrollWidth <= el.clientWidth")
     panel.get_by_role("button", name="Allow for session").press("Enter")
-    expect(panel.get_by_role("button", name="Revoke session access")).to_have_count(2)
+    expect(panel).to_have_count(0)
     assert len(changes) == 1 and changes[0][0] == sid and changes[0][1]["decision"] == "session"
-    assert page.evaluate("window.calls") == []
-    panel.get_by_role("button", name="Draft a read-only check").click()
-    expect(composer).to_have_value("Only inspect browser tab origins and report the current target and state. Do not click, type, navigate or replay prior actions.")
-    assert page.evaluate("window.calls") == []
+
     def approve_read():
         if not browser_script:
             return
@@ -223,7 +219,6 @@ def test_packaged_browser_authority_and_handback(browser_script, app):  # noqa: 
         expect(panel).to_have_count(0)
         approval.get_by_role("button", name="Allow", exact=True).press("Enter")
 
-    composer.press("Enter")
     approve_read()
     expect(page.get_by_text("Observed once", exact=True)).to_be_visible(timeout=15000)
     assert page.evaluate("window.calls") == ["browser_read_page"]
@@ -241,7 +236,7 @@ def test_packaged_browser_authority_and_handback(browser_script, app):  # noqa: 
     approve_read()
     expect(page.get_by_text("Observed again", exact=True)).to_be_visible(timeout=15000)
     assert sum(e.get("type") == "permission_response" for e in outgoing) == 2 * int(browser_script)
-    assert sum(e.get("event") == "permission.request" for e in incoming) == 2 * int(browser_script)
+    assert sum(e.get("event") == "permission.request" for e in incoming) == 1 + 2 * int(browser_script)
     assert page.evaluate("window.calls") == ["browser_read_page"] * 2
     summaries = [e["snapshot"] for e in incoming if e.get("snapshot") and e["event"] == "tool.end"]
     assert [s["mode"] for s in summaries] == ["full", "reset"]

@@ -461,6 +461,11 @@ export function ChatStream({
     }
   }, [messages]);
   const parked = !!permission || !!propose || !!question;
+  const clearBrowserWait = useCallback((sid: string, waitId: string) => {
+    if (permsRef.current[sid]?.cuaWaitId !== waitId) return;
+    permsRef.current[sid] = null;
+    setPermission(current => current?.cuaWaitId === waitId ? null : current);
+  }, [permsRef]);
   const preview = useMcpAppPreview();
   const currentApp = sessionApps && preview?.sessionId === sessionId ? preview?.active : undefined;
   const attachApp = !!currentApp && !parked && !plazaTeam && !session?.channel && session?.type !== "delegation";
@@ -791,7 +796,7 @@ export function ChatStream({
       )}
 
       {localRoot && <ComputerAccess key={`computer-${session.id}`} sid={session.id} running={running} parked={parked} />}
-      {localRoot && <BrowserAccess key={`browser-${session.id}`} sid={session.id} running={running} parked={parked} hasDraft={!!input.trim()}
+      {localRoot && <BrowserAccess onResolved={clearBrowserWait} waitId={permission?.cuaWaitId} key={`browser-${session.id}-${permission?.cuaWaitId ?? ""}`} sid={session.id} running={running} parked={parked} hasDraft={!!input.trim()}
         draft={text => {
           setInput(current => current.trim() ? current : text);
           requestAnimationFrame(() => textareaRef.current?.focus());
@@ -803,7 +808,7 @@ export function ChatStream({
           </div>
         </div>
       )}
-      {permission && (
+      {permission && !permission.cuaWaitId && (
         <PermissionPromptCard permission={permission} onRespond={respond} />
       )}
 

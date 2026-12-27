@@ -103,7 +103,7 @@ async def _identity(backend, tid):
     return origin(url), (tab.target_id, id(tab), fingerprint(url))
 
 
-async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
+async def inspect_browser(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
     from ..tools import browser_tools as bt
 
     root = root_session(sid)
@@ -130,7 +130,7 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
         raise Blocked("CUA_DENIED 请用户检查浏览器后端授权。")
     document = ()
     target = current = ""
-    tid = args.get("tabId")
+    tid = None if name in ("browser_tabs_create", "browser_tabs_context") else args.get("tabId")
     if name in ("browser_navigate", "browser_tabs_create"):
         url = args.get("url", "about:blank")
         if url.strip() in ("back", "forward") or (
@@ -162,9 +162,15 @@ async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> Brow
         files = tuple(file_snapshot(sid, path) for path in args["paths"])
         if not files or any(not f.path.is_file() for f in files):
             raise Blocked("CUA_FILE_DENIED 请检查上传文件。")
-    action = args.get("action") if name == "browser_computer" else None
-    grant = store.require(sid, tuple(keys), name, tab_id=tid, action=action)
+    grant = store.snapshot(sid, tuple(keys))
     return BrowserSnapshot(grant, name, backend, connection, tid, current, target, files, document)
+
+
+async def prepare_browser(sid: str, name: str, args: dict, backend: str) -> BrowserSnapshot:
+    frame = await inspect_browser(sid, name, args, backend)
+    action = args.get("action") if name == "browser_computer" else None
+    access().require(sid, frame.grant.resources, name, tab_id=frame.tab_id, action=action)
+    return frame
 
 
 async def revalidate_browser(frame: BrowserSnapshot, name: str, args: dict) -> None:
@@ -183,10 +189,14 @@ async def authorize(sid: str, name: str, args: dict, backend: str) -> BrowserSna
     try:
         from ..hooks import prepare
 
-        frame = await prepare_browser(sid, name, args, backend)
-        if (attempt := prepare.current()) and attempt.expected and not prepare.covered(name, args):
+        if (attempt := prepare.current()) and attempt.expected:
+            frame = await inspect_browser(sid, name, args, backend)
+            attempt.check()
             if attempt.sid != sid or prepare.browser_target(frame) != attempt.expected:
                 raise Blocked("CUA_STALE 审批后目标已变化，请重新观测。")
+            access().revalidate(frame.grant)
+        else:
+            frame = await prepare_browser(sid, name, args, backend)
         if frame.tab_id is not None:
             from .activity import tracks, WindowTab
 

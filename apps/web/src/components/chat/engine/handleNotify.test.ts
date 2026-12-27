@@ -42,6 +42,7 @@ function makeCtx(overrides: Record<string, unknown> = {}): EngineCtx {
     storeRef: ref<Record<string, unknown[]>>({}),
     liveBySessionRef: ref<Record<string, string | null>>({}),
     socketsRef: ref<Record<string, unknown>>({}),
+    permsRef: ref<Record<string, unknown>>({}),
     busyBySessionRef: ref<Record<string, boolean>>({}),
     compactionRef: ref<Record<string, unknown>>({}),
     streamAgentRef: ref<Record<string, string | null>>({}),

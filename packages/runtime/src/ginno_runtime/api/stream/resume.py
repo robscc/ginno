@@ -186,6 +186,9 @@ def spawn_stop_parked_turn(session: dict, session_id: str, turn_id: str) -> None
     """Revoke a targeted gate while the existing stop-heal retires its checkpoint."""
     from . import _stop_parked_turn
 
+    from ... import cua_wait
+
+    cua_wait.waiting.pop(session_id, None)
     session_env.end_turn_env(session_env.active_turn_env(session_id))
 
     config = {"configurable": {"thread_id": session_id}}
@@ -344,7 +347,7 @@ async def resume_question(
 
 def _payload_matches(pending_kind: str | None, resume_value: dict) -> bool:
     """peek-only validation: never pop on a mismatch (stale msg stays answerable)."""
-    if has_approval_target(resume_value):
+    if has_approval_target(resume_value) or "cua_receipt" in resume_value:
         return False
     if pending_kind == "user_question":
         return resume_value.get("kind") == "user_answer"
@@ -438,6 +441,17 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
             # draining its stream generator; resuming before the suspension
             # checkpoint lands would re-run the interrupted tool from scratch.
             async with _turn_lock(session_id):
+                if "cua_receipt" in _val:
+                    from ... import cua_wait
+
+                    wait = cua_wait.waiting.get(session_id)
+                    if (not wait or wait.receipt != _val["cua_receipt"] or not wait.attached()
+                            or shared._SESSIONS.get(session_id) is not session or _resume_stop_evt.is_set()
+                            or _pending_interrupt_values(session["graph"], _cfg) != [{"kind": cua_wait.KIND, "token": wait.token}]):
+                        stopping = True
+                        tid = shared._RUNNING_TURNS.pop(session_id, "")
+                        spawn_stop_parked_turn(session, session_id, tid)
+                        return
                 if target := _cfg["configurable"].get("_relay_target"):
                     # Scheduling released the lock. Never continue a replacement
                     # question (or an approval) if the graph changed in between.

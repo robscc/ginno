@@ -14,6 +14,15 @@ use std::process::Command;
 
 fn main() {
     precheck_tray_frames();
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/dingdocs.m");
+        println!("cargo:rustc-link-lib=framework=WebKit");
+        cc::Build::new()
+            .file("src/dingdocs.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("ginno_dingdocs");
+    }
     tauri_build::build()
 }
 

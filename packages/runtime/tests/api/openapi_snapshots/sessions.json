@@ -18,7 +18,9 @@
       "enum": [
        "allow",
        "deny",
-       "session"
+       "session",
+       "recheck",
+       "cancel"
       ],
       "title": "Decision",
       "type": "string"

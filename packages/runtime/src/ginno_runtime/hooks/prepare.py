@@ -246,14 +246,23 @@ def local_target(base, requested, name):
     )
 
 
-def browser_target(frame):
+def browser_target(frame, *, original_sockets=None):
     from ..browser.activity import tracks
+    from ..cua_access import local_ui
+    from ..server_shared import _SESSION_WS
 
     track = tracks[frame.backend]
     state = track.tabs.get(frame.tab_id)
+    # Additional session subscribers may connect while a CUA request is parked.
+    # Only the exact original UI peers can satisfy the pre-dispatch binding.
+    peers = _SESSION_WS.get(frame.grant.root, ())
+    if original_sockets is not None:
+        peers = [old for old in original_sockets if any(ws is old for ws in peers)]
     return fingerprint(
         (
             frame.grant,
+            tuple(id(ws) for ws in peers if local_ui(ws)),
+            frame.tab_id, frame.current, frame.target,
             frame.document,
             id(frame.connection),
             frame.files,
@@ -294,9 +303,13 @@ async def admission(sid, name, args, cwd):
 
         backend = "extension" if relay_state().connected else "profile"
         frame = await prepare_browser(sid, name, args, backend)
-        digest = browser_target(frame)
-        if len(_browser_labels) >= 128:
-            _browser_labels.pop(next(iter(_browser_labels)))
-        _browser_labels[digest] = frame.grant.resources
-        return digest
+        return label_browser(frame)
     return local_target(Path(cwd), args.get("path", "."), name)
+
+
+def label_browser(frame):
+    digest = browser_target(frame)
+    if len(_browser_labels) >= 128:
+        _browser_labels.pop(next(iter(_browser_labels)))
+    _browser_labels[digest] = frame.grant.resources
+    return digest
