@@ -50,7 +50,9 @@ describe("TeamShell 话题接线", () => {
     expect(COMPOSER).toContain('data-testid={hardLocked ? "composer-send-locked"');
     expect(COMPOSER).toContain("disabled={remoteSession || hardLocked}");
     expect(COMPOSER).toContain("disabled={voiceBusy || hardLocked}");
-    expect(COMPOSER).toContain("!hardLocked && !lockedMirror && !isHome && running");
+    // 侧问入口常驻：硬锁 / 只读镜像同样走禁用态（不再靠条件渲染隐藏）。
+    expect(COMPOSER).toContain("lockedMirror || !!agentReadonly || hardLocked");
+    expect(COMPOSER).toContain("disabled={!btwAvailable}");
   });
 
   it("显式重试只给 failed 行：新动作 + request_id，回面板刷新", () => {

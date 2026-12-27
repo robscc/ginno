@@ -3,7 +3,7 @@
 真 Chromium + 源码 runtime + 假模型剧本（按内容路由：主回合 / 侧问各走各的
 队列，与调用顺序无关）。宽 1440 / 窄 560 两档，钉住：
 
-* 入口只在主回合运行中出现，回合结束后消失；
+* 入口常驻（非首页的本地会话）：空闲 / 运行中 / 等待确认都可见且可用；
 * 侧问模式下的 Enter 发侧问、Esc 只退出侧问模式（不停主回合）；
 * 侧问卡片渲染问题 / 工具行（写类被拒）/ 答案，且答案不进主对话 transcript；
 * 刷新后卡片消失（v1 持久化口径），history 里没有侧问。
@@ -78,13 +78,20 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
                 wait_for_session_socket(page, sid)
 
                 toggle = page.get_by_test_id("composer-btw-toggle")
-                # ── 入口：主回合空闲时不可用 ──
+                # ── 入口常驻：主回合空闲时可见且可用 ──
                 expect(composer).to_be_visible(timeout=15000)
-                expect(toggle).to_have_count(0)
+                expect(toggle).to_be_visible()
+                expect(toggle).to_be_enabled()
 
+                # 空闲时 /btw 前缀同样进入侧问模式；Esc 只退出模式，文本保留
                 composer.fill("/btw idle")
-                expect(composer).to_have_value("/btw idle")
+                expect(composer).to_have_value("idle")
+                expect(badge).to_be_visible()
+                expect(page.get_by_test_id("composer-btw-send")).to_be_visible()
+                composer.press("Escape")
                 expect(badge).to_have_count(0)
+                expect(page.get_by_test_id("composer-btw-send")).to_have_count(0)
+                expect(composer).to_have_value("idle")
 
                 # ── 主回合开始 → 入口出现 ──
                 composer.fill(f"{MAIN_MARK} start the long job")
@@ -168,8 +175,9 @@ def test_side_question_entry_card_and_isolation(tmp_path, monkeypatch, width):
                 box = card.bounding_box()
                 assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1
 
-                # ── 回合结束 → 入口消失 ──
-                expect(toggle).to_have_count(0, timeout=15000)
+                # ── 回合结束 → 入口仍在且可用（常驻） ──
+                expect(toggle).to_be_visible(timeout=15000)
+                expect(toggle).to_be_enabled()
                 history = harness._api(port, "GET", f"/api/sessions/{sid}/history")
                 blob = json.dumps(history, ensure_ascii=False)
                 assert SIDE_MARK not in blob and SIDE_ANSWER not in blob

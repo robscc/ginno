@@ -1,8 +1,9 @@
-"""运行中侧问（side question，docs/design/side-question-design.md）。
+"""侧问（side question，docs/design/side-question-design.md）。
 
-主回合还在跑（长任务 / 工具循环）时，用户「顺便问一下」：从最近一个**已
-提交的会话边界**（主回合开始时刻的 checkpoint 快照）分叉出一个一次性、
-只读的旁路回合作答。
+用户「顺便问一下」：从最近一个**已提交的会话边界**（主回合运行中时 = 主回合
+开始时刻的 checkpoint 快照；空闲时 = 提问时刻的整份已提交历史）分叉出一个
+一次性、只读的旁路回合作答。入口常驻，只有压缩中 / 远程 / 只读会话 / 已有
+另一个侧问在跑时不可用（见 :func:`gate`）。
 
 刻意**不**走 ``dispatch_stream_graph`` / ``run_turn``：staged 引擎与全局注册表
 （``_RUNNING_TURNS`` / ``_TURN_STOP`` / 遗言 / 停车登记 / steer stash）深度
@@ -63,9 +64,9 @@ _DENIED_ZH = (
 )
 
 _SYSTEM_EN = (
-    "You are answering a SIDE QUESTION the user asked while the main turn of this "
-    "conversation is still running. You see the conversation as it stood when that "
-    "main turn began; you cannot see or affect what the main turn is doing now.\n"
+    "You are answering a SIDE QUESTION the user asked about this conversation. "
+    "You see the conversation as it stood when the question was asked; the main "
+    "turn may still be running, and you cannot see or affect what it is doing now.\n"
     "Rules:\n"
     "1. Answer the side question directly and concisely, in the user's language.\n"
     "2. You may only READ, using: read_file, glob_files, grep_files. Never modify "
@@ -75,8 +76,8 @@ _SYSTEM_EN = (
     "rather than referring to things 'above'."
 )
 _SYSTEM_ZH = (
-    "你正在回答用户在主回合运行期间提出的一个「侧问」。你看到的是主回合开始时"
-    "的对话快照；你看不到、也不能影响主回合此刻在做的事。\n"
+    "你正在回答用户提出的一个「侧问」。你看到的是提问时刻的对话快照；主回合"
+    "可能仍在运行，你看不到、也不能影响它此刻在做的事。\n"
     "规则：\n"
     "1. 用用户的语言直接、简洁地回答侧问。\n"
     "2. 你只能读取，可用工具：read_file、glob_files、grep_files。不要修改文件、"
@@ -124,11 +125,31 @@ def _unregister(run: BtwRun) -> None:
         _ACTIVE.pop(run.session_id, None)
 
 
+def _readonly(session: dict, session_id: str) -> bool:
+    """只读会话（跨设备镜像 / 角色归档 / 身份失效）不接受侧问。"""
+    if session.get("agent_readonly"):
+        return True
+    try:
+        from ...api.sessions._base import archived_session_agent
+
+        if archived_session_agent(session):
+            return True
+    except Exception:  # noqa: BLE001 — 守卫自身不拖垮侧问
+        pass
+    try:
+        from ...session_sync import authority
+
+        return authority.readonly_reason(session_id) is not None
+    except Exception:  # noqa: BLE001 — 索引读不到时不否决
+        return False
+
+
 def gate(session: dict | None, session_id: str) -> str | None:
     """侧问是否可用。返回拒绝原因的 i18n key，``None`` 表示可用。
 
-    入口前置条件：本地普通会话 + 主回合确实在运行 + 未在压缩 + 没有另一个
-    侧问在进行。"""
+    入口常驻：主回合空闲、等待确认（停车）时同样可用，快照取当时已提交的
+    历史；只有远程 / 渠道 / 只读会话、正在压缩、已有另一个侧问在进行时拒绝。
+    """
     if not session_id:
         return "stream.btw_unavailable"
     session = session or {}
@@ -136,10 +157,9 @@ def gate(session: dict | None, session_id: str) -> str | None:
         session.get("remote_peer")
         or session.get("type") not in (None, "", "main")
         or session.get("channel")
+        or _readonly(session, session_id)
     ):
         return "stream.btw_unavailable"
-    if session_id not in shared._RUNNING_TURNS or session_id in shared._PENDING_RESUME:
-        return "stream.btw_not_running"
     if session_id in shared._COMPACTING:
         return "stream.busy_compacting"
     if active_btw(session_id) is not None:
@@ -303,7 +323,11 @@ async def run_side_question(
     """执行一个侧问回合并广播 ``btw.*`` 事件。调用方负责 gate + 注册 + spawn。"""
     run = _ACTIVE.get(session_id)
     model = session.get("model")
-    stop_evt = shared._TURN_STOP.get(session_id)
+    # 主回合没在跑（空闲 / 停车）时 _TURN_STOP 可能残留上一回合的停止信号：
+    # 它不是这次侧问的伴生回合，不能被它立刻取消。
+    stop_evt = shared._TURN_STOP.get(session_id) if main_turn_id else None
+    if stop_evt is not None and stop_evt.is_set():
+        stop_evt = None
     if run is not None:
         run.stop_evt = stop_evt
     if model is None:
