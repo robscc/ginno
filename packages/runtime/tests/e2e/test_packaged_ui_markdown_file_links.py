@@ -13,10 +13,44 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import pytest
 import test_packaged_ui_tasks_overview as smoke
+from test_packaged_ui_transcript_event_rows import app as app, open_session, save_messages
 
 from ginno_runtime.checkpointer import FileCheckpointer
 
 pytestmark = pytest.mark.e2e
+
+
+def test_relative_file_reference_previews_primary_document_after_replay(app, tmp_path):
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from playwright.sync_api import expect
+
+    page, port, _ = app
+    root = tmp_path / "primary"
+    relative = "docs/design/relay-question-lifecycle.md"
+    source = root / relative
+    source.parent.mkdir(parents=True)
+    source.write_text("# 代答请求随原问题结束", encoding="utf-8")
+    name = "代答请求随原问题结束 · 实现说明"
+    folder = smoke._api(port, "POST", "/api/folders", {"path": str(root)})["folder"]
+    sid = smoke._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Relative file preview",
+        "context_folders": [folder["id"]], "primary_folder": folder["id"],
+    })["id"]
+    save_messages(sid, [
+        HumanMessage(id="request", content="Attach the document"),
+        AIMessage(id="response", content="See the attachment.", tool_calls=[{
+            "name": "attach_ref", "id": "attach", "args": {
+                "kind": "file", "name": name, "ref_id": relative,
+            },
+        }]),
+        ToolMessage(content="Attached", tool_call_id="attach"),
+    ])
+    open_session(page, port, sid)
+    with page.expect_response("**/api/files/ensure-registered") as response:
+        page.get_by_role("button", name=name, exact=True).click()
+    result = response.value.json()
+    assert result["ok"] and result["file"]["path"] == str(source.resolve()), result
+    expect(page.get_by_role("heading", name="代答请求随原问题结束", exact=True)).to_be_visible()
 
 
 def _wait_for_persisted_reply(session_id, markdown):

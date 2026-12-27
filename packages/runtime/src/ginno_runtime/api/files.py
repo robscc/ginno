@@ -95,39 +95,76 @@ def _artifact_relink_candidates(ref: str) -> list[str]:
 
 
 def _session_workspace(slug: str, session_id: str) -> Path:
-    """The session's authoritative files dir — where write_file's relative
-    paths land. Prefers the recorded meta workspace; falls back to the
-    standard layout for sessions whose meta is stale."""
+    """The session's private files directory, independent of the primary mount."""
     meta = _resolve_session_meta(session_id)
     ws = str((meta or {}).get("workspace") or "")
     return Path(ws) if ws else paths.session_files_dir(slug, session_id)
 
 
-def _normalize_file_ref(slug: str, session_id: str, ref: str) -> str:
-    """Resolve a model-supplied file ref to an absolute path when possible.
+def _relative_ref_file(slug: str, session_id: str, meta: dict, ref: str) -> Path | None:
+    """Match the file tools' primary cwd first, then legacy session-local outputs."""
+    from .. import context_folders as cf
+    from ..exec_access import MOUNT_KEY, mount_dirs
+    from ..tools.path_policy import _path_denied
+    from ..tools.session_scope import SessionScope
 
-    Models echo back the same (often relative) path they passed write_file;
-    those resolve against the session workspace, not the sidecar cwd. Only
-    refs that point at an existing file are rewritten — anything else (link
-    URLs, docs, missing files) passes through untouched.
-    """
+    if meta.get("remote_peer") or meta.get("project_slug") not in (None, "", slug):
+        return None
+    workspace = Path(meta.get("workspace") or paths.session_files_dir(slug, session_id)).expanduser()
+    primary_id = meta.get("primary_folder")
+    # Re-resolve folder IDs even for a warm session: the library may have changed.
+    if mount := meta.get(MOUNT_KEY):
+        dirs, primary = mount_dirs(mount)
+    elif primary_id:
+        dirs, primary = cf.resolve_session_dirs(meta.get("context_folders") or [], primary_id)
+    else:
+        dirs, primary = meta.get("context_dirs") or [], meta.get("primary_path")
+    scope = SessionScope(session_id, dirs)
+    roots = scope.mount_roots()
+    bases = []
+    if primary:
+        base = Path(primary).expanduser().resolve()
+        if base in roots:
+            bases.append(base)
+    if not mount and workspace.is_absolute():
+        bases.append(workspace.resolve())
+    for base in bases:
+        target = (base / ref).resolve()
+        if not target.is_relative_to(base) or _path_denied(target, workspace, roots):
+            return None
+        scope.check(target)
+        if target.is_file():
+            return target
+    return None
+
+
+def _normalize_file_ref(slug: str, session_id: str, ref: str, *, meta: dict | None = None) -> str:
+    """Pin existing local files; unresolved refs stay displayable, never relative to the process."""
     ref = (ref or "").strip()
     if not ref:
         return ref
-    p = Path(ref).expanduser()
-    if not p.is_absolute():
-        p = Path(str(_session_workspace(slug, session_id) / ref)).expanduser()
-    if p.is_file():
-        resolved = files_mod.norm_path(p)
-        return "" if paths.is_code_mode_private_path(resolved) else resolved
-    return ref
+    try:
+        p = Path(ref).expanduser()
+        if not p.is_absolute():
+            if meta is None:
+                meta = _resolve_session_meta(session_id) or {}
+            target = _relative_ref_file(slug, session_id, meta, ref)
+            return str(target) if target else ref
+        if p.is_file():
+            resolved = files_mod.norm_path(p)
+            return "" if paths.is_code_mode_private_path(resolved) else resolved
+        return ref
+    except (OSError, RuntimeError, ValueError):
+        return ""
 
 
 def _register_artifact_file(slug: str, session_id: str, art: dict, ref: str) -> None:
     """Give an artifact's on-disk file a registry entry (idempotent) so
     preview / download / injection can find it by path. Without this the
     panel row exists but clicking it resolves nothing (files.json miss)."""
-    if not art or not ref or not Path(ref).is_file() or paths.is_code_mode_private_path(files_mod.norm_path(ref)):
+    if not art or not ref or not Path(ref).is_absolute():
+        return
+    if not Path(ref).is_file() or paths.is_code_mode_private_path(files_mod.norm_path(ref)):
         return
     files_mod.get_registry(slug).register(
         art.get("name") or Path(ref).name,
@@ -138,16 +175,16 @@ def _register_artifact_file(slug: str, session_id: str, art: dict, ref: str) -> 
 
 
 def _heal_workspace_ref(art: dict, project_slug: str) -> str | None:
-    """Resolve a legacy relative ref against its recorded workspace."""
+    """Pin a legacy relative artifact using the same roots as the chat chip."""
     ref = (art.get("ref") or "").strip()
     sid = art.get("session_id") or ""
     if not ref or not sid or art.get("origin") == "remote" or Path(ref).expanduser().is_absolute():
         return None
     try:
-        candidate = _session_workspace(project_slug, sid) / ref
-        if not candidate.is_file():
+        new = _normalize_file_ref(project_slug, sid, ref)
+        candidate = Path(new)
+        if not candidate.is_absolute() or not candidate.is_file():
             return None
-        new = files_mod.norm_path(candidate)
         reg = files_mod.get_registry(project_slug)
         if not reg.find_by_path(new):
             reg.register(art.get("name") or candidate.name, new, session_id=sid, artifact_id=art["id"])
@@ -205,8 +242,6 @@ async def artifact_metadata_endpoint(
             ref = healed
             art = {**art, "ref": healed}
         resolved = Path(ref).expanduser()
-        if not resolved.is_absolute() and art.get("session_id"):
-            resolved = _session_workspace(project_slug, art["session_id"]) / resolved
         if resolved.is_absolute():
             file_entry = files_mod.get_registry(project_slug).find_by_path(resolved)
         path = (file_entry or {}).get("path") or str(resolved)
@@ -438,7 +473,7 @@ async def ensure_registered_endpoint(req: dict) -> dict:
     attach_ref 的 ref chip 在 UI 里只是展示，除非路径能解析到文件注册表的
     id；live 转向在 ref.emit 时注册（stream engine），但老会话历史回放出的
     ref 从未注册过。chip 点击时调用这里：路径按模型 ref 的同一规则归一化
-    （相对路径 → session workspace），文件存在则原地登记（不拷贝，幂等）。
+    （先查主挂载，再查会话文件目录），文件存在则原地登记（不拷贝，幂等）。
     """
     session_id = req.get("session_id") or ""
     src = req.get("path") or ""
@@ -446,9 +481,9 @@ async def ensure_registered_endpoint(req: dict) -> dict:
     if meta is None:
         return {"ok": False, "code": "session_not_found", "error": f"session not found: {session_id}"}
     slug = meta.get("project_slug") or "default"
-    ref = _normalize_file_ref(slug, session_id, src)
-    p = Path(ref).expanduser()
-    if not p.is_file():
+    ref = _normalize_file_ref(slug, session_id, src, meta=meta)
+    p = Path(ref)
+    if not p.is_absolute() or not p.is_file():
         return {"ok": False, "code": "file_not_found", "error": f"File not found: {src}"}
     entry = files_mod.get_registry(slug).register(
         req.get("name") or p.name, ref, session_id=session_id
