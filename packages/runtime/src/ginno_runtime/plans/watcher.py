@@ -67,6 +67,7 @@ def _session_slug(session_id: str) -> str:
 
 
 async def _watch_loop(session_id: str) -> None:
+    rearm = False
     try:
         while True:
             evt = _WAKE.get(session_id)
@@ -80,6 +81,7 @@ async def _watch_loop(session_id: str) -> None:
                 or (p.get("status") == store.PLAN_CANCELLED and store.running_items(p))
             ]
             if not plans:
+                rearm = True
                 return  # 收官：无 open 清单，watcher 退出
             changed = False
             for plan in plans:
@@ -113,6 +115,20 @@ async def _watch_loop(session_id: str) -> None:
         _WATCHERS.pop(session_id, None)
         _WAKE.pop(session_id, None)
         _log.info("plan_watcher_stop session=%s", session_id)
+        if rearm:
+            # 收尾与 amend 撞车：刚判完「无 open 清单」、还没摘牌时清单被
+            # 重开（completed + add 重开后这条路径变得常见）→ notify_change
+            # 的唤醒落在已退出的 watcher 上。这里补一次检查，有 open 清单
+            # 就重新拉起（取消/异常退出不补，rearm 只在正常收官置位）。
+            try:
+                slug = _session_slug(session_id)
+                if any(
+                    p.get("status") in store.PLAN_OPEN
+                    for p in store.list_plans(slug, session_id)
+                ):
+                    ensure_watcher(session_id)
+            except Exception:  # noqa: BLE001
+                _log.exception("plan_watcher_rearm_failed session=%s", session_id)
 
 
 # ---- 对账 + 调度 -----------------------------------------------------------

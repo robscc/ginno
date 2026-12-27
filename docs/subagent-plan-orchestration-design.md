@@ -83,7 +83,9 @@ per-parent 单任务，事件驱动 + 兜底轮询（10s）：
    `child_session_id` 反查 item，写终态 + `result_summary`/`error`，
    落盘 + 推 `plan.updated` WS 事件（前端 board 实时刷）。
 4. **完成判定**：全部条目终态 → `plan.status=completed` → 注入完成总结
-   （§4）→ watcher 退出。
+   （§4）→ watcher 退出。主会话无需手动标记完成。验收时若发现遗漏，可用
+   `amend_plan(add_items)` 追加工作，清单自动恢复为 `active`，版本号加一，
+   保留原条目的执行结果。已取消的清单无法重开。
 5. **停止语义**：用户 stop 子会话 → item `stopped`（终态）。`/plan cancel` /
    `cancel_plan` → 未启动条目直接 `stopped`，在跑的下发协作式停止
    （复用 stop_subagent_tree 语义但不动别张清单的子会话）。
