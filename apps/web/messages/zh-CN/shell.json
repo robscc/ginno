@@ -289,7 +289,9 @@
       "memoryDetail": "长期记忆文件 MEMORY.md 有更新。",
       "roleTools": "可用工具数量变化",
       "mcpTools": "MCP 工具已更新",
-      "toolCountDetail": "{previous} → {count} 个工具"
+      "toolCountDetail": "{previous} → {count} 个工具",
+      "cleared": "上下文已清空",
+      "clearedDetail": "移除了 {count} 条消息（约释放 {freed} tokens）。"
     },
     "topbar": {
       "newSession": "新会话",

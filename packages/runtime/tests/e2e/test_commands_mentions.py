@@ -128,6 +128,27 @@ def test_model_invocable_skill_not_slash_callable(create_session, ws_conv, isola
     assert model._humans[-1] == "/hidden do it"
 
 
+def test_clear_only_routes_success_to_activity(create_session, ws_conv, client):
+    model = CapturingModel(reply="ok")
+    sid = create_session(model, agent_id="dev")
+    with ws_conv(sid) as conv:
+        conv.invoke("/clear")
+        empty = conv.recv_until("message.end", "error")
+        assert events_of(empty, "notice") and not events_of(empty, "history.cleared")
+        conv.invoke("hello")
+        conv.recv_until("message.end", "error")
+        conv.invoke("/clear")
+        events = conv.recv_until("message.end", "error")
+    names = event_names(events)
+    assert "notice" not in names and "turn.start" not in names
+    assert names.index("history.cleared") < names.index("context.updated") < names.index("message.end")
+    [receipt] = events_of(events, "context.updated")[0]["activity"]
+    assert receipt["kind"] == "cleared" and receipt["count"] >= 2 and receipt["freed"] > 0
+    history = client.get(f"/api/sessions/{sid}/history").json()
+    assert history["messages"] == []
+    assert history["context_activity"] == [receipt]
+
+
 def test_help_short_circuits_without_model(create_session, ws_conv, isolated_home):
     seed_skill(isolated_home, "summarize-notes")
     model = CapturingModel(reply="should never run")
