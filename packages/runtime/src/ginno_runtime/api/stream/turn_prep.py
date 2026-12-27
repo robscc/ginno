@@ -154,15 +154,12 @@ def _resolve_attached_files(
         if entry is None and f.get("artifact_id"):
             art = art_store.get_artifact(slug, f["artifact_id"])
             ref = (art.get("ref") or "").strip() if art else ""
-            if art and ref:
+            if art and ref and art.get("origin") != "remote":
                 p = Path(ref).expanduser()
-                if not p.is_file():
-                    # Legacy relative ref (workspace-relative) — heal it
-                    # before injection, same as the metadata endpoint does.
-                    healed = _heal_workspace_ref(art, slug)
-                    if healed:
-                        ref, p = healed, Path(healed)
-                if p.is_file():
+                if not p.is_absolute():
+                    # Never prefer an unrelated file in the runtime process cwd.
+                    p = Path(_heal_workspace_ref(art, slug) or "")
+                if p.is_absolute() and p.is_file():
                     entry = reg.find_by_path(str(p)) or reg.register(
                         art.get("name") or p.name,
                         p,

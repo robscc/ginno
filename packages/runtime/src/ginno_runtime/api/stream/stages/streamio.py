@@ -461,8 +461,7 @@ async def _emit_attach_tags(ctx: StreamTurnCtx, refs: list[dict]) -> None:
         ref_id = r.get("ref_id") or ""
         name = r.get("name") or ""
         if kind == "file":
-            # Same normalization the real tool call gets: a relative
-            # path resolves against the session workspace.
+            # Pin the file against the session's working directory at emission.
             ref_id = eng._normalize_file_ref(ctx.slug, ctx.session_id, ref_id)
         key = (kind, name, ref_id)
         if key in ctx._attach_sent:

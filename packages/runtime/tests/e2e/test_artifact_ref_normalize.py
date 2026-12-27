@@ -141,6 +141,43 @@ def test_metadata_heals_legacy_relative_ref(create_session, client):
     assert any(f["path"] == abs_path for f in files)
 
 
+def test_live_and_legacy_refs_share_the_primary_root(client, patch_build_model, ws_conv, tmp_path):
+    from ginno_runtime.testing.fake_model import ScriptedChatModel
+
+    ref = "docs/design/relay-question-lifecycle.md"
+    name = "代答请求随原问题结束 · 实现说明"
+    root = tmp_path / "repo"
+    doc = root / ref
+    doc.parent.mkdir(parents=True)
+    doc.write_text("# Relay preview in primary", encoding="utf-8")
+    patch_build_model(ScriptedChatModel(scripts=[
+        script(tool_calls=[script_tool_call("attach_ref", {"kind": "file", "name": name, "ref_id": ref})]),
+        script(text="attached"),
+    ]))
+    fid = client.post("/api/folders", json={"path": str(root)}).json()["folder"]["id"]
+    sid = client.post("/api/sessions", json={
+        "project_slug": "default", "workspace": str(tmp_path), "context_folders": [fid], "primary_folder": fid,
+    }).json()["id"]
+    with ws_conv(sid) as conv:
+        conv.invoke("attach the design note")
+        events = conv.recv_until("message.end", "error")
+    assert not events_of(events, "error")
+    assert events_of(events, "ref.emit")[0]["ref_id"] == str(doc.resolve())
+    from ginno_runtime.api.stream.turn_prep import _resolve_attached_files
+
+    mentioned = art_store.add_artifact("default", "file", "Mention", ref, sid)
+    attached = _resolve_attached_files([{"artifact_id": mentioned["id"]}], "default", sid)
+    assert attached[0]["path"] == str(doc.resolve())
+    old = art_store.add_artifact("default", "file", "Legacy", "./" + ref, sid)
+    meta = client.get(f"/api/artifacts/{old['id']}/metadata").json()
+    assert meta["exists"] and meta["artifact"]["ref"] == str(doc.resolve())
+    registered = client.post("/api/files/ensure-registered", json={
+        "session_id": sid, "name": name, "path": ref,
+    }).json()["file"]
+    assert registered["id"] == meta["file"]["id"]
+    assert "Relay preview in primary" in client.get(f"/api/files/{registered['id']}/preview").json()["markdown"]
+
+
 def test_non_file_kind_refs_are_never_path_mangled(create_session, ws_conv, client):
     model = [
         script(
