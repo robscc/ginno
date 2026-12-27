@@ -1,11 +1,14 @@
 {
   "chat": {
     "btw": {
-      "badge": "Side-question mode — answered separately, the main turn keeps running",
+      "badge": "Side-question mode — answered separately, not added to the main conversation",
       "exitMode": "Exit side-question mode",
       "placeholder": "Ask a side question… it won't interrupt the main turn",
       "toggleAria": "Ask a side question",
-      "toggleTitle": "Ask a side question while the turn runs (doesn't interrupt or enter the main conversation)",
+      "toggleTitle": "Ask a side question (answered separately; doesn't interrupt or enter the main conversation)",
+      "disabledCompacting": "Side question is unavailable while context is compacting",
+      "disabledRemote": "Side questions aren't available in remote sessions",
+      "disabledReadonly": "Read-only sessions can't ask side questions",
       "sendAria": "Send side question",
       "activeTitle": "A side question is already running — wait for it or cancel it first",
       "thinking": "Thinking…",
@@ -18,7 +21,7 @@
       "stopped": "Side question cancelled",
       "toolRunning": "Reading…",
       "cardTitle": "Side question",
-      "cardHint": "Answered from the conversation as it stood when the turn began; not added to the main conversation",
+      "cardHint": "Answered from the conversation as it stood when you asked; not added to the main conversation",
       "cancel": "Cancel side question",
       "dismiss": "Dismiss"
     },

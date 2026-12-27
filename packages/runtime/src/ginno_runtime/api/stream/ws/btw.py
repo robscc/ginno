@@ -1,7 +1,8 @@
-"""``btw`` / ``btw.cancel`` 入站帧：运行中侧问（docs/design/side-question-design.md）。
+"""``btw`` / ``btw.cancel`` 入站帧：侧问（docs/design/side-question-design.md）。
 
 侧问不是 turn：不占 ``_TURN_TASKS`` / turn lock，不注册 ``_RUNNING_TURNS``，
-不写 checkpoint。可用性由 :func:`side_question.gate` 单点裁决，拒绝一律回
+不写 checkpoint。可用性由 :func:`side_question.gate` 单点裁决（入口常驻，
+仅压缩中 / 远程 / 只读会话 / 已有侧问在跑时拒绝），拒绝一律回
 ``btw.end{status: "rejected"}``（带 i18n_key），前端在侧问卡 / 提示里落地。
 """
 

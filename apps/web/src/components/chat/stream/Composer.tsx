@@ -213,8 +213,9 @@ export function Composer({
   // 交接与会话级远端归属一样：附件、@提及、斜杠技能都在本地解析，带不到对方，
   // 入口整体禁用（与远端会话共用同一套守卫）。
   const remoteSession = isRemoteSession(session) || handedOff;
-  // 侧问模式（side-question-design.md §1 入口）：只在主回合运行中可开；回合
-  // 结束 / 停车 / 切会话即自动退出，避免把下一条普通消息误发成侧问。
+  // 侧问（side-question-design.md §1）：入口常驻。只有压缩中 / 远程会话 /
+  // 只读会话置灰禁用；空闲、等待确认（停车）时同样可用（快照取提问时刻已
+  // 提交的历史）。切会话即退出侧问模式，避免把下一条普通消息误发成侧问。
   const [btwMode, setBtwMode] = useState<BtwMode>(false);
   const composingRef = useRef(false);
   const backspaceAt = useRef<number | null>(null);
@@ -225,7 +226,17 @@ export function Composer({
   // 本会话已有侧问在进行（每会话同时只允许一个）——订阅 store，实时更新。
   useBtwCards(session?.id);
   const btwActive = !!btwActiveCard(session?.id);
-  const btwAvailable = !!session?.id && !hardLocked && !lockedMirror && !isHome && running && !parked && !remoteSession && !compacting;
+  const btwShown = !!session?.id && !isHome;
+  const btwDisabledReason = !btwShown
+    ? ""
+    : compacting
+      ? tb("disabledCompacting")
+      : remoteSession
+        ? tb("disabledRemote")
+        : lockedMirror || !!agentReadonly || hardLocked
+          ? tb("disabledReadonly")
+          : "";
+  const btwAvailable = btwShown && !btwDisabledReason;
   useEffect(() => {
     if (!btwAvailable) setBtwMode(false);
   }, [btwAvailable]);
@@ -841,10 +852,12 @@ export function Composer({
           className={`${ACTION_BTN} text-muted hover:bg-card hover:text-violet disabled:opacity-50`}>
           <Mic className="h-4 w-4" />
         </button>
-        {btwAvailable && (
+        {btwShown && (
           <button
             type="button"
+            disabled={!btwAvailable}
             onClick={() => {
+              if (!btwAvailable) return;
               const next = !btwMode;
               setBtwMode(next);
               if (next) {
@@ -855,13 +868,14 @@ export function Composer({
             }}
             aria-pressed={!!btwMode}
             aria-label={tb("toggleAria")}
-            title={tb("toggleTitle")}
+            title={btwDisabledReason || tb("toggleTitle")}
             data-testid="composer-btw-toggle"
+            data-btw-disabled-reason={btwDisabledReason || undefined}
             className={
               ACTION_BTN + " border transition-colors disabled:cursor-not-allowed disabled:opacity-40 " +
               (btwMode
                 ? "border-violet bg-violet text-white"
-                : "border-line2 text-muted hover:text-txt")
+                : "border-line2 text-muted hover:text-txt disabled:hover:text-muted")
             }
           >
             <MessageCircleQuestion className="h-4 w-4" />
@@ -890,6 +904,9 @@ export function Composer({
             <Square className="h-3.5 w-3.5" fill="currentColor" />
           </button>
         ) : (
+        // 侧问模式开着时发送键是侧问发送键（composer-btw-send），普通发送让位，
+        // 避免空闲时出现两个箭头按钮。
+        !btwMode && (
         <button
           onClick={sendDraft}
           aria-label={tc("composer.sendAria")}
@@ -915,6 +932,7 @@ export function Composer({
         >
           <ArrowUp className="h-4 w-4" />
         </button>
+        )
         )}
         </div>
       </div>

@@ -7,7 +7,8 @@
   时一致（对照跑同一段剧本）；
 * 侧问内容不进入任何一次主回合的模型请求（录制模型请求断言）；
 * 写类工具在侧问里被直接拒绝（不弹审批），只读工具可用；
-* 同会话同时只允许一个侧问；主回合空闲时拒绝；取消语义明确；
+* 同会话同时只允许一个侧问；空闲 / 停车时也可侧问（快照取当时已提交历史）；
+  取消语义明确；
 * 用量 ``source="btw"``、``turn_id=<btw_id>``，不并入主回合。
 
 断言读的是假模型实际收到的请求与落盘产物，而不是某个事件有没有出现。
@@ -279,14 +280,18 @@ def test_second_side_question_is_rejected_while_one_is_running(
     assert len(_side_calls(model)) == 1, "the rejected side question never reached the model"
 
 
-def test_side_question_is_rejected_when_no_main_turn_is_running(create_session, ws_conv):
+def test_side_question_is_available_while_idle(client, create_session, ws_conv):
+    """入口常驻：主回合空闲时也能侧问，答案不写回主会话。"""
     model = _model([{"text": SIDE_ANSWER}])
     sid = create_session(model, agent_id="dev")
     with ws_conv(sid) as conv:
         _btw(conv, f"{SIDE_MARK} anyone?", "btw-idle")
         ev = conv.recv_until("btw.end")[-1]
-    assert ev["status"] == "rejected" and ev["i18n_key"] == "stream.btw_not_running", ev
-    assert _side_calls(model) == []
+    assert ev["status"] == "completed", ev
+    assert len(_side_calls(model)) == 1
+    history = client.get(f"/api/sessions/{sid}/history").json()
+    blob = json.dumps(history, ensure_ascii=False)
+    assert SIDE_ANSWER not in blob and SIDE_MARK not in blob
     with ws_conv(sid) as conv:
         _btw(conv, "   ", "btw-empty")
         assert conv.recv_until("btw.end")[-1]["i18n_key"] == "stream.btw_empty"
@@ -315,11 +320,12 @@ def test_cancelling_a_side_question_stops_only_the_side_question(
     assert any(e["event"] == "message.end" for e in rest)
     assert "main done" in json.dumps(events_of(rest, "token.delta"), ensure_ascii=False)
     assert [e["btw_id"] for e in events_of(rest, "btw.end")] == []
-    # with the side question gone a new one is accepted again (still running? no —
-    # the main turn ended, so the entry is closed instead)
+    # 主回合已结束（空闲）→ 入口常驻：新侧问照常受理
     with ws_conv(sid) as conv:
         _btw(conv, f"{SIDE_MARK} again", "btw-after")
-        assert conv.recv_until("btw.end")[-1]["i18n_key"] == "stream.btw_not_running"
+        assert conv.recv_until("btw.start")[-1]["btw_id"] == "btw-after"
+        conv.send({"type": "btw.cancel", "btw_id": "btw-after"})
+        assert conv.recv_until("btw.end")[-1]["status"] == "stopped"
 
 
 def test_stopping_the_main_turn_cancels_the_side_question(
@@ -389,13 +395,15 @@ def test_gate_rejects_out_of_scope_sessions(session):
     assert side_question.gate(session, "s1") == "stream.btw_unavailable"
 
 
-def test_gate_requires_a_running_main_turn(monkeypatch):
+def test_gate_availability(isolated_home, monkeypatch):
+    """入口常驻：空闲 / 等待确认都可侧问；压缩中、并发侧问才拒绝。"""
     sid = "s-gate"
-    server_shared._RUNNING_TURNS[sid] = "t1"
     try:
-        assert side_question.gate({}, sid) is None
+        assert side_question.gate({}, sid) is None  # 空闲
+        server_shared._RUNNING_TURNS[sid] = "t1"
+        assert side_question.gate({}, sid) is None  # 运行中
         server_shared._PENDING_RESUME.add(sid)
-        assert side_question.gate({}, sid) == "stream.btw_not_running"
+        assert side_question.gate({}, sid) is None  # 续跑中
         server_shared._PENDING_RESUME.discard(sid)
         run = side_question.BtwRun("b", sid, "q", "t1")
         side_question._ACTIVE[sid] = run
@@ -403,7 +411,10 @@ def test_gate_requires_a_running_main_turn(monkeypatch):
         side_question._ACTIVE.pop(sid)
         server_shared._COMPACTING[sid] = {"stage": "summarizing"}
         assert side_question.gate({}, sid) == "stream.busy_compacting"
+        server_shared._COMPACTING.pop(sid, None)
+        assert side_question.gate({"agent_readonly": "archived"}, sid) == "stream.btw_unavailable"
     finally:
+        server_shared._RUNNING_TURNS.pop(sid, None)
         server_shared._PENDING_RESUME.discard(sid)
         server_shared._COMPACTING.pop(sid, None)
         side_question._ACTIVE.pop(sid, None)
@@ -485,18 +496,20 @@ def test_side_question_and_steering_do_not_interfere(
 
 
 def test_side_question_frame_is_never_parked_for_a_later_turn(create_session, ws_conv, bypass_on):
-    """Unlike a steer (which may be parked for the next turn), a rejected side
-    question leaves nothing behind: it is not replayed when a turn starts."""
+    """Unlike a steer (which may be parked for the next turn), a side question
+    asked while idle answers on its own and leaves nothing for the next turn."""
     model = _model([{"text": SIDE_ANSWER}])
     sid = create_session(model, agent_id="dev")
     with ws_conv(sid) as conv:
         _btw(conv, f"{SIDE_MARK} while idle", "btw-p")
-        assert conv.recv_until("btw.end")[-1]["status"] == "rejected"
+        assert conv.recv_until("btw.end")[-1]["status"] == "completed"
         conv.invoke(f"{MAIN_MARK} start now")
         rest = conv.recv_until("message.end", "error")
     assert not events_of(rest, "error"), rest
     assert not events_of(rest, "btw.start"), rest
-    assert all(SIDE_MARK not in _texts(c) for c in model.seen)
+    # 侧问独立完成：主回合的模型请求里没有侧问内容，steer 队列也没被塞东西。
+    assert _main_calls(model)
+    assert all(SIDE_MARK not in _texts(c) and SIDE_ANSWER not in _texts(c) for c in _main_calls(model))
     assert server_shared.steer_drain(sid) == []
 
 

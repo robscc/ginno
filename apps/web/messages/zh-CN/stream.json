@@ -6,7 +6,7 @@
     "busy_wait": "已有回合正在运行，请等待其完成",
     "busy_compacting": "正在压缩历史，完成后可发送",
     "btw_unavailable": "此会话不支持侧问",
-    "btw_not_running": "助手当前未在运行：侧问仅在回合进行中可用",
+    "btw_not_running": "没有正在进行的侧问",
     "btw_busy": "已有一个侧问在进行，请等它结束或先取消",
     "btw_empty": "侧问内容不能为空",
     "btw_too_long": "侧问超过 {limit} 字符",

@@ -1,11 +1,14 @@
 {
   "chat": {
     "btw": {
-      "badge": "侧问模式——单独作答，主回合继续运行",
+      "badge": "侧问模式——单独作答，不进入主对话",
       "exitMode": "退出侧问模式",
-      "placeholder": "顺便问一下…不会打断主回合",
+      "placeholder": "顺便问一下…不打断主回合",
       "toggleAria": "侧问",
-      "toggleTitle": "主回合运行时顺便问一句（不打断、不进入主对话）",
+      "toggleTitle": "顺便问一句（单独作答，不打断、不进入主对话）",
+      "disabledCompacting": "正在压缩上下文，侧问暂不可用",
+      "disabledRemote": "远程会话不支持侧问",
+      "disabledReadonly": "只读会话不能侧问",
       "sendAria": "发送侧问",
       "activeTitle": "已有一个侧问在进行——请等它结束或先取消",
       "thinking": "思考中…",
@@ -18,7 +21,7 @@
       "stopped": "侧问已取消",
       "toolRunning": "读取中…",
       "cardTitle": "侧问",
-      "cardHint": "基于回合开始时的对话作答，不进入主对话",
+      "cardHint": "基于提问时刻的对话作答，不进入主对话",
       "cancel": "取消侧问",
       "dismiss": "关闭"
     },

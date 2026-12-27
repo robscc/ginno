@@ -1,4 +1,4 @@
-# 运行中侧问（Side Question）设计
+# 侧问（Side Question）设计
 
 > 状态：v1 已实现（本地聊天界面 + 本地 runtime）。
 > 参考：MiniMax Code 的 `/btw`——"Ask a side question from the latest committed
@@ -10,8 +10,9 @@
 | 项 | 决定 |
 |---|---|
 | 入口形态 | 输入框右下的**「侧问」切换按钮**（`data-testid="composer-btw-toggle"`，`aria-pressed`），不是 `/btw ` 前缀 |
-| 可用条件 | 本地普通会话 && 主回合运行中 && 未停在审批/提问卡（parked）&& 未在压缩 && 非首页、非远端/渠道/委托回放会话 |
-| 主回合空闲时 | **入口不渲染**（不可用）。服务端同样拒绝并回 `stream.btw_not_running`——前端在回合刚结束的竞态窗口里发出，会得到输入框上方的提示条，而不是退化成普通消息 |
+| 可用条件 | **入口常驻**（非首页的本地会话）。只有正在压缩上下文、远程会话（含已交接）、只读会话（只读镜像 / 角色归档 / 身份失效）以及外部硬锁时置灰禁用；空闲、等待确认（parked）、运行中均可用 |
+| 主回合空闲时 | 照常可用：快照取提问时刻已提交的会话历史（`main_turn_id` 为空 → 不截断）；空闲时 `_TURN_STOP` 残留的上一回合停止信号不取消本次侧问 |
+| 拒绝口径 | 服务端 `side_question.gate` 只在 远程/渠道/只读会话（`stream.btw_unavailable`）、压缩中（`stream.busy_compacting`）、已有另一个侧问在进行（`stream.btw_busy`）时拒绝 |
 | 侧问模式 | 开启后输入框出现紫色徽标条、placeholder 变为「顺便问一下…」；Enter 发侧问并自动退出模式 |
 | 键盘 | Tab 聚焦切换按钮 + Enter/Space 开关；侧问模式下 **Esc 只退出侧问模式，不会停掉主回合**（这是与既有「运行中 Esc = 停止」最关键的分流） |
 | 文案 | `chat.btw.*`（界面）与 `stream.btw_*`（服务端事件）中英齐全 |
@@ -121,7 +122,7 @@ steer 照常可用（e2e：`test_side_question_and_steering_do_not_interfere`）
 | 场景 | 行为 |
 |---|---|
 | 同会话第二个侧问 | `stream.btw_busy` 拒绝；前端在进行中即禁用侧问发送键 |
-| 主回合空闲 / 停在审批卡 | `stream.btw_not_running` 拒绝，**不** park、不重放 |
+| 主回合空闲 / 停在审批卡 | **可用**：`main_turn_id` 为空，快照取整份已提交历史；空闲时残留的 `_TURN_STOP` 信号不取消这次侧问 |
 | 压缩进行中 | `stream.busy_compacting` 拒绝（压缩在改写状态） |
 | 渠道 / 子代理 / 委托 / 远端会话 | `stream.btw_unavailable` 拒绝（这些链路的 `_run_stream` 入口不经过 `btw` 帧，行为不变） |
 | 用户取消侧问 | `btw.cancel` → `btw.end{stopped, stream.btw_stopped}`；主回合不受影响 |
