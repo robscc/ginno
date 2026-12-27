@@ -192,11 +192,19 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
     # 会漏;极窄的「刚被卡片回答、resume 任务在跑」竞态由
     # _turn_lock 串行化,二次 resume 会以 resume_error 落日志,
     # 不会损伤图状态。
+    # 已在队列里的条目被客户端原样重发（requeueSteersOnResume：恢复 parked
+    # turn 前把排队 steer 再发一遍做 exactly-once 兜底）：它是排队注入，不是
+    # 用户在问题卡上输入的新答案。若让它走下面的 steer→answer 转换，排队
+    # 注入会顶替真正的 user_answer（随后 user_answer 因守卫已消费被丢弃），
+    # 注入还会在恢复后的 turn 里再被吸收一次（2026-12-27 实录）。这里直接
+    # 幂等 ack 返回，既不转换答案也不重复入队。
+    _already_queued = shared.steer_has_queued(session_id, steer_id)
     if (
         steer_text
         and not _steer_imgs
         and not _steer_files
         and steer_id not in _ANSWERED_STEERS
+        and not _already_queued
     ):
         # 双信号判定:内存守卫优先(即时;test 里 steer 常在
         # suspension 落盘前 1ms 到达,只查盘会漏),checkpointer
@@ -242,6 +250,20 @@ async def handle_steer(conn: WsConn, msg: dict) -> None:
                 session=session,
             )
             return
+    if _already_queued:
+        _log.info(
+            "steer_resend_queued session=%s steer=%s turn=%s",
+            session_id,
+            steer_id,
+            _steer_turn,
+        )
+        await _push_session_event(
+            session_id,
+            "steer.accepted",
+            {"steer_id": steer_id},
+            _steer_turn,
+        )
+        return
     try:
         _payload = await _prepare_steer_payload(
             steer_text,

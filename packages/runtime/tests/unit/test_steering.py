@@ -936,3 +936,30 @@ def test_digest_channel_legacy_binding_injects_desktop(isolated_home, caplog, mo
     assert str(queued[0]["steer_id"]).startswith("subagent-target-1-")
     # 没走 idle 的合并队列
     assert "sub-chan" not in _NS._PENDING_INJECTIONS
+
+
+def test_steer_has_queued_sees_stash_recall_buffer_and_inflight():
+    """已在队条的 steer 重发识别（2026-12-27 排队注入顶替 ask_user 答案）。"""
+    sid = "sid-has-queued"
+    try:
+        assert not server_shared.steer_has_queued(sid, "m1")
+        server_shared.steer_enqueue(
+            sid, {"steer_id": "m1", "turn_id": "t1", "text": "排队注入"}
+        )
+        assert server_shared.steer_has_queued(sid, "m1")
+        assert not server_shared.steer_has_queued(sid, "m2")
+        assert not server_shared.steer_has_queued("other-sid", "m1")
+
+        # 段末清场挪进 recall buffer 的条目同样认得出
+        server_shared._STEER_STASH.pop(sid, None)
+        server_shared._STEER_RECALL_BUFFER[sid] = [{"steer_id": "m1"}]
+        assert server_shared.steer_has_queued(sid, "m1")
+        server_shared._STEER_RECALL_BUFFER.pop(sid, None)
+
+        # 已排水未提交（inflight）也认得出
+        server_shared.steer_mark_inflight(sid, [{"steer_id": "m1"}])
+        assert server_shared.steer_has_queued(sid, "m1")
+    finally:
+        server_shared._STEER_STASH.pop(sid, None)
+        server_shared._STEER_RECALL_BUFFER.pop(sid, None)
+        server_shared.steer_clear_inflight(sid)
