@@ -366,7 +366,7 @@ def test_badge_running_tasks_zero_when_registry_unavailable(client, monkeypatch)
 
 
 def test_badge_tok_s_aggregates_input_plus_output(client):
-    """tok_s = 最近窗口内 (input+output) token / 请求耗时秒（in+out 总吞吐）。"""
+    """tok_s = 最近 10s 窗口内 (input+output) token / 窗口秒数（并发叠加的总吞吐）。"""
     import time as _t
 
     from ginno_runtime import token_rate
@@ -375,9 +375,9 @@ def test_badge_tok_s_aggregates_input_plus_output(client):
     now = _t.time()
     token_rate.note_call(ts=now - 2, input_tokens=5_000, output_tokens=500, duration_ms=1_000)
     token_rate.note_call(ts=now - 1, input_tokens=3_000, output_tokens=1_500, duration_ms=1_500)
-    # 两条合计 10,000 tokens / 2.5s = 4,000 tok/s
-    assert token_rate.current_tok_s(now) == 4000.0
-    assert _get_badge(client)["tok_s"] == 4000.0
+    # 两条合计 10,000 tokens 都落在 10s 窗口内 → 10,000 / 10s = 1,000 tok/s
+    assert token_rate.current_tok_s(now) == 1000.0
+    assert _get_badge(client)["tok_s"] == 1000.0
 
 
 def test_badge_tok_s_zero_when_idle(client):
@@ -386,5 +386,5 @@ def test_badge_tok_s_zero_when_idle(client):
 
     old = 1_700_000_000.0
     token_rate.note_call(ts=old, input_tokens=10_000, output_tokens=0, duration_ms=1_000)
-    assert token_rate.current_tok_s(old + 1) == 10_000.0
+    assert token_rate.current_tok_s(old + 1) == 1000.0
     assert token_rate.current_tok_s(old + token_rate.WINDOW_S + 1) == 0.0

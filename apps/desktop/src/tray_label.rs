@@ -149,7 +149,7 @@ mod imp {
     const DUCK_PT: f64 = 18.0;
     const GAP: f64 = 4.0;
     const PAD_R: f64 = 3.0;
-    const FONT_PT: f64 = 8.5;
+    const FONT_PT: f64 = 9.0;
 
     type Line = (CFRetained<CTLine>, f64, f64, f64);
 
@@ -205,11 +205,12 @@ mod imp {
         let font = unsafe {
             CTFont::new_ui_font_for_language(CTFontUIFontType::System, FONT_PT * s, None)
         }?;
-        // Dark menubar → white text; light menubar → near-black text.
+        // Yellow text: bright yellow on the dark menubar, deeper amber on the
+        // light one (plain yellow would be unreadable there).
         let (r, g, b) = if dark {
-            (1.0, 1.0, 1.0)
+            (1.0, 0.84, 0.0)
         } else {
-            (0.0, 0.0, 0.0)
+            (0.78, 0.52, 0.0)
         };
         let color = CGColor::new_generic_rgb(r, g, b, 1.0);
 
@@ -241,7 +242,7 @@ mod imp {
         // CoreGraphics user space is y-up (bitmap row 0 = top, i.e. row = h - y).
         let x_text = (PAD_L + DUCK_PT + GAP) * s;
         let top_pad = 0.6 * s;
-        let bottom_pad = 0.6 * s;
+        let bottom_pad = 1.4 * s;
         let y1 = H_PT * s - top_pad - a1;
         let y2 = bottom_pad + d2;
 
@@ -266,16 +267,16 @@ mod imp {
         CGContext::flush(Some(&ctx));
 
         // Duck icon in the left slot (premultiplied into the same buffer).
-        // Memory row index == CG y pixel (row 0 = CG y=0 = bottom); the buffer
-        // is flipped vertically once at the end. Duck pixels are top-down, so
-        // their top row goes to the highest CG row of the slot.
+        // CGBitmapContext memory is top-down: memory row 0 is CG y = height-1
+        // (the top of the image). Duck pixels are top-down too, so their top
+        // row lands in the lowest memory row of the slot — row = y_lo + dy.
         if let Some((src, sw, sh)) = duck {
             let dst_px = (DUCK_PT * SCALE as f64).round() as u32;
             let scaled = scale_rgba_premul(src, sw, sh, dst_px, dst_px);
             let x0 = (PAD_L * SCALE as f64).round() as usize;
             let y_lo_px = (((H_PT - DUCK_PT) / 2.0) * SCALE as f64).round() as usize;
             for dy in 0..dst_px as usize {
-                let row = y_lo_px + (dst_px as usize - 1 - dy);
+                let row = y_lo_px + dy;
                 if row >= height {
                     continue;
                 }
@@ -410,13 +411,18 @@ mod tests {
             (half..img.height as usize).any(row_has_ink),
             "bottom line empty"
         );
-        // Emoji 🔥 in line 2 (bottom half) is drawn in color (red/orange), not
-        // just foreground white — proves CoreText color-emoji fallback works.
+        // Emoji 🔥 in line 2 (bottom half) is drawn in color (red/orange, low
+        // green) rather than the yellow text color — proves the CoreText
+        // color-emoji fallback works.
         let mut warm = 0usize;
         for row in half..img.height as usize {
             for x in 0..img.width as usize {
                 let i = (row * img.width as usize + x) * 4;
-                if img.rgba[i] > 180 && img.rgba[i + 2] < 90 && img.rgba[i + 3] > 100 {
+                if img.rgba[i] > 180
+                    && img.rgba[i + 1] < 140
+                    && img.rgba[i + 2] < 90
+                    && img.rgba[i + 3] > 100
+                {
                     warm += 1;
                 }
             }
@@ -451,9 +457,39 @@ mod tests {
         assert_eq!(px(20, 0).3, 0);
         // Duck slot bottom edge at px 40, then gap before text (x >= 48).
         assert_eq!(px(20, 40).3, 0);
-        // Text column has white ink somewhere in the top half.
+        // Text column has visible ink somewhere in the top half.
         let ink = (0..(img.height as usize / 2)).any(|y| (48..w).any(|x| px(x, y).3 > 40));
         assert!(ink, "no text ink right of the duck slot");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn duck_keeps_top_down_orientation() {
+        // 36x36 duck: top half red, bottom half green. The rendered slot must
+        // stay top-down (red above green) — the icon must not be flipped.
+        let mut duck = Vec::with_capacity(36 * 36 * 4);
+        for y in 0..36 {
+            let (r, g) = if y < 18 { (255u8, 0u8) } else { (0u8, 255u8) };
+            for _ in 0..36 {
+                duck.extend_from_slice(&[r, g, 0, 255]);
+            }
+        }
+        let img = render(&TrayMetrics::default(), Some((&duck, 36, 36)), true).unwrap();
+        let w = img.width as usize;
+        let px = |x: usize, y: usize| {
+            let i = (y * w + x) * 4;
+            (img.rgba[i], img.rgba[i + 1], img.rgba[i + 2])
+        };
+        // Slot spans px rows 4..40 (18pt @2x centered in 44px): top rows red,
+        // bottom rows green.
+        let top = px(20, 10);
+        let bottom = px(20, 34);
+        assert!(top.0 > 200 && top.1 < 60, "duck top not red: {:?}", top);
+        assert!(
+            bottom.1 > 200 && bottom.0 < 60,
+            "duck bottom not green: {:?}",
+            bottom
+        );
     }
 
     #[cfg(target_os = "macos")]
