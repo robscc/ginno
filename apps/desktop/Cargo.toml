@@ -69,6 +69,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   # Menubar two-line label (tray_label.rs): read the effective appearance
   # so the rendered bitmap follows light/dark theme.
   "NSApplication", "NSAppearance",
+  # Menubar label typography: NSFont.monospacedDigitSystemFontOfSize:weight:
+  # for SF Pro tabular digits at adjustable weight (iStat-like), bridged to
+  # CoreText CTFont via the objc2-core-text feature.
+  "NSFont", "NSFontDescriptor", "objc2-core-text",
 ] }
 # CoreText + CoreGraphics rasterize the menubar label text (two lines with
 # color emoji) into an RGBA bitmap that tray.set_icon consumes.

@@ -9,9 +9,10 @@
 //! └─────────────────────┘
 //! ```
 //!
-//! 2026-12-27 用户反馈「字体还是不明显，再大再粗一点」：数字/符号改用
-//! 11pt Emphasized System（加粗）单独成 run；emoji 保持 9pt（两行高度由
-//! emoji 的墨迹决定，所以数字放大加粗后 22pt 菜单栏内的行距/留白不变）。
+//! 2026-12-27 二次调整（对齐 iStat Menus 菜单栏观感 + 数字再大一点）：
+//! 数字/符号用 SF Pro「等宽数字」`monospacedDigitSystemFont` Semibold 12.5pt
+//! （字宽对齐、笔画干净）；`/s` 单位用小号后缀字体 7.5pt（大号斜杠的上下伸出
+//! 会顶破 22pt 两行高度）；emoji 收到 7pt。三套字体按字符分 run 共享基线。
 //!
 //! Tauri's `TrayIcon::set_title` is single-line (`button.setTitle(NSString)`),
 //! so the two-line block is rendered as a bitmap icon instead: CoreText draws
@@ -75,10 +76,24 @@ pub(crate) fn rate_text(tok_s: f64) -> String {
     }
 }
 
-/// 字符归哪套字体：ASCII（数字 / `+` / `/` / `.` / 空格）走加粗文本字体，
-/// 其余（emoji 及变体选择符 / ZWJ）走 emoji 字体。纯函数便于单测。
-pub(crate) fn char_is_emoji(ch: char) -> bool {
-    !ch.is_ascii()
+/// 一行内字符的字体档位：数字/符号用大号数字字体；`/s` 单位用小号后缀字体
+/// （大号 `/` 的上下伸出会顶破 22pt 两行高度）；emoji 及变体选择符 / ZWJ 用
+/// emoji 字体。纯函数便于单测。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FontRun {
+    Number,
+    Unit,
+    Emoji,
+}
+
+pub(crate) fn font_run(ch: char) -> FontRun {
+    if !ch.is_ascii() {
+        FontRun::Emoji
+    } else if ch == '/' || ch == 's' {
+        FontRun::Unit
+    } else {
+        FontRun::Number
+    }
 }
 
 impl TrayMetrics {
@@ -145,6 +160,7 @@ mod imp {
     use super::*;
     use core::ffi::c_void;
 
+    use objc2_app_kit::NSFont;
     use objc2_core_foundation::{
         kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks, CFAttributedString,
         CFDictionary, CFMutableAttributedString, CFRange, CFRetained, CFString, CGAffineTransform,
@@ -153,9 +169,7 @@ mod imp {
         CGBitmapContextCreate, CGColor, CGColorSpace, CGContext, CGImageAlphaInfo,
         CGImageByteOrderInfo,
     };
-    use objc2_core_text::{
-        kCTFontAttributeName, kCTForegroundColorAttributeName, CTFont, CTFontUIFontType, CTLine,
-    };
+    use objc2_core_text::{kCTFontAttributeName, kCTForegroundColorAttributeName, CTFont, CTLine};
 
     const SCALE: usize = 2;
     const H_PT: f64 = 22.0;
@@ -163,12 +177,17 @@ mod imp {
     const DUCK_PT: f64 = 18.0;
     const GAP: f64 = 4.0;
     const PAD_R: f64 = 3.0;
-    // 文本（数字/符号/空格）用 11pt 加粗系统字体（EmphasizedSystem，原名 9pt
-    // 常规体用户反馈「还是不明显」）；emoji 保持 9pt 常规字体。菜单栏固定
-    // 22pt 高：两行墨迹高度由 emoji 决定，数字放大加粗后行距与上下留白不变
-    // （11.5pt 起顶行会顶到 22pt 上缘，故 11pt 是当前上限）。
-    const TEXT_PT: f64 = 11.0;
-    const EMOJI_PT: f64 = 9.0;
+    // 文本（数字/符号/空格）用 SF Pro 等宽数字 `monospacedDigitSystemFont` +
+    // Semibold（0.3，略轻于 Bold 的厚重感，接近 iStat Menus 的清晰度）12.5pt；
+    // `/s` 单位用小号后缀字体 7.5pt（大号 `/` 的上下伸出会把两行顶在一起）；
+    // emoji 收到 7pt 与数字高度视觉平衡。菜单栏固定 22pt（44px@2x）：两行墨迹
+    // 恰好各 21px + 2px 行间留白；13pt 起两行会贴在一起，12.5pt 为当前上限。
+    const TEXT_PT: f64 = 12.5;
+    const EMOJI_PT: f64 = 7.0;
+    const UNIT_PT: f64 = 7.5;
+    // 字重：Semibold（0.3）接近 iStat 的清晰度但不似 Bold 那么厚；调轻可用
+    // NSFontWeightMedium（0.23）。
+    const TEXT_WEIGHT: f64 = 0.3;
     const LINE_GAP_PT: f64 = 1.0;
     // 固定宽度取样：计数封顶 99+、速率最大 999k/s，取到该字体下最宽的文案。
     // 文字列宽只按这两行算，实际数字变化时托盘项宽度不变（不会左右抖动）。
@@ -194,16 +213,13 @@ mod imp {
     const PROBE_X: i32 = 8;
     const PROBE_BASE_ROW: i32 = 48;
 
-    fn attr_dict(
-        font: &CFRetained<CTFont>,
-        color: &CFRetained<CGColor>,
-    ) -> Option<CFRetained<CFDictionary>> {
+    fn attr_dict(font: &CTFont, color: &CFRetained<CGColor>) -> Option<CFRetained<CFDictionary>> {
         let mut keys: [*const c_void; 2] = [
             unsafe { kCTFontAttributeName as *const CFString as *const c_void },
             unsafe { kCTForegroundColorAttributeName as *const CFString as *const c_void },
         ];
         let mut values: [*const c_void; 2] = [
-            CFRetained::as_ptr(font).as_ptr() as *const c_void,
+            (font as *const CTFont) as *const c_void,
             CFRetained::as_ptr(color).as_ptr() as *const c_void,
         ];
         unsafe {
@@ -218,13 +234,14 @@ mod imp {
         }
     }
 
-    /// 建一行 CTLine：ASCII 字符（数字 / `+` / `/` / `.` / 空格）用加粗文本
-    /// 字体，其余字符（emoji 及其变体选择符 / ZWJ）用 emoji 字体，各自成为
-    /// 连续 run 写入 attributes。两套字体共享基线，墨迹高度由 emoji 决定。
+    /// 建一行 CTLine：按 [`font_run`] 分档（数字/符号 → 大号数字字体；`/s`
+    /// 单位 → 小号后缀字体；emoji → emoji 字体），各自成为连续 run 写入
+    /// attributes。三套字体共享基线。
     fn make_line(
         text: &str,
-        text_font: &CFRetained<CTFont>,
-        emoji_font: &CFRetained<CTFont>,
+        text_font: &CTFont,
+        unit_font: &CTFont,
+        emoji_font: &CTFont,
         color: &CFRetained<CGColor>,
     ) -> Option<CFRetained<CTLine>> {
         let cf_text = CFString::from_str(text);
@@ -240,16 +257,21 @@ mod imp {
             );
         }
         let text_dict = attr_dict(text_font, color)?;
+        let unit_dict = attr_dict(unit_font, color)?;
         let emoji_dict = attr_dict(emoji_font, color)?;
+        let dict_for = |run: FontRun| match run {
+            FontRun::Number => &text_dict,
+            FontRun::Unit => &unit_dict,
+            FontRun::Emoji => &emoji_dict,
+        };
         let mut loc: isize = 0;
         let mut run_start: isize = 0;
-        let mut run_emoji = false;
+        let mut run_kind = FontRun::Number;
         for (idx, ch) in text.chars().enumerate() {
-            let is_emoji = char_is_emoji(ch);
+            let kind = font_run(ch);
             if idx == 0 {
-                run_emoji = is_emoji;
-            } else if is_emoji != run_emoji {
-                let dict = if run_emoji { &emoji_dict } else { &text_dict };
+                run_kind = kind;
+            } else if kind != run_kind {
                 unsafe {
                     CFMutableAttributedString::set_attributes(
                         Some(&mutable),
@@ -257,17 +279,16 @@ mod imp {
                             location: run_start,
                             length: loc - run_start,
                         },
-                        Some(dict),
+                        Some(dict_for(run_kind)),
                         false,
                     );
                 }
                 run_start = loc;
-                run_emoji = is_emoji;
+                run_kind = kind;
             }
             loc += ch.len_utf16() as isize;
         }
         if loc > run_start {
-            let dict = if run_emoji { &emoji_dict } else { &text_dict };
             unsafe {
                 CFMutableAttributedString::set_attributes(
                     Some(&mutable),
@@ -275,7 +296,7 @@ mod imp {
                         location: run_start,
                         length: loc - run_start,
                     },
-                    Some(dict),
+                    Some(dict_for(run_kind)),
                     false,
                 );
             }
@@ -371,12 +392,14 @@ mod imp {
         // CGBitmapContext user units are PIXELS (not points): every geometry
         // constant below is scaled by SCALE so 22pt renders as 44px.
         let s = SCALE as f64;
-        let text_font = unsafe {
-            CTFont::new_ui_font_for_language(CTFontUIFontType::EmphasizedSystem, TEXT_PT * s, None)
-        }?;
-        let emoji_font = unsafe {
-            CTFont::new_ui_font_for_language(CTFontUIFontType::System, EMOJI_PT * s, None)
-        }?;
+        // SF Pro with tabular (monospaced) digits at a tuned weight — iStat
+        // Menus-like menubar typography. NSFont is toll-free bridged to CTFont.
+        let text_ns = NSFont::monospacedDigitSystemFontOfSize_weight(TEXT_PT * s, TEXT_WEIGHT);
+        let text_font: &CTFont = text_ns.as_ref();
+        let unit_ns = NSFont::systemFontOfSize_weight(UNIT_PT * s, TEXT_WEIGHT);
+        let unit_font: &CTFont = unit_ns.as_ref();
+        let emoji_ns = NSFont::systemFontOfSize_weight(EMOJI_PT * s, 0.0);
+        let emoji_font: &CTFont = emoji_ns.as_ref();
         // White text on the dark menubar; near-black on the light one
         // (white would be invisible there).
         let (r, g, b) = if dark {
@@ -390,8 +413,8 @@ mod imp {
         let bitmap_info =
             CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
 
-        let l1 = make_line(&lines.top, &text_font, &emoji_font, &color)?;
-        let l2 = make_line(&lines.bottom, &text_font, &emoji_font, &color)?;
+        let l1 = make_line(&lines.top, text_font, unit_font, emoji_font, &color)?;
+        let l2 = make_line(&lines.bottom, text_font, unit_font, emoji_font, &color)?;
         let ink1 = measure_line(&l1, &space, bitmap_info)?;
         let ink2 = measure_line(&l2, &space, bitmap_info)?;
         // Fixed column width from the widest possible captions (count caps at
@@ -400,7 +423,7 @@ mod imp {
         let sample_w = [WIDTH_SAMPLE_TOP, WIDTH_SAMPLE_BOTTOM]
             .into_iter()
             .filter_map(|text| {
-                let line = make_line(text, &text_font, &emoji_font, &color)?;
+                let line = make_line(text, text_font, unit_font, emoji_font, &color)?;
                 measure_line(&line, &space, bitmap_info).map(|ink| ink.width)
             })
             .fold(0, i32::max);
@@ -558,11 +581,14 @@ mod tests {
 
     #[test]
     fn text_symbols_use_text_font_and_emoji_use_emoji_font() {
-        for ch in ['0', '9', '+', '/', '.', 'k', ' '] {
-            assert!(!char_is_emoji(ch), "{ch}");
+        for ch in ['0', '9', '+', '.', 'k', ' '] {
+            assert_eq!(font_run(ch), FontRun::Number, "{ch}");
+        }
+        for ch in ['/', 's'] {
+            assert_eq!(font_run(ch), FontRun::Unit, "{ch}");
         }
         for ch in ['🏃', '✨', '🔥', '\u{fe0f}', '\u{200d}'] {
-            assert!(char_is_emoji(ch), "{ch}");
+            assert_eq!(font_run(ch), FontRun::Emoji, "{ch}");
         }
     }
 
