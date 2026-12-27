@@ -32,13 +32,20 @@ export type McpAppResult = Pick<McpToolUiInfo, "server" | "tool" | "resourceUri"
   result: McpAppDisplayResult;
 };
 
+// Several tools share a tab and resource. Bind provenance to the actual result,
+// never to the last selected tab, serialized layout, or app-provided display fields.
+const resultSources = new WeakMap<McpAppDisplayResult, Pick<McpAppResult, "server" | "tool" | "resourceUri">>();
+export function resultSource(result: McpAppDisplayResult) { return resultSources.get(result); }
+
 export function readMcpAppResult(value: unknown): McpAppResult | undefined {
   if (!value || typeof value !== "object") return undefined;
   const app = value as Partial<McpAppResult>;
   if (typeof app.server !== "string" || typeof app.tool !== "string"
       || typeof app.resourceUri !== "string" || !app.resourceUri.startsWith("ui://")) return undefined;
   if (app.instanceId !== undefined && (typeof app.instanceId !== "string" || !app.instanceId)) return undefined;
-  return Array.isArray(app.result?.content) && !app.result.isError ? app as McpAppResult : undefined;
+  if (!Array.isArray(app.result?.content) || app.result.isError) return;
+  resultSources.set(app.result, { server: app.server, tool: app.tool, resourceUri: app.resourceUri });
+  return app as McpAppResult;
 }
 
 export type ToolsWithUiMap = Record<string, McpToolUiInfo>;

@@ -253,7 +253,7 @@ async def handle_invoke(conn: WsConn, msg: dict) -> None:
             # (they run inline under _turn_lock with no task
             # entry), _RUNNING_TURNS covers every streaming turn.
             _busy = _TURN_TASKS.get(session_id)
-            if session_id in _RUNNING_TURNS or (
+            if session_id in _PENDING_RESUME or session_id in _RUNNING_TURNS or (
                 _busy is not None and not _busy.done()
             ):
                 await _push_session_event(

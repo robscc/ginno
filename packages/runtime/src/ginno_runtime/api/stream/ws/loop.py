@@ -129,13 +129,16 @@ async def run_receive_loop(conn: WsConn) -> None:
                     context_activity.history, conn.session.get("project_slug") or "default", session_id, [],
                 )
             compaction = _COMPACTING.get(session_id)
-            turn_id = _RUNNING_TURNS.get(session_id, "")
+            from .... import cua_wait
+
+            wait = cua_wait.waiting.get(session_id) if cua_wait.parked(session_id) else None
+            turn_id = _RUNNING_TURNS.get(session_id, wait.turn if wait else "")
             summaries = (
                 active_summaries(session_id, turn_id)
                 if msg.get("include_reasoning_summaries", True) else []
             )
             try:
-                _running = session_id in _RUNNING_TURNS
+                _running = session_id in _RUNNING_TURNS or wait is not None
                 # 中途接入的客户端（强制刷新 / 晚打开子代理会话）没有收到本轮
                 # 开头的事件：把进行中 turn 的权威计量随探针下发，前端以此预置
                 # turn-meta，再在基数上继续累加（2026-12-19 子代理「1m42s·3次」）。

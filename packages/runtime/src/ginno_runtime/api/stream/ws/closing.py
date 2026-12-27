@@ -27,3 +27,7 @@ def close_connection(ws: WebSocket, session_id: str, conn: WsConn) -> None:
     _SESSION_WS[session_id] = [
         w for w in (_SESSION_WS.get(session_id) or []) if w is not ws
     ]
+    from .... import cua_wait
+
+    if (wait := cua_wait.waiting.get(session_id)) and not wait.attached():
+        cua_wait.cancel(session_id)

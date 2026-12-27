@@ -242,6 +242,10 @@ export function useComposerSend({
     // queueing (design §3.4). Checked BEFORE the busy gate because a parked
     // turn is still busy but must never receive a queue entry. (Answering is
     // deliberately not gated on attachments — it carries text only.)
+    if (permission?.cuaWaitId) {
+      showComposerHint(tc("browserAccess.pendingHint"));
+      return;
+    }
     if (parked) {
       if (!text) return;
       onSubmit();

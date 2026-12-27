@@ -81,6 +81,7 @@ export async function mcpAppCall(
   if (!r.ok || !data?.ok) {
     throw new Error(failure?.error ?? `mcp call failed (${r.status})`);
   }
+  if (data.mcpApp) data.mcpApp = readMcpAppResult(data.mcpApp);
   return data;
 }
 

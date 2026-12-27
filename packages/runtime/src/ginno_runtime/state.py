@@ -35,6 +35,8 @@ class AgentState(TypedDict):
     # 的技能不因旧记录复活。合并 reducer（同名后者胜）；旧 checkpoint 无此键。
     sticky_skill_refs: Annotated[dict[str, str], _merge_refs]
     pending_tool_calls: list[dict]
+    cua_scopes: NotRequired[dict[str, str]]
+    cua_wait_id: NotRequired[str | None]
     approval_scopes: NotRequired[dict[str, str | None]]
     dispatch_stamps: NotRequired[dict[str, str]]
     # Only graph-owned batch cursor and approval references persist here.

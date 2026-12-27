@@ -196,6 +196,25 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
                 continue
             kind = value.get("kind")
             payload: dict | None = None
+            if kind == "cua_request":
+                from .... import cua_wait
+                from ....cua_access import local_ui
+                from ....server_shared import _TURN_TASKS
+                from ..resume import _stopping_questions, spawn_stop_parked_turn
+
+                if not local_ui(ws) or session_id in _stopping_questions:
+                    continue
+                if (job := _TURN_TASKS.get(session_id)) and not job.done():
+                    continue
+                wait = cua_wait.waiting.get(session_id)
+                if not wait or wait.token != value["token"] or not wait.attached():
+                    if cua_wait.parked(session_id):
+                        cua_wait.cancel(session_id)
+                    else:
+                        spawn_stop_parked_turn(session, session_id, "")
+                elif cua_wait.parked(session_id):
+                    await ws.send_text(_ev("permission.request", cua_wait.payload(wait)))
+                continue
             if kind == "permission_request":
                 payload = permission_request_payload(value)
                 if payload is not None and has_approval_target(value):

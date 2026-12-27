@@ -24,6 +24,10 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
     items = delta if isinstance(delta, (list, tuple)) else [delta]
     for intr in items:
         value = getattr(intr, "value", None) or intr
+        if isinstance(value, dict) and value.get("kind") == "cua_request":
+            ctx.parked_cua = value
+            ctx.saw_interrupt = True
+            continue
         if (
             isinstance(value, dict)
             and value.get("kind") == "permission_request"

@@ -1562,3 +1562,17 @@ describe("stream display commits", () => {
     expect(commit.mock.results[5]?.value).toEqual({ text: "visible hidden disconnect old background", permission: undefined, live: true });
   });
 });
+
+
+it("keeps CUA waits separate from ordinary approvals and clears them on dispatch", () => {
+  const send = vi.fn();
+  const socket = { send, readyState: 1 } as unknown as WebSocket;
+  const { ctx } = makeBag({ curSessionIdRef: { current: SID }, socketsRef: { current: { [SID]: socket } } });
+  handle(ctx, SID, { event: "permission.request", tool: "browser_read_page", args: {}, cuaWaitId: "wait" });
+  respond(ctx, "allow");
+  respond(ctx, "deny");
+  expect(send).not.toHaveBeenCalled();
+  expect(ctx.permsRef.current[SID]?.cuaWaitId).toBe("wait");
+  handle(ctx, SID, { event: "tool.end", id: "read", name: "browser_read_page", content: "ok" });
+  expect(ctx.permsRef.current[SID]).toBeNull();
+});

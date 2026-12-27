@@ -13,6 +13,7 @@ export function onPermissionRequest(ctx: EngineCtx, sid: string, ev: ServerEvent
     approvalAnswered(ctx.socketsRef.current[sid], target)))) return;
   const resources = ev.browserResources;
   ctx.permsRef.current[sid] = { tool: ev.tool as string, args: ev.args, ...(target && { target }),
+    ...(typeof ev.cuaWaitId === "string" && { cuaWaitId: ev.cuaWaitId }),
     ...(Array.isArray(resources) && resources.every(r => typeof r === "string") && { browserResources: resources }),
   };
 }

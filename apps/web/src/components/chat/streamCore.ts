@@ -135,6 +135,7 @@ export function failedTurnBannerVisible(
 }
 
 export interface PermissionPrompt {
+  cuaWaitId?: string;
   browserResources?: string[];
   tool: string;
   args: unknown;

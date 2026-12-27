@@ -1,7 +1,7 @@
 """Local CUA authority. All state transitions run synchronously on the sidecar loop.
 
 Only the scheduler registers delegation edges. Tool inputs never name an owner,
-resource, generation or approval. A card authorizes a retry, never a queued action.
+resource, generation or approval. Only pre-dispatch graph interrupts can resume.
 """
 
 from __future__ import annotations
@@ -226,6 +226,14 @@ class Access:
         ):
             raise Stale
         self._apply(sid, card.missing, decision)
+
+    def grant_missing(self, sid: str, grant: Grant, missing: tuple[str, ...], decision: str) -> None:
+        if (decision not in ("allow", "session") or sid != grant.root or not missing
+                or self.snapshot(sid, grant.resources) != grant
+                or any(self.state(sid, k) == "deny" for k in grant.resources)
+                or tuple(k for k in grant.resources if self.state(sid, k) == "ask") != missing):
+            raise Stale
+        self._apply(sid, missing, decision)
 
     def manage(self, sid: str, resource: str, generation: str, decision: str) -> None:
         if (

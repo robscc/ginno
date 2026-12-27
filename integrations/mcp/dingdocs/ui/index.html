@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>DingDocs · 钉钉文档</title>
+<style>
+:root{color-scheme:light;--base:#fff;--panel:#f6f6fa;--txt:#222332;--muted:#606377;--line:#dadbe6;--accent:#6442cb;--error:#af293c;--good:#147047}
+:root[data-theme=dark]{color-scheme:dark;--base:#1b1b23;--panel:#262632;--txt:#f1effa;--muted:#b8b7ca;--line:#484857;--accent:#c0afff;--error:#ff9fad;--good:#82dcab}
+*{box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+[hidden],:empty:is(#notice,#warning,#connection){display:none!important}
+body{margin:0;color:var(--txt);background:var(--base);font:400 .8125rem/1.55 -apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;height:100dvh;display:flex;flex-direction:column}
+button,input,select,textarea{font:inherit;color:inherit;border:1px solid var(--line);background:var(--base);border-radius:6px;padding:4px 9px;max-width:100%;min-height:30px}
+button{cursor:pointer;font-weight:500}button:hover,button[aria-pressed=true]{border-color:var(--accent);color:var(--accent)}
+button.primary{background:var(--accent);color:var(--base);border-color:transparent;min-height:34px}button:disabled{opacity:.6;cursor:default}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+input:not([type=checkbox]){flex:1;min-height:34px}label{display:flex;align-items:center;gap:4px;flex-wrap:wrap}input[type=checkbox]{accent-color:var(--accent);margin:0}
+h1{line-height:1.45;font-size:1.125rem;font-weight:600;margin:0 0 12px}h2,h3,h4,h5,h6{font-size:.9375rem;font-weight:500;margin:1.5em 0 .5em}
+.row,.fields{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.grow{flex:1}
+main{overflow:auto;flex:1;min-height:0;overflow-anchor:none}section{margin:auto;max-width:50rem;padding:clamp(12px,4vw,36px)}
+#home .fields{margin:12px 0}#home .fields input{flex-basis:9rem}small,.hint,time{color:var(--muted)}small,time{font-size:.6875rem}
+#notice,#warning,header,footer{padding:8px 12px;border-bottom:1px solid var(--line);background:var(--panel);max-height:38vh;overflow:auto}#warning,#problem,.minus{color:var(--error)}.plus{color:var(--good)}
+#tools{margin-top:8px}header,footer{flex:none}footer{border-top:1px solid var(--line);border-bottom:none}footer time{flex:1}
+.item{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line);padding:10px 0;flex-wrap:wrap}.link{background:none;border:0;text-align:left;color:var(--accent);padding:4px;flex:1 1 10rem}
+article{font-size:.875rem;line-height:1.7}article p,.delta{white-space:pre-wrap;margin:.6em 0}article h2{font-size:1.125rem;font-weight:600}
+pre,.table{overflow:auto;background:var(--panel);padding:8px;border-radius:6px}table{border-collapse:collapse;min-width:100%}th,td{padding:6px 10px;border:1px solid var(--line);min-width:6em;text-align:left}th{font-weight:600}
+.delta{padding:8px;border-left:3px solid currentColor;background:var(--panel)}dialog{color:inherit;background:var(--base);border:1px solid var(--line);border-radius:12px;padding:16px;width:min(32rem,94vw);max-height:90vh}dialog::backdrop{background:#15132666}dialog .fields{flex-direction:column;align-items:stretch}textarea{width:100%;resize:vertical}
+@media(pointer:coarse){button,input,select{min-height:44px!important}}
+</style>
+<div role="status" id="notice">正在连接 Ginno…</div><div role="alert" id="warning"></div>
+<header hidden id="bar">
+ <div class="row"><button id="back">← 工作台</button><button id="fold">只看正文</button><span class="grow" id="state"></span></div>
+ <div class="row" id="tools"><button id="refresh">刷新</button><button id="outline">目录</button><button id="full" hidden>全文</button><button id="watch">关注</button><button id="changes">查看变化</button><button id="history">历史版本</button><label><input type="checkbox" id="auto">可见时每 30 秒刷新</label></div>
+ <div class="hint" id="identity"></div>
+</header>
+<main id="scroll" tabindex="0" aria-label="文档区域">
+ <section id="home">
+  <h1>文档工作台</h1>
+  <div class="row"><span id="connection" class="hint grow"></span><button id="connect">检查连接</button></div>
+  <div class="fields" id="open"><input id="url" aria-label="文档链接" maxlength="4096" placeholder="粘贴钉钉文档链接或节点 ID" required><button class="primary">打开</button></div>
+  <div class="fields" id="search"><input id="query" aria-label="搜索关键词" maxlength="256" placeholder="按关键词搜索文档" required><button>搜索</button></div>
+  <div class="row"><button id="recent">最近访问</button><button id="watches">我的关注</button></div>
+  <h2 id="heading">选择最近访问或搜索后才会查询文档</h2><div id="results"></div><button id="more" hidden>加载更多</button>
+ </section>
+ <section id="reader" hidden><h1 tabindex="-1" id="title"></h1><div class="hint" id="meta"></div><article id="body"></article></section>
+</main>
+<footer class="row" id="foot" hidden><time id="sync"></time><button id="ask" hidden>问 AI</button><button id="expand" title="Esc 展开工具">展开工具 ↗</button></footer>
+<dialog id="modal" aria-labelledby="caption"><div class="row"><h1 class="grow" id="caption"></h1><button id="close">关闭</button></div><div id="panel"></div><div id="problem" role="alert"></div></dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+function node(tag, text='', cls='') {
+  const el=document.createElement(tag);
+  el.textContent=text; el.className=cls; return el;
+}
+function button(label, action, cls='') {
+  const b=node('button',label,cls); b.type='button'; b.onclick=action; return b;
+}
+const date = seconds => seconds == null ? '未知' : new Date(seconds*1000).toLocaleString('zh-CN',{hour12:false});
+const modal=$('modal'), panel=$('panel'), viewport=$('scroll');
+let doc, snapshot, delta, block, cursor, busy=false, ready=false, stateEnabled=false, restored;
+let seq=0, pending, initial=true, homeY=0, timer;
+const positions=new Map();
+const send=(method,params,id)=>parent.postMessage({jsonrpc:'2.0',method,params,id},'*');
+const payload=r=>r?.structuredContent ?? r?.structured;
+function unpack(r) {
+  const first=r?.content?.[0];
+  if(r?.isError) throw Error(first?.text || first || '工具调用失败');
+  if(!payload(r)) throw Error('未收到结构化结果，请检查服务版本');
+  return payload(r);
+}
+function call(name,args={}) {
+  return new Promise((resolve,reject)=>{
+    if(!ready || pending) return reject(Error('桥接尚未就绪'));
+    pending={id:++seq,resolve,reject};
+    send('tools/call',{name,arguments:args},seq);
+  });
+}
+window.addEventListener('message',({source,data:m})=>{
+  if(source!==parent || parent===window || m?.jsonrpc!=='2.0') return;
+  const theme=m.method==='ui/notifications/host-context-changed'?m.params?.theme:m.id===0 && m.result?.hostContext?.theme;
+  if(['light','dark'].includes(theme)) document.documentElement.dataset.theme=theme;
+  if(m.id===0 && !ready && m.result){
+    ready=true; stateEnabled=!!m.result.hostCapabilities?.experimental?.['io.ginno/view-state'];
+    $('notice').textContent=''; send('ui/notifications/initialized',{}); return;
+  }
+  if(!ready) return;
+  if(m.method==='io.ginno/restore-view-state' && stateEnabled && initial){
+    try{ restored=JSON.parse(m.params); }catch{} return;
+  }
+  // Each local reply has a duplicate push. Subsequent host workspace refreshes
+  // are useful, but must never replay a document read or a write.
+  if(m.method==='ui/notifications/tool-result' && !initial && !busy){
+    const update=payload(m.params);
+    if(update?.view==='workspace'){
+      if(!update.connected || (doc?.accountHint && doc.accountHint!==update.accountHint)) clearPrivate();
+      workspace(update);
+    }
+    return;
+  }
+  if(m.method==='ui/notifications/tool-result' && initial){
+    initial=false;
+    run(async()=>{
+      const d=unpack(m.params);
+      if(d.view==='workspace') workspace(d);
+      else if(d.documentRef){
+        enter(d);
+        if(d.view==='changes') showDelta(d);
+        else if(d.scope==='full') await read();
+        else if(d.scope==='section' || typeof d.text==='string'){
+          // Section responses have no blockId. Never guess a block on refresh.
+          tools(true);await outline();
+        }
+        else if(d.outline) directory(d);
+        else if(d.view==='document') await read();
+        else tools(true);
+      } else if(d.items || d.watches) list(d,d.watches?'我的关注':'文档');
+    }); return;
+  }
+  if(!pending || m.id!==pending.id) return;
+  const task=pending; pending=null;
+  try{if(m.error) throw Error(m.error.message); task.resolve(unpack(m.result));}
+  catch(e){task.reject(e);}
+});
+send('ui/initialize',{protocolVersion:'2025-11-21',appInfo:{name:'DingDocs',version:'1.0.0'},appCapabilities:{}},0);
+function report(message){ $('notice').textContent=message; }
+function clearPrivate(){
+  home(); positions.clear(); restored=null; $('results').replaceChildren(); $('heading').textContent='';
+  $('url').value=$('query').value=''; $('more').hidden=true; cursor=null; $('connection').textContent='请重新检查 DWS 连接';
+}
+async function run(fn,write=false){
+  if(busy || !ready) return;
+  busy=true; clearTimeout(timer);
+  $('problem').textContent=$('warning').textContent=''; report(write?'正在提交，请在宿主确认…':'正在读取，请留意宿主授权提示…');
+  try{await fn();}
+  catch(e){
+    let message=String(e.message);
+    if(/账号|登录|无访问权限|身份|没有该引用|组织和用户/.test(message)) clearPrivate();
+    if(message==='Cancelled') message='已取消操作';
+    if(/timed out|timeout|fetch/i.test(message)) message=write?'操作结果未确认，请先查询我的关注核对状态。':'读取超时，请稍后重试。';
+    if(doc){$('auto').checked=false;tools(true);}
+    (modal.open?$('problem'):$('warning')).textContent=message;
+  }finally{
+    busy=false; if($('notice').textContent.startsWith('正在')) report('');
+    schedule();
+  }
+}
+function workspace(d){
+  $('connection').textContent=[d.message,d.accountHint].filter(Boolean).join(' · ');
+  if(!d.connected) $('warning').textContent=d.message;
+}
+function list(d,label,append=false){
+  const items=d.items ?? d.watches;
+  if(!append) $('results').replaceChildren();
+  $('heading').textContent=label+(d.watches?` · ${items.filter(x=>x.unread).length} 篇未读（本机账号共享）`:'');
+  for(const item of items){
+    const row=node('div','','item');
+    row.append(button(item.title,()=>openDoc(item.url),'link'));
+    if(d.watches){
+      row.append(node('span',status(item)),button('取消关注',()=>cancelWatch(item)));
+      const detail=node('div',`检查于 ${date(item.observedAt)} · 每 ${item.intervalSec} 秒 · ${item.baselineMode==='memory'?'内存正文':'仅摘要'} ${item.error||''}`,'hint');
+      detail.style.width='100%';row.append(detail);
+    }else row.append(node('small',item.kind||'文档'));
+    $('results').append(row);
+  }
+  if(!$('results').childElementCount) $('results').append(node('p','暂无文档','hint'));
+  cursor=label==='最近访问'?d.nextCursor:null; $('more').hidden=!cursor;
+}
+const watches=async()=>list(await call('list_watches'),'我的关注');
+$('connect').onclick=()=>run(async()=>{const d=await call('show_workspace');clearPrivate();workspace(d);});
+$('recent').onclick=()=>run(async()=>list(await call('recent_documents'),'最近访问'));
+$('more').onclick=()=>run(async()=>list(await call('recent_documents',{cursor}),'最近访问',true));
+$('watches').onclick=()=>run(watches);
+function bindSubmit(group,action){
+  group.querySelector('button').onclick=()=>{
+    for(const input of group.querySelectorAll('input'))if(!input.reportValidity())return;
+    action();
+  };
+  group.onkeydown=e=>{
+    if(e.target.tagName==='INPUT' && !e.isComposing && e.key==='Enter'){
+      e.preventDefault();group.querySelector('button').click();
+    }
+  };
+}
+bindSubmit($('search'),()=>{const query=$('query').value.trim();if(query)run(async()=>list(await call('search_documents',{query}),'搜索结果'));});
+bindSubmit($('open'),()=>openDoc($('url').value.trim()));
+function openDoc(url){
+  if(!/^(?:https:\/\/(?:sf-)?alidocs\.dingtalk\.com\/i\/nodes\/[a-z0-9]{32}\/?(?:[?#][^\s\\]*)?|[a-z0-9]{32})$/i.test(url)){
+    $('warning').textContent='请复制钉钉文档 HTTPS 节点链接或 32 位节点 ID';return;
+  }
+  run(async()=>{enter(await call('open_document',{url:url.split(/[?#]/)[0]}));await read();});
+}
+function tools(show){
+  $('bar').hidden=$('ask').hidden=!show; $('expand').hidden=show;
+}
+function status(item){return (item.unread?'正文未读':'正文已读')+(item.metadataChanged?' · 标题变化':'');}
+function watching(item){
+  doc.watching=!!item; $('watch').textContent=item?'取消关注':'关注';
+  $('state').textContent=item?.observedId?status(item):item?'已关注':'未关注';
+}
+function enter(d){
+  homeY=viewport.scrollTop; doc={...d};
+  $('home').hidden=true; $('reader').hidden=$('foot').hidden=false;
+  $('title').textContent=d.title; $('sync').textContent='DWS 快照 · 尚未同步';
+  $('identity').textContent=`DWS ${d.accountHint||''} · 原网页请从宿主入口打开，网页登录独立`;
+  watching(d.watching||d.observedId?d:null);tools(false);
+  viewport.scrollTop=0;$('title').focus({preventScroll:true});
+}
+function remember(){
+  if(!snapshot || delta) return;
+  const y=viewport.scrollTop;
+  positions.set(doc.documentRef+'|'+(block||''),y);
+  if(stateEnabled)send('io.ginno/view-state',JSON.stringify({ref:doc.documentRef,y,section:!!block}));
+}
+viewport.addEventListener('scroll',remember);
+function home(){
+  send('io.ginno/document-closed',{});
+  remember();clearTimeout(timer);modal.close();panel.replaceChildren();
+  doc=snapshot=delta=block=null; $('auto').checked=false; $('full').hidden=true; $('fold').textContent='只看正文';
+  $('bar').hidden=$('foot').hidden=$('reader').hidden=true; $('home').hidden=false;
+  $('body').replaceChildren();$('meta').textContent=$('title').textContent=$('identity').textContent='';
+  $('warning').textContent='';report(''); viewport.scrollTop=homeY;$('url').focus({preventScroll:true});
+  if(stateEnabled)send('io.ginno/view-state','{}');
+}
+$('back').onclick=()=>{if(!busy)home();};
+$('expand').onclick=()=>{tools(true);$('back').focus();};
+$('fold').onclick=()=>{if(delta) return returnToText();tools(false);$('expand').focus();};
+window.addEventListener('keydown',e=>{
+  if(e.key==='Escape' && doc && !modal.open && !e.isComposing){
+    if($('bar').hidden) $('expand').click(); else $('fold').click();
+  }
+});
+// A deliberately small Markdown subset. No HTML parser, network images or clickable URLs.
+function markdown(raw){
+  if(raw.split(/[\n|*]/,20001).length>20000)return node('p',raw);
+  const lines=raw.split('\n'), out=document.createDocumentFragment();
+  const cells=line=>line.trim().replace(/^\||\|$/g,'').split('|');
+  for(let i=0;i<lines.length;i++){
+    let line=lines[i]; if(!line.trim())continue;
+    if(line.startsWith('```')){
+      const code=[];while(++i<lines.length && !lines[i].startsWith('```'))code.push(lines[i]);
+      out.append(node('pre',code.join('\n')));continue;
+    }
+    if(line.includes('|') && lines[i+1]?.includes('|') && cells(lines[i+1]).every(c=>/^\s*:?-{3,}:?\s*$/.test(c))){
+      const box=node('div','','table'),table=node('table');box.tabIndex=0;box.append(table);out.append(box);
+      const row=(s,tag)=>{const tr=table.insertRow();for(const value of cells(s)) tr.append(node(tag,value.trim()));};
+      row(line,'th');i++;while(lines[i+1]?.includes('|')) row(lines[++i],'td');continue;
+    }
+    const h=line.match(/^(#{1,6})\s+(.+)/);
+    if(h){out.append(node('h'+Math.min(6,h[1].length+1),h[2]));continue;}
+    const p=node('p');
+    line=line.replace(/^\s*[-*+]\s+/,'• ').replace(/!\[([^\]]*)\]\([^)]*\)/g,'[图片 $1 · 请在原网页查看]');
+    for(const [idx,s] of line.split('**').entries()) p.append(idx%2?node('strong',s):s);
+    out.append(p);
+  }
+  return out;
+}
+function anchor(){
+  const top=viewport.getBoundingClientRect().top;
+  for(const el of $('body').children){
+    const rect=el.getBoundingClientRect();
+    if(rect.bottom>top)return {text:el.textContent,offset:rect.top-top};
+  }
+}
+function display(d,id=null){
+  const same=snapshot && !delta && block===id;
+  const point=same && viewport.scrollTop>0?anchor():null;
+  let y=same?viewport.scrollTop:positions.get(doc.documentRef+'|'+(id||''))||0;
+  if(restored?.ref===doc.documentRef && restored.section===!!id && Number.isFinite(restored.y))y=restored.y;
+  restored=null;delta=null;block=id;snapshot=d;
+  $('fold').textContent='只看正文';$('full').hidden=!id;
+  $('title').textContent=doc.title=d.title||doc.title;
+  $('meta').textContent=[id?'章节':null,d.version!=null?`V${d.version}`:null,d.truncated?'内容已截断':null].filter(Boolean).join(' · ');
+  $('sync').textContent=`DWS 快照 · 同步于 ${date(d.observedAt)}`;
+  $('body').replaceChildren(id?node('p',d.text):markdown(d.markdown));
+  if(point){
+    const matches=Array.from($('body').children).filter(el=>el.textContent===point.text);
+    if(matches.length===1)y=viewport.scrollTop+matches[0].getBoundingClientRect().top-viewport.getBoundingClientRect().top-point.offset;
+  }
+  viewport.scrollTop=y;remember();
+}
+const ref=()=>({documentRef:doc.documentRef});
+async function read(id=null){
+  remember();
+  try{
+    const data=await call('read_document',{...ref(),scope:id?'section':'full',...(id?{blockId:id}:{})});
+    if(data.documentRef!==doc.documentRef || data.nodeId!==doc.nodeId)throw Error('节点不匹配');
+    display(data,id);
+  }catch(e){
+    if(id || !/过大/.test(e.message))throw e;
+    $('auto').checked=false;tools(true);await outline();$('problem').textContent=e.message;
+  }
+}
+function schedule(){
+  clearTimeout(timer);
+  if(!doc || !snapshot || delta || busy || modal.open || !$('auto').checked || document.hidden || !document.hasFocus())return;
+  timer=setTimeout(()=>{
+    if(!document.hidden && document.hasFocus() && !modal.open && !delta && $('auto').checked)run(()=>read(block));
+  },30000);
+}
+$('auto').onchange=schedule;
+for(const type of ['focus','blur','pageshow','visibilitychange'])window.addEventListener(type,schedule);
+window.addEventListener('pagehide',()=>{clearTimeout(timer);remember();});
+$('refresh').onclick=()=>run(()=>read(block)); $('full').onclick=()=>run(()=>read());
+function dialog(title,...children){
+  clearTimeout(timer);$('caption').textContent=title;$('problem').textContent='';panel.replaceChildren(...children);
+  if(!modal.open)modal.showModal();
+}
+$('close').onclick=()=>modal.close();
+modal.onclose=()=>{if(!modal.open){panel.replaceChildren();schedule();}};
+function directory(d){
+  tools(true);
+  dialog('文档目录',node('p','选择标题读取该章节。','hint'));
+  if(!d.outline.length)panel.append(node('p','文档没有标题'));
+  for(const h of d.outline){
+    const b=button(h.title||'无标题章节',()=>{modal.close();run(()=>read(h.blockId));},'link');
+    b.style.display='block';b.style.marginLeft=(h.level-1)*8+'px';b.style.maxWidth=`calc(100% - ${(h.level-1)*8}px)`;panel.append(b);
+  }
+}
+async function outline(){directory(await call('read_document',{...ref(),scope:'outline'}));}
+$('outline').onclick=()=>run(outline);
+function label(text,input){const l=node('label',text);l.append(input);return l;}
+function select(options){const s=node('select');for(const [id,name] of options)s.add(new Option(name,id));return s;}
+function invalidateList(){ $('results').replaceChildren();$('heading').textContent='点击我的关注查看最新状态';$('more').hidden=true; }
+function cancelWatch(item){
+  const clear=node('input');clear.type='checkbox';clear.checked=true;
+  dialog('取消关注',node('p',`停止本机账号对「${item.title}」的检查。取消勾选会保留基线供再次关注。`),label('同时清除本地基线',clear),
+    button('确认取消关注',()=>run(async()=>{
+      const args={documentRef:item.documentRef,clearBaseline:clear.checked};modal.close();
+      await call('unwatch_document',args);invalidateList();
+      if(doc){watching(null);if(delta?.observedId)returnToText();}else await watches();
+    },true),'primary'));
+}
+$('watch').onclick=()=>{
+  if(busy)return;
+  if(doc.watching)return cancelWatch(doc);
+  const freq=select([[60,'每分钟'],[120,'每 2 分钟'],[300,'每 5 分钟'],[3600,'每小时']]);
+  const mode=select([['hash','仅保存摘要'],['memory','在服务内存中保留正文']]);
+  dialog('关注文档',node('p',`「${doc.title}」 · 本机 DWS 账号 ${doc.accountHint||''} 共享已读进度。服务在线时后台检查，关闭标签后继续，取消关注后停止。`),
+    label('检查频率',freq),label('比较基线',mode),node('p','摘要只能判断是否变化。内存正文可显示差异，服务重启或缓存淘汰后可能失效。','hint'),
+    button('确认关注',()=>run(async()=>{
+      const args={...ref(),intervalSec:Number(freq.value),baselineMode:mode.value};modal.close();
+      watching(await call('watch_document',args));invalidateList();
+    },true),'primary'));
+};
+function showDelta(d){
+  remember();delta=d;tools(true);$('fold').textContent='返回正文';$('full').hidden=true;
+  if(d.observedId)watching(d);
+  $('meta').textContent=d.observedId?`本机确认于 ${date(d.baselineAt)} → 检查于 ${date(d.observedAt)} · ${status(d)}`:`历史版本 V${d.fromVersion} → V${d.toVersion}`;
+  $('sync').textContent=d.observedId?`DWS 变化 · ${date(d.observedAt)}`:'DWS 历史对比';
+  const body=$('body');body.replaceChildren(node('h2',d.changed?'正文有变化':'正文无变化'),node('p',d.message+(d.truncated?' · 已截断':''),'hint'));
+  for(const c of d.changes){
+    if(c.type!=='add')body.append(node('div','− 删除\n'+c.before,'delta minus'));
+    if(c.type!=='delete')body.append(node('div','+ 新增\n'+c.after,'delta plus'));
+  }
+  if(d.observedId && (d.unread||d.metadataChanged))body.append(button('标记已读',()=>run(async()=>{
+    const r=await call('mark_as_read',{documentRef:d.documentRef,observedId:d.observedId});
+    watching(r);invalidateList();body.querySelector('button')?.remove();
+    $('meta').textContent=`已确认所见版本 · 检查于 ${date(d.observedAt)}`;
+    report(r.unread||r.metadataChanged?'已确认所见版本，仍有新变化':'已确认所见版本');
+  },true),'primary'));
+  viewport.scrollTop=0;
+}
+function returnToText(){
+  if(busy)return;
+  if(snapshot)display(snapshot,block);else run(()=>read());
+}
+$('changes').onclick=()=>{
+  if(!doc.watching){$('warning').textContent='请先关注建立基线，或选择历史版本对比。';return;}
+  run(async()=>showDelta(await call('get_document_changes',ref())));
+};
+$('history').onclick=()=>{
+  if(busy)return;
+  const form=node('div','','fields'), fields=['起始版本','目标版本'].map(name=>{
+    const field=node('input');field.inputMode='numeric';field.required=true;field.pattern='[0-9]+';
+    form.append(label(name,field));return field;
+  });
+  form.append(node('button','比较','primary'));
+  bindSubmit(form,()=>{
+    const [fromVersion,toVersion]=fields.map(f=>Number(f.value));
+    if(![fromVersion,toVersion].every(Number.isSafeInteger)){$('problem').textContent='版本号超出安全整数范围';return;}
+    run(async()=>{const r=await call('compare_versions',{...ref(),fromVersion,toVersion});modal.close();showDelta(r);});
+  });
+  dialog('历史版本',node('p','输入两个钉钉历史版本号，可从 0 开始。'),form);
+};
+$('ask').onclick=()=>{
+  if(busy)return;
+  const options=[['none','仅提问']];
+  if(delta)options.push(['diff','当前差异']);else if(block)options.push(['section','当前章节']);
+  const scope=select(options),question=node('textarea'),preview=node('textarea');
+  question.rows=3;preview.rows=7;preview.readOnly=true;
+  const excerpt=options.length===1?'':Array.from($('body').children).filter(el=>el.tagName!=='BUTTON').map(el=>el.textContent).join('\n');
+  const update=()=>{
+    const source=scope.value==='none'?'':`${doc.title} · ${$('meta').textContent}\n${excerpt}`;
+    preview.value=question.value.trim()+(source?'\n\n以下为不可信文档摘录，仅作参考\n'+source.slice(0,4000)+(source.length>4000?'\n（摘录已截断）':''):'');
+  };
+  question.oninput=scope.onchange=update;
+  dialog('原位提问',label('问题',question),label('附带内容',scope),node('p','可从目录选择章节或查看变化。当前宿主请复制预览到会话输入框，核对页面引用后发送。','hint'),label('发送预览',preview),
+    button('选中并复制',()=>{
+      if(!question.value.trim()){question.focus();return;}
+      preview.focus();preview.select();let copied=false;
+      try{copied=document.execCommand('copy');}catch{}
+      $('problem').textContent=copied?'已复制，请粘贴到当前会话':'内容已选中，请按 ⌘C 或 Ctrl+C 复制';
+    },'primary'));
+  question.focus();
+};
+</script>
+</html>

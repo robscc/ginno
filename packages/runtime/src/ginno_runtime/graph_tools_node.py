@@ -120,13 +120,14 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
                 call = {**call, "args": {**call["args"], "kind": kind}}
                 request = request.override(tool_call=call)
         state = request.runtime.state
-        if not prepare.covered(call["name"], call["args"]) and not (
-            call["name"].startswith("browser_") and (state.get("approval_scopes") or {}).get(call["id"])
-        ):
+        digest = (state.get("approval_scopes") or {}).get(call["id"])
+        browser = call["name"].startswith("browser_")
+        if browser and not digest:
+            digest = (state.get("cua_scopes") or {}).get(call["id"])
+        if not prepare.covered(call["name"], call["args"]) and not (browser and digest):
             return await wrapper(request, execute)
         ctx = _permission_context(state, request.runtime.config, None, hook_dispatcher)
         stamp = (state.get("dispatch_stamps") or {}).get(call["id"])
-        digest = (state.get("approval_scopes") or {}).get(call["id"])
         with prepare.bind(ctx["thread_id"], hook_dispatcher, ctx["plugin_hooks"], stamp, digest):
             return await wrapper(request, execute)
 

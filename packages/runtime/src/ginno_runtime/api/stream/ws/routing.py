@@ -85,7 +85,7 @@ async def handle_plan_deliveries(
             _report.append({"id": _tid, "label": _d["label"], "state": "channel_readonly"})
             return
         _payload_text = f"[来自 {_src_title} 的投递]\n{_body}"
-        if _tid in _RUNNING_TURNS:
+        if _tid in _PENDING_RESUME or _tid in _RUNNING_TURNS:
             _steer_id = f"deliver-{turn_id[:8]}-{_tid[:8]}"
             shared.steer_enqueue(
                 _tid,

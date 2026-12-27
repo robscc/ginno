@@ -14,6 +14,7 @@ const viewState = new WeakMap<McpAppTarget, string>();
 
 type ViewProps = {
   viewTarget?: McpAppTarget;
+  onDocumentClosed?: () => void;
   onOpenView?: (view?: McpAppTarget["view"]) => void;
 };
 
@@ -55,7 +56,7 @@ export function McpAppFrame({ app, result, className, onCallResult, ...view }: V
   );
 }
 
-function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView }: ViewProps & {
+function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView, onDocumentClosed }: ViewProps & {
   ui: McpToolUiPayload;
   result: McpAppDisplayResult;
   onCallResult?: (result: McpAppResult) => void;
@@ -63,7 +64,7 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView }: Vi
   const t = useTranslations("chat.mcpApp");
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const bridgeRef = useRef<McpAppBridge | null>(null);
-  const propsRef = useRef({ result, onCallResult, onOpenView });
+  const propsRef = useRef({ result, onCallResult, onOpenView, onDocumentClosed });
   const approval = useRef<((ok: boolean) => void) | null>(null);
   const modal = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState<{ name: string; args: Record<string, unknown> }>();
@@ -109,8 +110,8 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView }: Vi
   const state = delivery.current;
 
   useLayoutEffect(() => {
-    propsRef.current = { result, onCallResult, onOpenView };
-  }, [result, onCallResult, onOpenView]);
+    propsRef.current = { result, onCallResult, onOpenView, onDocumentClosed };
+  }, [result, onCallResult, onOpenView, onDocumentClosed]);
 
   useLayoutEffect(() => {
     const target = iframeRef.current?.contentWindow;
@@ -156,6 +157,10 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView }: Vi
     themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
     const receive = (event: MessageEvent) => {
       if (event.source !== target || state.loads > 1) return;
+      if (ui.server === "dingdocs" && state.initialized && event.data?.method === "io.ginno/document-closed") {
+        propsRef.current.onDocumentClosed?.();
+        return;
+      }
       if (event.data?.method === "io.ginno/view-state") {
         const data = event.data.params;
         if (viewTarget && state.initialized && typeof data === "string" && data.length <= 2048) {

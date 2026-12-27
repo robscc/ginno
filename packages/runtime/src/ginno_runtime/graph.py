@@ -35,6 +35,7 @@ from . import agents as agents_reg
 from . import jsonx, settings_store, tool_disclosure as disclosure
 from . import model_timing
 from .hooks import prepare
+from . import cua_wait
 from .cua_access import Blocked as AccessBlocked
 from .permission.evaluate import evaluate_tool_call
 from .checkpointer import FileCheckpointer
@@ -401,7 +402,11 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
         ai_msg = _calling_message(state)
         changed = False
         stamps, approvals = {}, {}
-        physical_batch = any(prepare.covered(tc.get("name"), tc.get("args") or {}) for tc in pending)
+        browser_calls = []
+        physical_batch = any(
+            cua_wait.candidate(tc.get("name")) or prepare.covered(tc.get("name"), tc.get("args") or {})
+            for tc in pending
+        )
         extra_msgs = []
         for tc in list(pending):
             name = tc.get("name", "")
@@ -423,7 +428,10 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
                     if not isinstance(answer, dict) or answer.get("decision") != "allow":
                         _observe_permission_denial(config, name, result.args)
                         reason = "user denied"
-            if result.decision in ("ask", "allow") and scoped:
+            if result.decision in ("ask", "allow") and cua_wait.candidate(name) and cua_wait.eligible(sid):
+                stamps[call_id] = stamp or prepare.authority(sid, hook_dispatcher)
+                browser_calls.append({**tc, "args": result.args})
+            elif result.decision in ("ask", "allow") and scoped:
                 stamps[call_id] = stamp or prepare.authority(sid, hook_dispatcher)
                 if result.decision == "ask":
                     try:
@@ -458,12 +466,24 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
                 changed = True
             if result.injection is not None:
                 extra_msgs.append(result.injection)
+        wait_id = None
+        if browser_calls:
+            ids = [tc.get("id") for tc in pending]
+            if not all(ids) or len(set(ids)) != len(ids):
+                return _disclosure_blocked_batch(pending, "CUA_IDENTITY_UNAVAILABLE", aid)
+            try:
+                wait_id = await cua_wait.capture(sid, browser_calls, stamps, approvals, hook_dispatcher)
+            except AccessBlocked as exc:
+                return _disclosure_blocked_batch(pending, str(exc), aid, REJECTED.rejection(exc))
+            except Exception:
+                return _disclosure_blocked_batch(pending, "CUA_IDENTITY_UNAVAILABLE", aid,
+                                                 REJECTED.with_reason("CUA_IDENTITY_UNAVAILABLE"))
         if changed or extra_msgs or stamps or approvals:
             return Command(
-                goto="permission_wait" if approvals else ("tools" if pending else "agent"),
+                goto="cua_wait" if wait_id else "permission_wait" if approvals else ("tools" if pending else "agent"),
                 update={
                     "messages": ([ai_msg] if changed else []) + extra_msgs, "pending_tool_calls": pending,
-                    "dispatch_stamps": stamps, "approval_scopes": approvals,
+                    "dispatch_stamps": stamps, "approval_scopes": approvals, "cua_wait_id": wait_id, "cua_scopes": {},
                 },
             )
         return Command(goto="tools")
@@ -739,6 +759,7 @@ def build_graph(
         agent_node_factory(resolve_model, all_tools, router, tool_selector, authority, catalog),
     )
     g.add_node("permission", permission_node_factory(policy, hook_dispatcher, all_tools, catalog))
+    g.add_node("cua_wait", cua_wait.wait_node)
     g.add_node("permission_wait", _permission_wait)
     g.add_node("tools", run_tools)
 

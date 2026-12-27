@@ -24,6 +24,7 @@ export function onStreamFrame(ctx: EngineCtx, sid: string, ev: ServerEvent) {
 }
 
 export function onToolEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
+  if (ctx.permsRef.current[sid]?.cuaWaitId) ctx.permsRef.current[sid] = null;
   if (ev.executionMode === "code_mode") {
     const target = ctx.permsRef.current[sid]?.target;
     if (target && target.runId === ev.runId && target.parentToolCallId === ev.id) {

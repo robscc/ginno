@@ -496,6 +496,10 @@ async def stream_graph_staged(
                 elif mode == "updates":
                     await handle_updates(ctx, payload)
 
+            if getattr(ctx, "parked_cua", None):
+                from .... import cua_wait
+
+                cua_wait.park(ctx, ctx.parked_cua)
             if ctx.parked_code_mode_permission is not None:
                 await publish_parked_code_mode_permission(ctx)
             for question in ctx.parked_questions:

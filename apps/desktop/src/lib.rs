@@ -40,6 +40,7 @@
 
 mod autostart;
 mod badge;
+mod dingdocs;
 
 /// 前端把「主题偏好 + 系统是否浅色」上报给壳，供菜单栏 Rune 面板（rune_panel，
 /// 独立 helper 进程）选皮肤。必须两项都传：像素皮肤恒为浅色底，但偏好要原样到达，
@@ -162,6 +163,7 @@ pub fn run() {
             None,
         ))
         .invoke_handler(tauri::generate_handler![
+            dingdocs::dingdocs_view,
             autostart::ginno_autostart_is_enabled,
             autostart::ginno_autostart_set,
             tray_panel_shell_set_theme,
