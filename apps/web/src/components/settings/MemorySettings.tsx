@@ -24,6 +24,8 @@ import type {
   MemoryUsageSummary,
 } from "@/lib/types";
 import { HindsightPanel } from "./HindsightPanel";
+import { Kpi, StatusPill, TrendRow, ageDays, fmtWhen } from "./memoryWidgets";
+import { MemoryRunsSection } from "./MemoryRunsSection";
 import { MemoryDraftModal } from "@/components/right/MemoryDraftModal";
 import { PromoteModal } from "@/components/right/PromoteModal";
 
@@ -68,139 +70,6 @@ const FORM_DEFAULTS: KbForm = {
 };
 
 const nf = new Intl.NumberFormat();
-
-function fmtWhen(ts?: number | null): string {
-  if (!ts) return "—";
-  return new Date(ts * 1000).toLocaleString(undefined, {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function ageDays(ts?: number | null): number {
-  if (!ts) return 0;
-  return Math.max(0, Math.floor((Date.now() / 1000 - ts) / 86400));
-}
-
-function Kpi({
-  label,
-  value,
-  sub,
-  alert,
-}: {
-  label: React.ReactNode;
-  value: React.ReactNode;
-  sub: React.ReactNode;
-  alert?: boolean;
-}) {
-  return (
-    <div
-      className={`rounded-xl border bg-card px-4 py-3.5 ${
-        alert ? "border-red/40" : "border-line"
-      }`}
-    >
-      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">{label}</div>
-      <div
-        className={`mt-1.5 text-2xl font-semibold tracking-tight tabular-nums ${
-          alert ? "text-red" : ""
-        }`}
-      >
-        {value}
-      </div>
-      <div className="mt-1 text-[11.5px] text-faint">{sub}</div>
-    </div>
-  );
-}
-
-/** Sparkline with a dashed reference line (threshold / budget), drawn to scale. */
-function TrendRow({
-  label,
-  values,
-  ceiling,
-  ceilingLabel,
-  color,
-}: {
-  label: string;
-  values: number[];
-  ceiling: number;
-  ceilingLabel: string;
-  color: string;
-}) {
-  const n = values.length;
-  const max = Math.max(ceiling || 0, ...values, 1);
-  const W = 100;
-  const H = 32;
-  const pts = values
-    .map((v, i) => `${(i / Math.max(n - 1, 1)) * W},${H - (v / max) * H}`)
-    .join(" ");
-  const ceilY = H - ((ceiling || 0) / max) * H;
-  const last = values[n - 1] ?? 0;
-  return (
-    <div>
-      <div className="flex items-baseline justify-between text-[11px]">
-        <span className="text-faint">{label}</span>
-        <span className="tabular-nums text-muted">
-          {nf.format(last)} · {ceilingLabel}
-        </span>
-      </div>
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        preserveAspectRatio="none"
-        className="mt-1 h-8 w-full"
-        role="img"
-        aria-label={`${label}: ${last}`}
-      >
-        {ceiling > 0 && (
-          <line
-            x1="0"
-            x2={W}
-            y1={ceilY}
-            y2={ceilY}
-            stroke="#34343f"
-            strokeWidth="1"
-            strokeDasharray="2 2"
-            vectorEffect="non-scaling-stroke"
-          />
-        )}
-        <polyline
-          points={pts}
-          fill="none"
-          stroke={color}
-          strokeWidth="1.5"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-        />
-      </svg>
-    </div>
-  );
-}
-
-function StatusPill({ status }: { status: MemoryDraftSummary["status"] }) {
-  const t = useTranslations("settings.memory");
-  const cls =
-    status === "pending"
-      ? "bg-yellow/15 text-yellow"
-      : status === "applied"
-        ? "bg-green/15 text-green"
-        : status === "expired"
-          ? "bg-red/15 text-red"
-          : "bg-white/5 text-faint";
-  return (
-    <span className={`pill ${cls}`}>
-      {t(
-        status === "pending"
-          ? "statusPending"
-          : status === "applied"
-            ? "statusApplied"
-            : status === "expired"
-              ? "statusExpired"
-              : "statusDiscarded",
-      )}
-    </span>
-  );
-}
 
 export function MemorySettings() {
   const t = useTranslations("settings.memory");
@@ -762,104 +631,14 @@ export function MemorySettings() {
             )}
           </section>
 
-          {/* 运行历史 */}
-          <section className="min-w-0 rounded-xl border border-line bg-card">
-            <header className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
-              <h3 className="text-[13px] font-semibold">{t("runsTitle")}</h3>
-              <span className="text-[11px] text-faint">{t("runsHint")}</span>
-              <div className="flex-1" />
-              <span className="pill bg-white/5 text-muted">{t("runsUsageChip")}</span>
-            </header>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[760px] border-collapse">
-                <thead>
-                  <tr>
-                    {(["time", "trigger", "status", "model", "duration", "input", "output", "pool", "chars"] as const).map(
-                      (h, i) => (
-                        <th
-                          key={h}
-                          className={`whitespace-nowrap border-b border-line px-3 py-2 text-[11px] font-semibold tracking-wide text-faint ${
-                            i >= 4 ? "text-right" : "text-left"
-                          }`}
-                        >
-                          {t(`th.${h}`)}
-                        </th>
-                      ),
-                    )}
-                  </tr>
-                </thead>
-                <tbody className="selectable">
-                  {runs.length === 0 && (
-                    <tr>
-                      <td colSpan={9} className="px-3 py-8 text-center text-xs text-faint">
-                        {t("noRuns")}
-                      </td>
-                    </tr>
-                  )}
-                  {runs.map((r, i) => (
-                    <tr key={`${r.ts}-${i}`} className="border-b border-white/5 last:border-b-0 hover:bg-white/5">
-                      <td className="whitespace-nowrap px-3 py-2 text-[12.5px] tabular-nums text-faint">
-                        {fmtWhen(r.ts)}
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[12.5px] text-muted">{r.trigger || "—"}</td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[12.5px]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <i
-                            className={`inline-block h-1.5 w-1.5 rounded-full ${
-                              r.status === "failed"
-                                ? "bg-red"
-                                : r.status === "skipped"
-                                  ? "bg-faint"
-                                  : "bg-violet"
-                            }`}
-                          />
-                          <span className={r.status === "failed" ? "text-red" : "text-muted"}>
-                            {runStatus(r.status)}
-                          </span>
-                          {r.reason && (
-                            <span className="text-[11px] text-faint">· {reasonText(r.reason)}</span>
-                          )}
-                          {r.status === "failed" && (
-                            <button
-                              onClick={() => retryRun(r.run_id || String(r.ts))}
-                              disabled={busy}
-                              className="ml-1 whitespace-nowrap rounded border border-line px-1.5 py-0.5 text-[10.5px] text-muted hover:bg-card2 hover:text-txt disabled:opacity-50"
-                            >
-                              {t("retry")}
-                            </button>
-                          )}
-                        </span>
-                      </td>
-                      <td className="whitespace-nowrap px-3 py-2 text-[12.5px] text-muted">{r.model || "—"}</td>
-                      <td className="px-3 py-2 text-right text-[12.5px] tabular-nums text-muted">
-                        {r.duration_ms != null ? `${(r.duration_ms / 1000).toFixed(1)}s` : "—"}
-                      </td>
-                      <td className="px-3 py-2 text-right text-[12.5px] tabular-nums text-muted">
-                        {r.input_tokens ? nf.format(r.input_tokens) : "—"}
-                      </td>
-                      <td className="px-3 py-2 text-right text-[12.5px] tabular-nums text-muted">
-                        {r.output_tokens ? nf.format(r.output_tokens) : "—"}
-                      </td>
-                      <td className="px-3 py-2 text-right text-[12.5px] tabular-nums text-muted">
-                        {r.pool_entries ?? "—"}
-                      </td>
-                      <td className="px-3 py-2 text-right text-[12.5px] tabular-nums text-muted">
-                        {r.chars ? `${nf.format(r.chars)}` : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div className="flex flex-wrap items-center gap-x-3 border-t border-line px-4 py-2.5 text-[11px] text-faint">
-              <span>{t("runsFoot")}</span>
-              <span className={throttle?.active ? "text-yellow" : "text-faint"}>
-                {throttle?.active
-                  ? t("throttle", { time: fmtWhen(throttle.until).slice(-5) })
-                  : t("throttleIdle")}
-              </span>
-            </div>
-          </section>
+          <MemoryRunsSection
+            runs={runs}
+            throttle={throttle}
+            busy={busy}
+            runStatus={runStatus}
+            reasonText={reasonText}
+            onRetry={retryRun}
+          />
         </div>
 
         <div className="flex min-w-0 flex-col gap-3">

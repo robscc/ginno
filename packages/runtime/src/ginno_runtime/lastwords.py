@@ -36,56 +36,71 @@ from typing import Any
 from .checkpointer import CODE_MODE_TURN_KEY
 from . import paths
 
+from .lastwords_store import (  # noqa: F401  (re-export: moved constants/paths/snapshot IO)
+    DEFAULT_MIN_TOOL_CALLS,
+    DEFAULT_MIN_TURN_S,
+    DEFAULT_MODE,
+    EXPLICIT_REASONS,
+    HEAD_CHARS,
+    MODES,
+    REASON_DEV_SWAP,
+    REASON_RUNNING,
+    REASON_SIGNAL,
+    RUNNING_TTL_S,
+    STARTUP_RECOVERY_CONCURRENCY,
+    TOOL_WRITE_MIN_INTERVAL_S,
+    TTL_S,
+    _MARKER_NAME,
+    _WRITE_LOCK,
+    _bg_tasks_by_status,
+    _interrupted_bg_tasks,
+    _is_injected,
+    _is_task_session,
+    _messages_from_turn,
+    _path,
+    _progress_snapshot,
+    _read_object,
+    _running_bg_tasks,
+    _text_of,
+    _write_atomic,
+    lastwords_dir,
+    mode,
+    snapshot_from_messages,
+)
+from .lastwords_restore import (  # noqa: F401  (re-export: consume/restore/receipts)
+    _TERMINAL_RECEIPTS,
+    _drop,
+    _drop_candidate,
+    _elapsed,
+    _finish_recovery,
+    _legacy_snapshot_superseded,
+    _parked,
+    _pending_payload,
+    _public_receipt,
+    _publish_receipt,
+    _receipt_for_snapshot,
+    _receipt_path,
+    _retain_source,
+    _retained_path,
+    _same_snapshot,
+    _save_receipt,
+    _source_id,
+    _worth_restoring,
+    awaiting_recovery_snapshot,
+    consume_lastwords,
+    drop_lastwords,
+    finish_awaiting_recovery,
+    is_subagent_session,
+    list_receipts,
+    min_effort,
+    reconcile_bg_tasks,
+    render_band,
+    render_continuation,
+)
+from .lastwords_turn import run_lastwords_turn as _run_lastwords_turn_impl
+
 _log = logging.getLogger("ginno.turn.lastwords")
 
-# Serialize publication and cleanup with the prepare worker thread.
-_WRITE_LOCK = threading.RLock()
-
-# TTL：遗言只在重启后短时间内有意义（更晚的注入用户已无上下文），
-# 过期文件在启动扫描时直接清理。按 reason 分级（2026-11-07 首跑质量修）：
-# running（WAL 初始态，SIGKILL 残留——见模块尾 SIGTERM 诊断）过期更快，
-# 显式优雅关闭（dev-swap/signal）保持 1h。
-TTL_S = 3600.0
-RUNNING_TTL_S = 900.0
-
-# reason 枚举（设计 §2）：dev-swap | signal | running（P2 WAL）。
-REASON_DEV_SWAP = "dev-swap"
-REASON_SIGNAL = "signal"
-REASON_RUNNING = "running"
-
-# 显式优雅关闭的 reason（prepare API / lifespan 兜底），恢复门槛减半。
-EXPLICIT_REASONS = (REASON_DEV_SWAP, REASON_SIGNAL)
-
-# settings.json → devswap.lastwords.mode 的合法值（默认 notify）。
-# notify：人工会话挂起待确认，子代理会话仅注入提示。
-# auto  ：人工会话**重启后也自动续跑**（2026-11-19 恢复语义，用户配置化
-#         opt-in——默认不变，选 auto 即接受自动接着干）；subagent 同。
-# off   ：不注入不复跑，仅启动扫描清过期文件。
-MODES = ("notify", "auto", "off")
-DEFAULT_MODE = "notify"
-
-# 快照正文的截断长度（设计 §2：前 500 字）。
-HEAD_CHARS = 500
-
-# 恢复价值门槛（2026-11-07 首跑质量修）：consume 时按快照携带的工作量
-# 信号过滤「不值得恢复的 turn」——首跑实况：闲聊感叹（0 工具、几秒时长）
-# 被当"待恢复工作"注入，纯噪声。保守取值（宁缺勿滥——长任务/多工具
-# turn 必须保留）：工具调用 ≥3 或 turn 时长 ≥120s。settings 可覆盖
-# devswap.lastwords.min_effort = {"tool_calls": int, "turn_seconds": float}
-# （tool_calls=0 即关闭门槛——所有 turn 都放行）。
-DEFAULT_MIN_TOOL_CALLS = 3
-DEFAULT_MIN_TURN_S = 120.0
-
-# P2 WAL 工具边界写的节流间隔：同 session 两次写至少间隔这么久
-# （turn 启动那次不受限——首轮必须立刻有遗言护体）。
-TOOL_WRITE_MIN_INTERVAL_S = 5.0
-
-# Keep startup recovery from flooding the model provider after a restart.
-STARTUP_RECOVERY_CONCURRENCY = 2
-
-# 无活跃 turn 时的空标记文件名。下划线开头保证不与 session_id（hex）
-# 冲突；消费侧看到即删（无 session 可注入，只为审计留痕）。
-_MARKER_NAME = "_marker.json"
 
 # 每 session 的上次 WAL 写时间（节流状态，进程内）。
 _LAST_WRITE_AT: dict[str, float] = {}
@@ -121,121 +136,6 @@ def mark_shutdown() -> None:
     _SHUTTING_DOWN = True
 
 
-def lastwords_dir() -> Path:
-    return paths.home() / "lastwords"
-
-
-def _path(session_id: str) -> Path:
-    return lastwords_dir() / f"{session_id}.json"
-
-
-def mode() -> str:
-    """settings.json → devswap.lastwords.mode（缺省/非法回落 notify）。"""
-    try:
-        raw = json.loads(paths.settings_path().read_text() or "{}")
-        m = str(((raw.get("devswap") or {}).get("lastwords") or {}).get("mode") or "")
-        return m if m in MODES else DEFAULT_MODE
-    except Exception:  # noqa: BLE001 — 设置读取绝不炸调用方
-        return DEFAULT_MODE
-
-
-# --------------------------------------------------------------------------- #
-# 快照组装（设计 §2）
-# --------------------------------------------------------------------------- #
-
-
-def _text_of(content: Any) -> str:
-    """消息 content（str 或多模态 list）→ 纯文本。"""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = [
-            p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
-        ]
-        return "\n".join(x for x in parts if x)
-    return str(content or "")
-
-
-def _is_injected(m: Any) -> bool:
-    """注入消息（task/steer/lastwords/子代理结果带）不作为 user_request 候选。"""
-    kw = getattr(m, "additional_kwargs", None) or {}
-    return any(
-        k in kw
-        for k in ("ginno_task_event", "ginno_task_events", "ginno_steer", "ginno_lastwords", "ginno_subagent_result")
-    )
-
-
-def _running_bg_tasks(session_id: str) -> list[str]:
-    """该 session 名下 running 态的后台任务 id（重启后 bg_logs 可收割）。"""
-    return _bg_tasks_by_status(session_id, running=True)
-
-
-def _interrupted_bg_tasks(session_id: str) -> list[str]:
-    """该 session 名下 **interrupted** 态的后台任务 id（2026-11-16 补）。
-
-    为什么必须收：sidecar 退出会杀掉所有非 detached 子进程，store 把它们
-    标为 interrupted（store.py §「app quit」）。**这些恰恰是最该提示用户
-    「要不要恢复」的任务**，而原实现只收 running，把它们全过滤了——实测
-    索引里 4 个 interrupted（含 SSH 隧道、CI watch）一个都没进遗言带。
-    """
-    return _bg_tasks_by_status(session_id, running=False)
-
-
-def _bg_tasks_by_status(session_id: str, *, running: bool) -> list[str]:
-    """按状态取该 session 名下的后台任务 id。best effort，异常返回空。"""
-    try:
-        from .tasks import store as task_store
-
-        want = task_store.STATUS_RUNNING if running else task_store.STATUS_INTERRUPTED
-        idx = task_store.read_index()
-        return sorted(
-            tid
-            for tid, rec in idx.items()
-            if rec.get("origin_session") == session_id and rec.get("status") == want
-        )
-    except Exception:  # noqa: BLE001 — best effort
-        return []
-
-
-def snapshot_from_messages(
-    session_id: str,
-    project_slug: str,
-    messages: list[Any],
-    *,
-    reason: str,
-    fingerprint_old: str = "",
-) -> dict:
-    """从线程消息历史组装结构化快照（不调 LLM，设计 §2）。"""
-    user_head = ""
-    agent_last = ""
-    pending_tools: list[str] = []
-    for m in reversed(messages):
-        if not user_head and getattr(m, "type", None) == "human" and not _is_injected(m):
-            user_head = _text_of(getattr(m, "content", ""))[:HEAD_CHARS]
-        if not agent_last and getattr(m, "type", None) == "ai":
-            agent_last = _text_of(getattr(m, "content", ""))[:HEAD_CHARS]
-            pending_tools = [
-                str(tc.get("name") or "")
-                for tc in (getattr(m, "tool_calls", None) or [])
-                if tc.get("name")
-            ]
-        if user_head and agent_last:
-            break
-    return {
-        "session_id": session_id,
-        "project": project_slug,
-        "reason": reason,
-        "fingerprint_old": fingerprint_old,
-        "user_request_head": user_head,
-        "last_agent_message": agent_last,
-        "running_tools": pending_tools,
-        "bg_tasks": _running_bg_tasks(session_id),
-        # 被重启杀掉的后台任务（可重跑）——与 running（可收割）语义不同，分开列
-        "bg_interrupted": _interrupted_bg_tasks(session_id),
-        "ts": int(time.time()),
-    }
-
-
 def _load_thread_messages(project_slug: str, session_id: str) -> list[Any]:
     """同步读 checkpoint 消息历史（FileCheckpointer.get_tuple，读一个 JSONL）。"""
     try:
@@ -265,26 +165,6 @@ def _resolve_slug(session_id: str) -> str | None:
     except Exception:  # noqa: BLE001
         pass
     return None
-
-
-def _write_atomic(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(payload, file, ensure_ascii=False)
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
-def _read_object(path: Path) -> dict | None:
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def _publish_snapshot(sid: str, snap: dict, effort: dict | None) -> bool:
@@ -331,18 +211,6 @@ def note_local_progress(session_id: str, turn_id: str, event: str, data: dict) -
             progress["new_answer"] = True
         elif event == "tool.start" and isinstance(data.get("name"), str):
             tools[call_id] = data["name"]
-
-
-def _progress_snapshot(sid: str, effort: dict, reason: str, fingerprint_old: str = "") -> dict:
-    progress = effort["progress"]
-    return {
-        "session_id": sid, "project": progress["project"], "reason": reason,
-        "fingerprint_old": fingerprint_old, "ts": int(time.time()),
-        "user_request_head": effort["request_head"],
-        "last_agent_message": progress["last_agent_message"],
-        "running_tools": list(progress["tools"].values()),
-        "bg_tasks": _running_bg_tasks(sid), "bg_interrupted": _interrupted_bg_tasks(sid),
-    }
 
 
 def write_lastwords(
@@ -452,16 +320,6 @@ def _reset_effort(session_id: str, turn_id: str, registered_turn_id: str) -> dic
     return effort
 
 
-def _messages_from_turn(messages: list[Any], turn_id: str, registered_turn_id: str) -> list[Any]:
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if getattr(msg, "type", None) == "human" and getattr(msg, "id", None) in (
-            turn_id, registered_turn_id,
-        ):
-            return messages[i:]
-    return []
-
-
 def _write_remote_snapshot(session_id: str, reason: str) -> None:
     """从执行器注册表拼远端 turn 快照并落盘（best-effort，绝不抛）。"""
     reg = _REMOTE_HEADS.get(session_id) or {}
@@ -559,12 +417,6 @@ def note_remote_turn_end(
             return
         _REMOTE_HEADS.pop(session_id, None)
         note_turn_end(session_id, turn_id, outcome=outcome, interrupted=interrupted)
-
-
-def _is_task_session(session_id: str) -> bool:
-    from .server_shared import _SESSIONS
-
-    return (_SESSIONS.get(session_id) or {}).get("type") == "subagent"
 
 
 def note_turn_start(
@@ -706,382 +558,6 @@ def note_turn_end(
         _log.exception("lastwords_turn_end_failed session=%s", session_id)
 
 
-# --------------------------------------------------------------------------- #
-# 消费（启动扫描）
-# --------------------------------------------------------------------------- #
-
-
-def min_effort() -> tuple[int, float]:
-    """settings.json → devswap.lastwords.min_effort（缺省回落默认门槛）。
-
-    ``tool_calls=0`` 显式关闭工具维度门槛（时长维度仍生效）。
-    """
-    try:
-        raw = json.loads(paths.settings_path().read_text() or "{}")
-        me = ((raw.get("devswap") or {}).get("lastwords") or {}).get("min_effort") or {}
-        tc = int(me.get("tool_calls", DEFAULT_MIN_TOOL_CALLS))
-        ts = float(me.get("turn_seconds", DEFAULT_MIN_TURN_S))
-        return max(tc, 0), max(ts, 0.0)
-    except Exception:  # noqa: BLE001 — 设置读取绝不炸消费侧
-        return DEFAULT_MIN_TOOL_CALLS, DEFAULT_MIN_TURN_S
-
-
-def _worth_restoring(snap: dict) -> bool:
-    """恢复价值门槛（2026-11-07 首跑质量修）：低工作量 turn 静默丢弃。
-
-    - 信号：WAL 写点维护的 ``effort``（turn 累计工具调用数 + turn 起始
-      时间戳）；快照缺该字段（旧版本文件 / 信号丢失）时**保守放行**——
-      门槛只用来过滤「明确低价值」的（首跑实况：闲聊感叹被当待恢复
-      工作注入），不可判定的不误杀。
-    - 保守阈值（默认）：工具调用 ≥3 **或** turn 时长 ≥120s——多轮工具
-      循环或长思考 turn 必须保留。
-    - 显式优雅关闭（dev-swap/signal）门槛减半（向上取整）：明确的
-      重启场景更值得恢复。
-    """
-    eff = snap.get("effort")
-    if not isinstance(eff, dict) or not eff:
-        return True
-    tool_calls = int(eff.get("tool_calls") or 0)
-    started = float(eff.get("started_at") or 0)
-    elapsed = max(0.0, float(snap.get("ts") or 0) - started)
-    min_tc, min_s = min_effort()
-    if str(snap.get("reason") or "") in EXPLICIT_REASONS:
-        min_tc = (min_tc + 1) // 2
-        min_s = min_s / 2.0
-    return (min_tc > 0 and tool_calls >= min_tc) or elapsed >= min_s
-
-
-def _elapsed(snap: dict) -> float:
-    started = (snap.get("effort") or {}).get("started_at")
-    return max(0.0, float(snap.get("ts") or 0) - float(started)) if started else 0.0
-
-
-def consume_lastwords(*, now: float | None = None) -> list[dict]:
-    """Collect valid candidates and discard only the snapshot examined."""
-    from . import server_shared as shared
-
-    now = time.time() if now is None else now
-    out: list[dict] = []
-    for path in sorted(lastwords_dir().glob("*.json")):
-        with _WRITE_LOCK:
-            snap = _read_object(path)
-            if snap is None:
-                _log.warning("lastwords_corrupt_dropped file=%s", path.name)
-                _drop(path)
-                continue
-            if path.name == _MARKER_NAME:
-                _log.info("lastwords_marker_consumed reason=%s", snap.get("reason"))
-                _drop(path)
-                continue
-            if snap.get("session_id") != path.stem or snap.get("terminal"):
-                _drop(path)
-                continue
-            # The delayed startup scan may overlap the first live turn. Its
-            # running snapshot belongs to the engine until the turn releases it.
-            registered = snap.get("registered_turn_id") or snap.get("turn_id")
-            if (snap.get("reason") == REASON_RUNNING and registered
-                    and shared._RUNNING_TURNS.get(path.stem) == registered
-                    and shared.turn_gate_busy(path.stem, _heal=False)):
-                continue
-            if snap.get("failed_recovery_id"):
-                continue
-            try:
-                receipt = _receipt_for_snapshot(snap)
-                if receipt and receipt["status"] == "failed":
-                    continue
-                pending_at = receipt.get("pending_at") if receipt and receipt["status"] == "pending" else None
-                freshness = float(pending_at) if pending_at else float(snap.get("ts") or 0)
-                ttl = RUNNING_TTL_S if not pending_at and snap.get("reason") == REASON_RUNNING else TTL_S
-                task = bool(snap.get("task_attempt"))
-                if not task and now - freshness > ttl:
-                    _log.info("lastwords_expired_dropped session=%s age=%.0fs", path.stem, now - freshness)
-                    _drop(path)
-                    continue
-                if not task and not receipt and not _worth_restoring(snap):
-                    eff = snap.get("effort") or {}
-                    _log.info(
-                        "lastwords_low_effort_dropped session=%s reason=%s tool_calls=%s elapsed=%.0fs",
-                        path.stem, snap.get("reason"), eff.get("tool_calls"), _elapsed(snap),
-                    )
-                    _drop(path)
-                    continue
-            except (TypeError, ValueError, KeyError, AttributeError):
-                _log.warning("lastwords_corrupt_dropped file=%s", path.name)
-                _drop(path)
-                continue
-            out.append(snap)
-    return out
-
-
-def _drop(p: Path) -> None:
-    try:
-        p.unlink(missing_ok=True)
-    except Exception:  # noqa: BLE001
-        _log.exception("lastwords_drop_failed file=%s", p.name)
-
-
-def drop_lastwords(session_id: str) -> None:
-    """恢复流程的 exactly-once 收口：注入终态后删文件。"""
-    _drop(_path(session_id))
-
-
-def is_subagent_session(session: dict | None) -> bool:
-    """会话是否 subagent 型（headless 子会话，2026-11-07 追加放宽的判据）。
-
-    判据 = 会话元数据 ``type == "subagent"``（sessions.py 创建/重启重建
-    session dict 时从落盘 meta 恢复，与 subagent-design.md §4 的
-    parent_session_id/depth 同源——勿凭会话名/标题猜测）。重建 dict 缺
-    字段时回落磁盘 meta 双保险。
-    """
-    if not session:
-        return False
-    if str(session.get("type") or "") == "subagent":
-        return True
-    sid = str(session.get("session_id") or "")
-    if not sid:
-        return False
-    try:
-        from .session_meta import _find_meta
-
-        found = _find_meta(sid)
-        return bool(found and str((found[0] or {}).get("type") or "") == "subagent")
-    except Exception:  # noqa: BLE001
-        return False
-
-
-def reconcile_bg_tasks(snap: dict) -> None:
-    """注入前实时核对 bg_tasks（2026-11-07 首跑质量修）。
-
-    首跑实况：「1 个可收割」的后台任务实际早已完成——快照是重启前
-    某个工具边界写的，bg 任务状态在快照落盘与注入之间继续演化。
-    对照 /api/tasks 的数据源（tasks/store index）：已结束的移除；全部
-    结束则清空（render 侧自然省略该段）。核对源不可达时保留原列表并
-    打 ``bg_tasks_unknown`` 标（render 加「状态未知」后缀）——宁可多
-    提示收割一次，不静默吞掉可能在跑的任务。
-    """
-    bg = snap.get("bg_tasks") or []
-    if not bg and not (snap.get("bg_interrupted") or []):
-        return
-    try:
-        from .tasks import store as task_store
-
-        idx = task_store.read_index()
-    except Exception:  # noqa: BLE001 — 核对失败降级，不拦注入
-        _log.warning(
-            "lastwords_bg_reconcile_unavailable session=%s tasks=%d",
-            snap.get("session_id"),
-            len(bg),
-        )
-        snap["bg_tasks_unknown"] = True
-        return
-    live = [
-        t
-        for t in bg
-        if str((idx.get(str(t)) or {}).get("status") or "") == task_store.STATUS_RUNNING
-    ]
-    if len(live) != len(bg):
-        _log.info(
-            "lastwords_bg_reconciled session=%s kept=%d dropped=%d",
-            snap.get("session_id"),
-            len(live),
-            len(bg) - len(live),
-        )
-    snap["bg_tasks"] = live
-    # interrupted 列表同样实时核对（2026-11-16）：仍 interrupted 的才提示重跑；
-    # 已被认领/重跑成别的状态就移除，避免提示用户去重跑一个已在跑的任务。
-    dead = snap.get("bg_interrupted") or []
-    if dead:
-        still = [
-            t
-            for t in dead
-            if str((idx.get(str(t)) or {}).get("status") or "")
-            == task_store.STATUS_INTERRUPTED
-        ]
-        if len(still) != len(dead):
-            _log.info(
-                "lastwords_bg_interrupted_reconciled session=%s kept=%d dropped=%d",
-                snap.get("session_id"), len(still), len(dead) - len(still),
-            )
-        snap["bg_interrupted"] = still
-
-
-def render_band(snap: dict) -> str:
-    """注入文本首行（``[task finished]`` 同族格式，前端折叠识别）。"""
-    head = str(snap.get("user_request_head") or "").strip().replace("\n", " ")
-    summary = head[:80] + ("…" if len(head) > 80 else "")
-    reason = str(snap.get("reason") or "")
-    fp = str(snap.get("fingerprint_old") or "")
-    fp_note = f" · 旧指纹 {fp[:12]}" if fp else ""
-    bg = snap.get("bg_tasks") or []
-    bg_note = ""
-    if bg:
-        suffix = "，状态未知" if snap.get("bg_tasks_unknown") else ""
-        bg_note = f" · 后台任务 {len(bg)} 个可收割(bg_logs{suffix})"
-    dead = snap.get("bg_interrupted") or []
-    dead_note = f" · {len(dead)} 个后台任务被中断(可重跑)" if dead else ""
-    return f"[lastwords] {reason} 重启恢复：{summary}{fp_note}{bg_note}{dead_note}"
-
-
-def render_continuation(snap: dict) -> str:
-    """auto 模式 headless 续跑 turn 的用户侧输入（设计 §3 模板）。"""
-    head = str(snap.get("user_request_head") or "").strip()
-    agent = str(snap.get("last_agent_message") or "").strip()
-    bg = snap.get("bg_tasks") or []
-    lines = [
-        "[lastwords] 热切换重启后的自动续跑：runtime 进程在你上次工作中被重启，"
-        "以下是遗留上下文快照，请从中断处继续完成任务（先核对已完成部分，不要重做）。",
-        "",
-        f"原始请求：{head or '（快照缺失）'}",
-        f"最后进展：{agent or '（尚无回复）'}",
-    ]
-    if bg:
-        lines.append(
-            f"后台任务 {', '.join(map(str, bg))} 可能仍在跑或已结束，用 bg_logs 收割结果。"
-        )
-    dead = snap.get("bg_interrupted") or []
-    if dead:
-        lines.append(
-            f"另有 {len(dead)} 个后台任务被本次重启中断（{', '.join(map(str, dead))}）："
-            "它们**已不在运行**，需要时先问用户是否重跑，不要擅自重启。"
-        )
-    if snap.get("task_brief"):
-        from .subagent_scheduler.task_recovery import append_task_context
-        append_task_context(lines, snap)
-    return "\n".join(lines)
-
-
-# --------------------------------------------------------------------------- #
-# 恢复流程（server.py lifespan 启动段后台 task 调用）
-# --------------------------------------------------------------------------- #
-
-
-
-_TERMINAL_RECEIPTS = {"completed", "failed", "stopped", "dismissed", "stale", "notified"}
-
-
-def _receipt_path(session_id: str) -> Path:
-    return lastwords_dir() / "receipts" / f"{session_id}.json"
-
-
-def _source_id(snap: dict) -> str:
-    turn = (snap.get("task_attempt") or snap.get("registered_turn_id") or snap.get("turn_id")
-            or f"legacy-{snap.get('ts')}")
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"ginno/lastwords/{snap['session_id']}/{turn}").hex
-
-
-def _receipt_for_snapshot(snap: dict) -> dict | None:
-    receipt = _read_object(_receipt_path(snap["session_id"]))
-    if receipt and receipt.get("recovery_id") and receipt.get("status"):
-        turn = snap.get("registered_turn_id") or snap.get("turn_id")
-        recovery_id = str(receipt["recovery_id"])
-        if len(recovery_id) != 32 or any(c not in "0123456789abcdef" for c in recovery_id):
-            return None
-        if receipt.get("source_id") == _source_id(snap) or (turn and receipt.get("resume_turn_id") == turn):
-            return receipt
-    return None
-
-
-def _same_snapshot(snap: dict) -> bool:
-    current = _read_object(_path(snap["session_id"]))
-    return bool(
-        current and current.get("session_id") == snap["session_id"] and not current.get("terminal")
-        and current.get("turn_id") == snap.get("turn_id") and _source_id(current) == _source_id(snap)
-    )
-
-
-def _drop_candidate(snap: dict) -> None:
-    with _WRITE_LOCK:
-        if _same_snapshot(snap):
-            drop_lastwords(snap["session_id"])
-
-
-def _save_receipt(snap: dict, status: str, **fields: Any) -> dict:
-    sid = snap["session_id"]
-    old = _receipt_for_snapshot(snap) or {}
-    source = _source_id(snap)
-    receipt = {
-        **old,
-        "session_id": sid,
-        "recovery_id": old.get("recovery_id") or source,
-        "source_id": source,
-        "reason": snap.get("reason", ""),
-        "status": status,
-        "updated_at": max(time.time(), float(old.get("updated_at") or 0) + 0.000001),
-        **fields,
-    }
-    if old and all(old.get(key) == value for key, value in receipt.items() if key != "updated_at"):
-        return old
-    _write_atomic(_receipt_path(sid), receipt)
-    _log.info(
-        "lastwords_recovery session=%s recovery=%s status=%s reason=%s diagnostic=%s",
-        sid, receipt["recovery_id"], status, receipt["reason"], receipt.get("diagnostic") or "-",
-    )
-    return receipt
-
-
-def list_receipts() -> list[dict]:
-    cutoff = time.time() - TTL_S
-    receipts = []
-    for path in (lastwords_dir() / "receipts").glob("*.json"):
-        receipt = _read_object(path)
-        if not receipt or receipt.get("session_id") != path.stem:
-            continue
-        updated = receipt.get("updated_at")
-        if not isinstance(updated, (int, float)) or updated < cutoff:
-            continue
-        if receipt.get("recovery_id") and receipt.get("status") not in (None, "pending"):
-            receipts.append(_public_receipt(receipt))
-    return sorted(receipts, key=lambda item: item["updated_at"])[-32:]
-
-
-def _public_receipt(receipt: dict) -> dict:
-    return {key: receipt[key] for key in ("session_id", "recovery_id", "status", "updated_at")}
-
-
-def _retained_path(receipt: dict) -> Path:
-    return lastwords_dir() / "retained" / f"{receipt['recovery_id']}.json"
-
-
-def _retain_source(snap: dict, receipt: dict) -> None:
-    with _WRITE_LOCK:
-        path = _retained_path(receipt)
-        if not path.exists():
-            stored = _read_object(_path(snap["session_id"])) if _same_snapshot(snap) else None
-            _write_atomic(path, stored or snap)
-
-
-async def _finish_recovery(snap: dict, outcome: str, diagnostic: str = "") -> bool:
-    receipt = _save_receipt(snap, outcome, diagnostic=diagnostic)
-    retained = _retained_path(receipt)
-    if outcome == "failed":
-        # The attempt's WAL may have replaced the source and then been cleaned
-        # by the turn itself. Keep the original even when another turn owns WAL.
-        with _WRITE_LOCK:
-            original = _read_object(retained)
-            live = _read_object(_path(snap["session_id"]))
-            if original and (live is None or _same_snapshot(snap)
-                             or live.get("turn_id") == receipt.get("resume_turn_id")):
-                _write_atomic(_path(snap["session_id"]), {
-                    **original, "failed_recovery_id": receipt["recovery_id"],
-                })
-    elif outcome != "awaiting_input":
-        _drop_candidate(snap)
-        _drop(retained)
-    await _publish_receipt(receipt)
-    return outcome == "completed"
-
-
-async def _publish_receipt(receipt: dict) -> None:
-    from . import server_shared as shared
-
-    event = ("runtime.lastwords_restored" if receipt["status"] in ("completed", "notified")
-             else "runtime.lastwords_status")
-    try:
-        await shared._push_global_event(event, _public_receipt(receipt))
-    except Exception:  # noqa: BLE001 — REST can rehydrate the durable receipt
-        _log.exception("lastwords_receipt_broadcast_failed session=%s", receipt["session_id"])
-
-
 def pending_resume_snapshot(session_id: str) -> dict | None:
     snap = _PENDING_RESUME.get(session_id)
     if not snap:
@@ -1093,26 +569,6 @@ def pending_resume_snapshot(session_id: str) -> dict | None:
             _drop_candidate({**snap, "session_id": session_id})
         return None
     return snap
-
-
-def _pending_payload(snap: dict) -> dict:
-    head = str(snap.get("user_request_head") or "")[:160]
-    return {
-        "session_id": snap["session_id"],
-        "recovery_id": snap.get("recovery_id"),
-        "head": head,
-        "user_request_head": head,
-        "reason": snap.get("reason", ""),
-        "remote": bool(snap.get("remote")),
-        "uncertain": bool(snap.get("uncertain")),
-        "bg_running": len(snap.get("bg_tasks") or []),
-        "bg_interrupted": len(snap.get("bg_interrupted") or []),
-        "bg_interrupted_ids": list(snap.get("bg_interrupted") or []),
-        "tool_calls": (snap.get("effort") or {}).get("tool_calls", 0),
-        "elapsed_s": _elapsed(snap),
-        "pending_at": float(snap.get("pending_at") or 0),
-        "updated_at": float(snap.get("updated_at") or 0),
-    }
 
 
 def list_pending(*, now: float | None = None) -> list[dict]:
@@ -1127,27 +583,6 @@ def list_pending(*, now: float | None = None) -> list[dict]:
         else:
             _PENDING_RESUME.pop(sid, None)
     return sorted(out, key=lambda item: item["pending_at"])
-
-
-def _parked(session: dict) -> bool:
-    saver = getattr(session.get("graph"), "checkpointer", None)
-    get_pending = getattr(saver, "get_pending_interrupt", None)
-    return bool(get_pending and get_pending({"configurable": {"thread_id": session["session_id"]}}))
-
-
-def awaiting_recovery_snapshot(session_id: str) -> dict | None:
-    snap = _read_object(_path(session_id))
-    receipt = _receipt_for_snapshot(snap) if snap else None
-    if snap and receipt and receipt["status"] == "awaiting_input":
-        return {**snap, "resume_turn_id": receipt.get("resume_turn_id")}
-    return None
-
-
-async def finish_awaiting_recovery(snap: dict, outcome: str) -> None:
-    try:
-        await _finish_recovery(snap, outcome, "execution_failed" if outcome == "failed" else "")
-    except Exception:  # noqa: BLE001 — the normal interrupt resume has already settled
-        _log.exception("lastwords_parked_receipt_failed session=%s", snap.get("session_id"))
 
 
 async def note_parked_stop(session_id: str, turn_id: str) -> None:
@@ -1287,16 +722,6 @@ async def _register_pending(session: dict, snap: dict, prior: dict) -> None:
     await shared._push_global_event("runtime.lastwords_pending", _pending_payload(snap))
 
 
-def _legacy_snapshot_superseded(snap: dict) -> bool:
-    """Older builds could leave a WAL behind after the session last finished."""
-    if snap.get("registered_turn_id"):
-        return False
-    from .session_meta import _find_meta
-
-    found = _find_meta(snap["session_id"])
-    return bool(found and float(found[0].get("last_finished") or 0) >= float(snap.get("ts") or 0) + 1)
-
-
 async def recover_lastwords() -> int:
     """Register all candidates before running automatic recoveries in parallel.
 
@@ -1433,125 +858,11 @@ async def _inject_lastwords_message(session: dict, snap: dict) -> bool:
 
 
 async def _run_lastwords_turn(session: dict, snap: dict) -> str:
-    """auto：headless 续跑 turn（镜像 sessions._run_goal_turn / inject wake）。"""
-    from . import server_shared as shared
-    from .api.stream import _run_stream
-    from .subagent_scheduler import on_turn_settled, revive_subagent_for_recovery
+    """auto：headless 续跑 turn；实现见 ``lastwords_turn.run_lastwords_turn``。
 
-    shared.clear_inherited_llm_context()
-    sid = session["session_id"]
-    turn_id = snap.get("resume_turn_id") or f"lw-{uuid.uuid4().hex}"
-    agent_id = session.get("agent_id")
-    if not agent_id:
-        from .api.sessions import _first_agent_id
-
-        agent_id = _first_agent_id()
-    if not agent_id:
-        _log.info("lastwords_auto_dropped_no_agent session=%s", sid)
-        return "failed"
-    from .api.stream.remote_turn import remote_peer_of
-
-    remote = bool(remote_peer_of(session))
-    subagent = not remote and is_subagent_session(session)
-    if subagent and snap.get("task_outcome") in ("completed", "failed"):
-        # A crash during summary generation needs settlement only, never a second model turn.
-        await on_turn_settled(sid, turn_failed=snap["task_outcome"] == "failed")
-        return snap["task_outcome"]
-    if remote:
-        # 远程会话恢复 = **重发最后用户请求原文到远端**（run_remote_turn
-        # 经 referenceTaskIds 让对端 resume 停在 input-required 的任务）。
-        # 绝不用 lastwords 模板文本：远端没有经历「重启」，模板里的
-        # 「从中断处继续」指示对它没有上下文意义，反而误导。
-        text = str(snap.get("user_request_head") or "").strip() or render_continuation(snap)
-    else:
-        text = render_continuation(snap)
-    config = {
-        "configurable": {
-            "thread_id": sid,
-            "project_slug": session["project_slug"],
-            "agent_id": agent_id,
-            "turn_id": turn_id,
-            "user_text": text,
-            # 用量归因（设计 §4）：遗言续跑在用量面板可辨识。
-            "usage_source": "lastwords",
-            # echo_user（engine.py turn.start tap 同款）：调度器 wake turn 靠
-            # 这个标记让注入信封实时落输入气泡（runner.py 先例）。遗言 auto
-            # 续跑此前没设——开着会话页时用户只看到 assistant 流，「续跑」
-            # 指令文本和遗言带全靠 history 补，体感「遗言没渲染」
-            # （2026-11-19 0897eeeb 实录）。设上后 turn.start 帧带 text，
-            # live 立即出用户气泡；task_event 遗言带仍由 turn 结束后的
-            # history reconcile 折入（与 subagent wake 同口径）。
-            "echo_user": True,
-        }
-    }
-    if type(snap.get(CODE_MODE_TURN_KEY)) is bool:
-        config["configurable"][CODE_MODE_TURN_KEY] = snap[CODE_MODE_TURN_KEY]
-    task = asyncio.current_task()
-    stop = shared._TURN_STOP.setdefault(sid, asyncio.Event())
-    shared._TURN_TASKS[sid] = task
-    shared._RUNNING_TURNS[sid] = turn_id
-    shared._RUNNING_TURNS_AT[sid] = time.time()
-    # 2026-11-21 用户决策：遗言 auto 续跑不再标记无人值守。热切换/重启恢复
-    # 的 turn 大多发生在用户眼前的会话页——ask_user 正常弹卡片等人（parked
-    # turn 可恢复），比「自选默认 + 假设声明」更符合「我在看着它重启」的
-    # 直觉。真正无人守的通道（schedule 注入 / A2A 入站 / 无头 CLI）不变。
-    outcome = None
-    try:
-        if subagent:
-            await revive_subagent_for_recovery(sid)
-        if snap.get("status") == "running":
-            await _publish_receipt(snap)
-        if stop.is_set():
-            outcome = "stopped"
-            return outcome
-        outcome = await _run_stream(
-            None,
-            session["graph"],
-            config,
-            text,
-            session,
-            agent_id,
-            user_extra_kwargs={
-                "ginno_task_event": {
-                    "task": f"lastwords-{sid[:8]}",
-                    "kind": "lastwords",
-                    "title": str(snap.get("user_request_head") or "")[:60],
-                },
-                "ginno_lastwords": {
-                    "session_id": sid,
-                    "reason": snap.get("reason"),
-                    "recovery_id": snap.get("recovery_id"),
-                    "request_head": snap.get("user_request_head", ""),
-                },
-            },
-            origin="lastwords",
-        )
-        return outcome
-    except asyncio.CancelledError:
-        if stop.is_set():
-            outcome = "stopped"
-            return outcome
-        raise
-    except Exception:
-        outcome = "failed"
-        raise
-    finally:
-        if shared._TURN_TASKS.get(sid) is task:
-            shared._TURN_TASKS.pop(sid, None)
-        if shared._TURN_STOP.get(sid) is stop:
-            shared._TURN_STOP.pop(sid, None)
-        if shared._RUNNING_TURNS.get(sid) == turn_id and sid not in shared._PENDING_RESUME:
-            shared._RUNNING_TURNS.pop(sid, None)
-            shared._RUNNING_TURNS_AT.pop(sid, None)
-        # A parked turn settles when the user answers. Shutdown cancellation
-        # keeps its interruption eligible for the next boot.
-        if subagent and outcome in ("completed", "failed", "stopped"):
-            if outcome == "stopped":
-                stop.set()
-            try:
-                await on_turn_settled(sid, stop, turn_id, turn_failed=outcome == "failed")
-            except Exception:  # noqa: BLE001 — keep the recovery receipt
-                _log.exception("lastwords_subagent_settle_failed session=%s", sid)
+    保留在 ``lastwords.py``：测试经 ``lastwords._run_lastwords_turn`` 注入慢 turn。
+    """
+    return await _run_lastwords_turn_impl(session, snap)
 
 
 # --------------------------------------------------------------------------- #

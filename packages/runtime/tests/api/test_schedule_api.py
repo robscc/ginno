@@ -380,10 +380,12 @@ def test_workflow_target_end_to_end(client, monkeypatch, pinned, broken_latest):
     """验收 §8/§11/§12/§13：定时触发生成无父会话 run（origin=schedule）、执行记录
     running→ok、LLM 摘要成功后以同 run_id 末行替位、摘要调用计入 usage
     source=schedule。"""
-    from ginno_runtime import usage_store
+    from ginno_runtime import scheduler_targets, usage_store
     from ginno_runtime.testing.fake_model import ScriptedChatModel
     from ginno_runtime.workflows import store as wf_store
 
+    # 只缩短测试中的终态轮询间隔，真实工作流和摘要仍须完成。
+    monkeypatch.setattr(scheduler_targets, "POLL_RUN_S", 0.05)
     usage = {"input_tokens": 100, "output_tokens": 10, "total_tokens": 110,
              "input_token_details": {"cache_read": 40, "cache_creation": 0}}
     shared_model = ScriptedChatModel(scripts=[

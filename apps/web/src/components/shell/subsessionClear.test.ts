@@ -117,7 +117,7 @@ describe("接线守卫（node 环境无 DOM，做源码断言）", () => {
   });
 
   it("AppShell：确认后调 clearSubSessions，活跃子会话被清时回父会话", () => {
-    const SHELL = read("./AppShell.tsx");
+    const SHELL = [read("./AppShell.tsx"), read("./useSidebarRowRenderers.tsx")].join("\n");
     expect(SHELL).toContain("clearSubSessions(target.parent.id, target.ids)");
     expect(SHELL).toContain("r.cleared.includes(activeId)");
     expect(SHELL).toContain("openSession(target.parent.id)");

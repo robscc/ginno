@@ -28,6 +28,7 @@ import { ConfirmModal } from "@/components/ConfirmModal";
 import { ArtifactMetaCard, ICON, KIND_LABEL, type Rect } from "./ArtifactsPanel";
 import { fireCelebrationFrom } from "@/lib/fireworks";
 import type { Artifact, Priority, SessionMeta, Todo, TodoProvider, TodoSyncEntry } from "@/lib/types";
+import { EmojiPicker, TagsInput } from "./TodoInputs";
 
 type Filter = "all" | Priority;
 // 文案按 `filter.<id>` 取（渲染时走 useTranslations），这里只保留 id 与配色。
@@ -58,15 +59,6 @@ function relTime(
   return new Date(ts * 1000).toLocaleDateString();
 }
 
-// Curated picker — the common cases. Anything else can be typed in the
-// custom input at the bottom of the popover.
-const EMOJIS = [
-  "🚀", "🐛", "🔍", "📝", "📊", "🎨", "📚", "💡", "⚙️", "🧪",
-  "🌐", "📅", "✅", "⭐", "🔥", "🎯", "📈", "🛠️", "📦", "🔒",
-  "💬", "📣", "🧠", "❤️", "☕", "🏁", "📌", "🗂️", "🖥️", "📱",
-  "🤖", "🎬", "🎵", "📷", "✈️", "🏠", "💰", "🧾", "🌱", "🏆",
-];
-
 /** Sessions linked to a todo — explicit list plus the legacy origin link. */
 function linkedSessionIds(todo: Todo): string[] {
   const ids = [...(todo.session_ids || [])];
@@ -82,149 +74,6 @@ function sortTodos(list: Todo[]): Todo[] {
       return PRIO_RANK[a.priority] - PRIO_RANK[b.priority];
     return a.created - b.created;
   });
-}
-
-// ---------------------------------------------------------------- emoji ----
-function EmojiPicker({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  // i18n：图标选择器框架文案
-  const t = useTranslations("right.todo");
-  const [open, setOpen] = useState(false);
-  const [custom, setCustom] = useState("");
-  const ref = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [open]);
-
-  return (
-    <div className="relative" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title={value ? t("emojiTitle", { v: value }) : t("emojiPick")}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-line2 bg-base/40 text-sm hover:border-violet"
-      >
-        {value ? <span className="leading-none">{value}</span> : <SmilePlus className="h-3.5 w-3.5 text-faint" />}
-      </button>
-      {open && (
-        <div className="absolute left-0 top-8 z-40 w-56 rounded-xl border border-line bg-panel p-2 shadow-2xl">
-          <div className="grid grid-cols-8 gap-0.5">
-            {EMOJIS.map((e) => (
-              <button
-                key={e}
-                type="button"
-                onClick={() => {
-                  onChange(e);
-                  setOpen(false);
-                }}
-                className={`flex h-6 w-6 items-center justify-center rounded text-sm hover:bg-card2 ${
-                  value === e ? "bg-violet/20 ring-1 ring-violet/50" : ""
-                }`}
-              >
-                {e}
-              </button>
-            ))}
-          </div>
-          <div className="mt-2 flex items-center gap-1 border-t border-line pt-2">
-            <input
-              value={custom}
-              onChange={(e) => setCustom(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && custom.trim()) {
-                  onChange(custom.trim().slice(0, 4));
-                  setOpen(false);
-                }
-              }}
-              placeholder={t("emojiCustom")}
-              className="min-w-0 flex-1 rounded border border-line2 bg-base/40 px-1.5 py-0.5 text-xs text-txt outline-none focus:border-violet"
-            />
-            {value && (
-              <button
-                type="button"
-                onClick={() => {
-                  onChange("");
-                  setOpen(false);
-                }}
-                className="rounded px-1.5 py-0.5 text-[11px] text-muted hover:text-txt"
-              >
-                {t("emojiNone")}
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ----------------------------------------------------------------- tags ----
-function TagsInput({
-  value,
-  onChange,
-  placeholder,
-}: {
-  value: string[];
-  onChange: (v: string[]) => void;
-  placeholder?: string;
-}) {
-  // i18n：标签输入占位文案（标签本身是用户数据，不翻译）
-  const t = useTranslations("right.todo");
-  const [draft, setDraft] = useState("");
-  const commit = () => {
-    const parts = draft
-      .replace(/[,，]/g, " ")
-      .split(/\s+/)
-      .map((x) => x.trim().replace(/^#/, ""))
-      .filter(Boolean);
-    if (parts.length) {
-      const next = [...value];
-      for (const p of parts) if (!next.includes(p)) next.push(p);
-      onChange(next.slice(0, 8));
-    }
-    setDraft("");
-  };
-  return (
-    <div className="flex min-h-7 flex-1 flex-wrap items-center gap-1 rounded-md border border-line2 bg-base/40 px-1.5 py-1">
-      {value.map((tag) => (
-        <span key={tag} className="flex items-center gap-0.5 rounded bg-violet/15 px-1.5 py-px text-[10px] text-violet">
-          #{tag}
-          <button
-            type="button"
-            onClick={() => onChange(value.filter((x) => x !== tag))}
-            className="hover:text-txt"
-          >
-            <X className="h-2.5 w-2.5" />
-          </button>
-        </span>
-      ))}
-      <input
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " " || e.key === ",") {
-            e.preventDefault();
-            commit();
-          } else if (e.key === "Backspace" && !draft && value.length) {
-            onChange(value.slice(0, -1));
-          }
-        }}
-        onBlur={commit}
-        placeholder={value.length ? "" : (placeholder ?? t("tagsPlaceholder"))}
-        className="min-w-12 flex-1 bg-transparent text-xs text-txt outline-none placeholder:text-faint"
-      />
-    </div>
-  );
 }
 
 // --------------------------------------------------------------- editor ----

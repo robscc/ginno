@@ -3,33 +3,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ComputerAccess, ComputerAccessLink } from "./stream/ComputerAccess";
 import { BrowserAccess, BrowserAccessLink } from "./stream/BrowserAccess";
-import { X, Check, ArrowDown, Link2 } from "lucide-react";
+import { X, Check } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { useRouter } from "next/navigation";
 import { useSteerQueue } from "@/lib/steerQueue";
 import { chatSkillScope } from "@/lib/chatSkillScope";
 import { loadToolLabels } from "@/lib/toolLabels";
 import * as api from "@/lib/runtime";
-import { getLinkedSessions } from "@/lib/api/sessions";
 import type { LinkedMentionEntry } from "@/components/chat/commandMenu";
 import { isRemoteSession, isSyncReadonly } from "@/components/chat/remoteGuard";
-import { pushNotice } from "@/lib/notice";
 import { MAX_SEND_TEXT_BYTES, textByteLength } from "@/lib/limits";
 import { useTranslations } from "next-intl";
-import { agentHex } from "@/lib/theme";
 import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import type { SessionCompaction } from "./compactionState";
 import { CompactionProgress } from "./stream/CompactionProgress";
-import { LiveRunBlock } from "./RunBlocks";
 import { SummarizeModal } from "./SummarizeModal";
 import { ConfirmModal } from "@/components/ConfirmModal";
 import {
-  applySelection,
   mentionDisplayMap,
   mentionDisplayToken,
-  buildMenuItems,
-  detectTrigger,
-  firstEnabledIndex,
   type MenuItem,
   type ResolvedMention,
   type Trigger,
@@ -54,6 +46,7 @@ import { useChatStreamEngine, HOME_SLOT, draftSlotOf, isDraftSlot } from "./useC
 import { resolveDraftAgentId } from "@/lib/draftTarget";
 import { HISTORY_LOADING, type HistoryLoadStatus } from "./engine/history";
 import { useComposerFiles } from "./useComposerFiles";
+import { createAttemptSend } from "./stream/attemptSend";
 import { useRunActions } from "./useRunActions";
 import { useModelPick } from "./useModelPick";
 import { useSummarizeFlow } from "./useSummarizeFlow";
@@ -78,30 +71,21 @@ import { useComposerSend } from "./stream/useComposerSend";
 import { useSuggestions } from "./stream/useSuggestions";
 import { useFirstRun } from "./stream/useFirstRun";
 import { useChatEventBridge } from "./stream/useChatEventBridge";
+import { useLinkedMembersSync } from "./stream/useLinkedMembers";
+import { useCompactionContextReload } from "./stream/useCompactionContextReload";
+import { createComposerMenu } from "./stream/composerMenu";
+import { createDistillActions } from "./stream/distillActions";
+import { ChatTranscriptPanel } from "./stream/ChatTranscriptPanel";
+import { canReplaceMissingSession, createSessionMissingHandler, type PendingComposerSend } from "./stream/sessionMissing";
 import { useTranscriptViewport } from "./stream/useTranscriptViewport";
 import { useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
-import { DistillMenu, type DistillKind } from "./DistillMenu";
-import { DelegatedFeedbackCards } from "./delegated/DelegatedFeedback";
-import { DelegatedProgressCards } from "./delegated/DelegatedProgressCard";
+import { DistillMenu } from "./DistillMenu";
 import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
 import { DelegatedQuoteChips } from "./delegated/DelegatedQuoteChips";
 import type { useDelegatedWorkspace } from "./delegated/useDelegatedWorkspace";
-import { splitDelegatedQuotes } from "@/lib/delegatedReferences";
 
 const EMPTY_TRANSCRIPT: ChatMsg[] = [];
-
-type PendingComposerSend = { sid: string; userMsgId: string; turnId: string; socket?: WebSocket };
-
-function canReplaceMissingSession(session: SessionMeta) {
-  // Scoped credentials and execution restrictions cannot be reconstructed from
-  // the public session metadata. Only ordinary local chats can be replaced.
-  return (!session.type || session.type === "main" || session.type === "quick")
-    && !session.channel && !session.remote_peer && !session.parent_session_id && !session.workflow_id
-    && (!session.memory_mode || session.memory_mode === "native")
-    && !session.session_mcp?.length && !session.env_passthrough_keys?.length
-    && !session.skill_dirs?.length && !session.restrict_tools?.length && !session.tool_policy;
-}
 
 export function ChatStream({
   session,
@@ -191,35 +175,7 @@ export function ChatStream({
     [sessionId, sourceMessages],
   );
 
-  // @session/@result 候选拉取（见上 state 注释）。
-  useEffect(() => {
-    if (!session?.id) return;
-    let alive = true;
-    const sid = session.id;
-    const pull = async () => {
-      try {
-        const r = await getLinkedSessions(sid);
-        if (!alive || !r?.ok) return;
-        setLinkedMembers(
-          (r.members ?? []).map((m) => ({
-            id: m.id,
-            title: m.title,
-            type: m.type,
-            rel: m.rel,
-            liveStatus: m.live_status,
-          })),
-        );
-      } catch {
-        /* sidecar 不可达：保留上次候选 */
-      }
-    };
-    void pull();
-    const t = setInterval(() => void pull(), 30_000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, [session?.id]);
+  useLinkedMembersSync(session?.id, setLinkedMembers);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [fileAttachments, setFileAttachments] = useState<FileAttachment[]>([]);
   const [dragOver, setDragOver] = useState(false);
@@ -252,22 +208,9 @@ export function ChatStream({
   // 「接近压缩阈值」。这里立刻按持久用量重取上下文口径并让建议重拉一次。
   const [contextReload, setContextReload] = useState(0);
   const wasCompactingRef = useRef(false);
-  useEffect(() => {
-    const was = wasCompactingRef.current;
-    wasCompactingRef.current = compacting;
-    const sid = session?.id;
-    if (!was || compacting || !sid) return;
-    setContextReload((n) => n + 1);
-    void api
-      .getSessionUsage(sid)
-      .then((r) => {
-        const ctx = (r as { context?: ContextState | null } | null)?.context;
-        if (ctx) onContextChange?.(ctx);
-      })
-      .catch(() => {
-        /* 下一次 usage 帧会校正 */
-      });
-  }, [compacting, session?.id, onContextChange]);
+  useCompactionContextReload({
+    compacting, sessionId: session?.id, onContextChange, setContextReload, wasCompactingRef,
+  });
   const [wsStatus, setWsStatus] = useState<"connecting" | "live" | "reconnecting" | "offline">("connecting");
   // Command/mention autocomplete: open menu (items + active index + trigger).
   const [menu, setMenu] = useState<{ items: MenuItem[]; active: number; trigger: Trigger } | null>(null);
@@ -345,6 +288,13 @@ export function ChatStream({
     g, session, setAttachments, setFileAttachments, refs: composerRefsHolder,
   });
 
+  // attemptSend 实现见 ./stream/attemptSend.ts；实现体依赖引擎返回值，
+  // 故用 hoisted 包装转发（与拆分前的函数声明同语义）。
+  let attemptSendImpl: ReturnType<typeof createAttemptSend> | null = null;
+  function attemptSend(sid: string, payload: SendPayload, userMsgId?: string, fromComposer = false) {
+    return attemptSendImpl!(sid, payload, userMsgId, fromComposer);
+  }
+
   const {
     activeSidRef, curSessionIdRef, storeRef, liveBySessionRef,
     socketsRef, permsRef, proposeRef, busyBySessionRef, compactionRef, streamAgentRef,
@@ -366,6 +316,31 @@ export function ChatStream({
     pinToBottom, uploadOneDoc, attachOne, attemptSend, onSessionMissing, recomputeMenu,
     finishSynthesisWait,
   });
+
+  // attemptSend 实现（依赖与拆分前闭包同源），挂到上方 hoisted 包装。
+  attemptSendImpl = createAttemptSend({
+    tc,
+    session,
+    agentById: (id?: string | null) => g.agents.find((a) => a.id === id) ?? null,
+    storeRef,
+    liveBySessionRef,
+    socketsRef,
+    busyBySessionRef,
+    compactionRef,
+    streamAgentRef,
+    seenTurnStartRef,
+    ioSeqRef,
+    sendSeqRef,
+    missingSessionsRef,
+    pendingComposerSend,
+    replacingSessions,
+    syncDisplay,
+    showComposerHint,
+    failSend,
+    onSessionMissing,
+    canReplaceMissingSession,
+  });
+
   const sessionFind = useSessionFind({
     historyLoading: historyStatus.kind === "loading",
     messages, projection, sessionId, scrollRef, sourceMessages, liveId,
@@ -388,6 +363,11 @@ export function ChatStream({
   function finishSynthesisWait(id: string) {
     return sumFlow.finishSynthesisWait(id);
   }
+
+  // 「沉淀为…」入口实现见 ./stream/distillActions.ts。
+  const { pickDistill, reportDistill } = createDistillActions({
+    tc, router, session, distillBusy, setDistillBusy, openSummarize,
+  });
 
   // 运行卡片操作（取消/暂停/继续/重试/删除）。
   const {
@@ -440,6 +420,7 @@ export function ChatStream({
     runsBySessionRef.current[sid] = g.workflowRuns.filter(
       (r) => r.present_in_session_id === sid,
     );
+
     syncDisplay(sid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.id, g.workflowRuns]);
@@ -513,457 +494,39 @@ export function ChatStream({
     recomputeMenu,
   });
 
+  // 实现见 ./stream/sessionMissing.ts；同名 hoisted 声明转发（createAttemptSend
+  // 的 deps 在上面已引用 failSend，engine deps 引用了 onSessionMissing）。
+  let sessionMissingImpl: ReturnType<typeof createSessionMissingHandler> | null = null;
   function onSessionMissing(sid: string, socket?: WebSocket, turnId?: string): boolean {
-    if (replacingSessions.current.has(sid)) return true;
-    const pending = pendingComposerSend.current;
-    // An unknown-session handshake can only reject sends on that same socket.
-    // A reconnect cannot prove that the previous socket's invoke was rejected.
-    if (pending?.sid !== sid || (pending.socket && pending.socket !== socket) || (turnId && pending.turnId !== turnId)) {
-      return false;
-    }
-    const message = (storeRef.current[sid] ?? []).find((m) => m.id === pending.userMsgId && m.turnId === pending.turnId);
-    pendingComposerSend.current = null;
-    if (session?.id !== sid || !canReplaceMissingSession(session) || !message?.sendPayload || message.status !== "sending"
-        || splitDelegatedQuotes(message.sendPayload.text).references.length) {
-      return false;
-    }
-    const payload = message.sendPayload;
-    replacingSessions.current.add(sid);
-    const live = liveBySessionRef.current[sid];
-    liveBySessionRef.current[sid] = null;
-    busyBySessionRef.current[sid] = false;
-    storeRef.current[sid] = (storeRef.current[sid] ?? []).filter((m) => m.id !== live || m.blocks.length > 0);
-    syncDisplay(sid);
-
-    void (async () => {
-      try {
-        const replacement = await g.newSession(payload.agentId ?? session.agent_id ?? undefined, {
-          provider: session.provider,
-          model: session.model,
-          thinking_effort: session.thinking_effort,
-          project_slug: session.project_slug,
-          context_folders: session.context_folders,
-          primary_folder: session.primary_folder,
-          type: session.type === "quick" ? "quick" : undefined,
-          replaceMissingSessionId: sid,
-        });
-        if (!replacement) {
-          failSend(sid, message.id, "replacementFailed");
-          return;
-        }
-        connectSession(replacement.id);
-        await waitForSocketOpen(replacement.id);
-        attemptSend(replacement.id, payload);
-        pushNotice("info", tc("composer.replacedSession"), { inbox: false });
-      } finally {
-        replacingSessions.current.delete(sid);
-      }
-    })();
-    return true;
+    return sessionMissingImpl!.onSessionMissing(sid, socket, turnId);
   }
-
   function failSend(sid: string, uid: string, reason: string) {
-    storeRef.current[sid] = (storeRef.current[sid] ?? []).map((m) =>
-      m.id === uid ? { ...m, status: "failed" as const, failReason: reason } : m,
-    );
-    syncDisplay(sid);
+    sessionMissingImpl!.failSend(sid, uid, reason);
   }
-
-  /**
-   * Post one user turn. The user bubble is created up-front and carries the
-   * full send payload, so a failed delivery shows a red ❗ and can be retried
-   * (or re-edited) without losing content. Passing `userMsgId` reuses an
-   * existing failed bubble in place (retry); otherwise a new one is appended.
-   */
-  function attemptSend(sid: string, payload: SendPayload, userMsgId?: string, fromComposer = false) {
-    if (compactionRef.current[sid]) {
-      if (userMsgId) {
-        storeRef.current[sid] = (storeRef.current[sid] ?? []).map((m) =>
-          m.id === userMsgId && m.status === "sending"
-            ? { ...m, status: "failed" as const, failReason: "compacting" } : m,
-        );
-        syncDisplay(sid);
-      }
-      showComposerHint(tc("composer.compactingPlaceholder"));
-      return;
-    }
-    // On retry reuse the original turnId — the server sets HumanMessage.id = turn_id,
-    // so resending the same id lets LangGraph's add_messages deduplicate the user
-    // message in the checkpoint (update-in-place rather than append).
-    const original = userMsgId ? (storeRef.current[sid] ?? []).find((m) => m.id === userMsgId) : undefined;
-    const turnId = original?.turnId ?? newTurnId();
-    const guessName = agentById(payload.agentId)?.name ?? "Agent";
-    const userBlocks: Block[] = [
-      ...payload.files.map((f) => ({
-        kind: "file" as const,
-        fileId: f.id,
-        name: f.name,
-        path: f.path,
-        fileKind: f.kind,
-      })),
-      ...payload.images.map((a) => ({ kind: "image" as const, url: a.preview, name: a.name })),
-      ...(payload.text ? [{ kind: "text" as const, text: payload.text }] : []),
-    ];
-    const uid = userMsgId ?? mid();
-    const sock = socketsRef.current[sid];
-    const missing = missingSessionsRef.current.has(sid);
-    const sockReady = !missing && sock?.readyState === WebSocket.OPEN;
-    const canReplace = (fromComposer || original?.failReason === "replacementFailed")
-      && session?.id === sid && canReplaceMissingSession(session) && !splitDelegatedQuotes(payload.text).references.length;
-
-    // 超大文本前置拦截（D11）：后端 WS 对 >1MB 文本帧回 error 事件（uvicorn
-    // 层 >16MB 直接 1009 断连）——与其发出后收到报错，发送前就拦下并给
-    // 可见失败原因，payload 保留可编辑/重试。
-    if (textByteLength(payload.text) > MAX_SEND_TEXT_BYTES) {
-      storeRef.current[sid] = userMsgId
-        ? (storeRef.current[sid] ?? []).map((m) =>
-            m.id === userMsgId
-              ? { ...m, status: "failed" as const, failReason: "textTooLong" }
-              : m,
-          )
-        : [
-            ...(storeRef.current[sid] ?? []),
-            {
-              id: uid,
-              role: "user" as const,
-              blocks: userBlocks,
-              turnId,
-              agentId: payload.agentId,
-              status: "failed" as const,
-              failReason: "textTooLong",
-              sendPayload: payload,
-            },
-          ];
-      syncDisplay(sid);
-      return;
-    }
-
-    if (canReplace) {
-      pendingComposerSend.current = { sid, userMsgId: uid, turnId, socket: sockReady ? sock : undefined };
-    }
-    if (!sockReady) {
-      // 断线窗口发送（2026-11-07 /compact「连接断开——未送达」实案）：
-      // 断开后前端固定 3s 重连 + 握手，此前一击即标 connNotReady 太早。
-      // 先以 sending 落位并轮询等连接（6s > 3s 重连 + 握手余量；不用
-      // waitForSocketOpen——重连 timer 未走到时旧 armSocketReady promise
-      // 已 reject，它会立即误判 false）。连上即以原 turnId 重走 attemptSend
-      // （existingTurn 复用，LangGraph add_messages 按 id 幂等）；超时仍断
-      // 才标 connNotReady，红色感叹号重试兜底。等待期间不占 busy 锁；
-      // 气泡若被撤回/编辑（status 离开 sending）则放弃补发。
-      storeRef.current[sid] = userMsgId
-        ? (storeRef.current[sid] ?? []).map((m) =>
-            m.id === userMsgId
-              ? { ...m, turnId, status: "sending" as const, sendPayload: payload }
-              : m,
-          )
-        : [
-            ...(storeRef.current[sid] ?? []),
-            {
-              id: uid,
-              role: "user" as const,
-              blocks: userBlocks,
-              turnId,
-              agentId: payload.agentId,
-              status: "sending" as const,
-              sendPayload: payload,
-            },
-          ];
-      syncDisplay(sid);
-      if (missing) {
-        if (!canReplace || !onSessionMissing(sid)) failSend(sid, uid, "sessionUnavailable");
-        return;
-      }
-      // Reconnect window: 60s (was 6s — 2026-11-09 user repro: sidecar cold
-      // start / post-sleep WKWebView reconnect takes longer than 6s, the
-      // short window produced false "未送达" marks while the socket was
-      // merely still coming up). The bubble keeps its sending state (still
-      // cancellable via edit/recall); the red retry badge only appears when
-      // the socket truly stayed down for a minute.
-      const deadline = Date.now() + 60_000;
-      const waitOpen = (): Promise<boolean> => {
-        if (missingSessionsRef.current.has(sid)) return Promise.resolve(false);
-        const s = socketsRef.current[sid];
-        if (s?.readyState === WebSocket.OPEN) return Promise.resolve(true);
-        if (Date.now() >= deadline) return Promise.resolve(false);
-        return new Promise((res) => setTimeout(() => void waitOpen().then(res), 400));
-      };
-      void waitOpen().then((open) => {
-        const cur = (storeRef.current[sid] ?? []).find((m) => m.id === uid);
-        if (!cur || cur.status !== "sending" || replacingSessions.current.has(sid)) return;
-        if (!open) {
-          failSend(sid, uid, "connNotReady");
-          return;
-        }
-        attemptSend(sid, payload, uid, !!canReplace);
-      });
-      return;
-    }
-
-    const live = mid();
-    busyBySessionRef.current[sid] = true;
-    seenTurnStartRef.current[sid] = true;
-    streamAgentRef.current[sid] = payload.agentId;
-    const liveBubble: ChatMsg = {
-      id: live,
-      role: "assistant",
-      blocks: [],
-      agentId: payload.agentId,
-      agentName: guessName,
-      turnId,
-    };
-    storeRef.current[sid] = userMsgId
-      ? // Retry: keep the old user bubble and its response history untouched,
-        // append a NEW user bubble at the tail with the same payload, followed
-        // by a fresh assistant placeholder. This preserves the conversation
-        // trail instead of mutating history in place.
-        ((store) => {
-          const orig = store.find((m) => m.id === userMsgId);
-          if (!orig) {
-            // Original bubble gone — append fresh user + live
-            return [
-              ...store,
-              {
-                id: uid,
-                role: "user" as const,
-                blocks: userBlocks,
-                turnId,
-                agentId: payload.agentId,
-                status: "sending" as const,
-                sendPayload: payload,
-              },
-              liveBubble,
-            ];
-          }
-          // 团队投递复用 turnId，替换同一气泡并清空上次归并结果。
-          if (orig.teamDelivery) {
-            return [
-              ...store.map((m) => m !== orig ? m : {
-                ...orig, turnId, status: "sending" as const, failReason: undefined,
-                teamDelivery: undefined,
-                teamDeliveries: orig.teamDeliveries?.filter((r) => r.receipt !== "failed"),
-              }),
-              liveBubble,
-            ];
-          }
-          // Append new user bubble + live bubble at the tail; leave everything
-          // before untouched (old turns stay in the conversation trail).
-          return [
-            ...(orig.status === "sending" ? store.filter((m) => m !== orig) : store),
-            { ...orig, id: uid, turnId, status: "sending" as const, failReason: undefined },
-            liveBubble,
-          ];
-        })(storeRef.current[sid] ?? [])
-      : [
-          ...(storeRef.current[sid] ?? []),
-          {
-            id: uid,
-            role: "user" as const,
-            blocks: userBlocks,
-            turnId,
-            agentId: payload.agentId,
-            status: "sending" as const,
-            sendPayload: payload,
-          },
-          liveBubble,
-        ];
-    liveBySessionRef.current[sid] = live;
-    syncDisplay(sid);
-    try {
-      sock!.send(
-        JSON.stringify({
-          type: "invoke",
-          message: payload.text,
-          agent_id: payload.agentId,
-          turn_id: turnId,
-          images: payload.images.map((a) => ({ data: a.data, media_type: a.mediaType, name: a.name })),
-          files: payload.files.map((f) => ({ id: f.id, name: f.name, path: f.path })),
-          ...(payload.mentions.length
-            ? { mentions: payload.mentions.map(({ kind, id }) => ({ kind, id })) }
-            : {}),
-        }),
-      );
-      // Only a send that actually went out gets stamped — a turn.state answer
-      // to a probe we sent earlier is older than this turn and must not judge
-      // it (see probeSeqRef).
-      sendSeqRef.current[sid] = ++ioSeqRef.current;
-    } catch {
-      // sock.send throws when the socket flipped to CLOSING/CLOSED between the
-      // readyState check and here. Drop the assistant placeholder and mark the
-      // user bubble failed — the payload on it keeps retry/re-edit lossless.
-      busyBySessionRef.current[sid] = false;
-      liveBySessionRef.current[sid] = null;
-      storeRef.current[sid] = (storeRef.current[sid] ?? [])
-        .filter((m) => m.id !== live);
-      failSend(sid, uid, "connLost");
-    }
-  }
-
-
-  /** Shared success/error surfacing for both distill entry points. The API
-   *  returns `{detail:{error}}` on 4xx/5xx (FastAPI HTTPException body). */
-  function reportDistill(
-    r: { ok?: boolean; path?: string; page?: string; vault_id?: string; reused?: boolean; error?: string; detail?: { error?: string } },
-    kind: "skill" | "kb",
-  ) {
-    if (r?.ok && r.path) {
-      const page = r.page;
-      const draft = page && new URLSearchParams({ page, vault: r.vault_id || "", draft: "1" });
-      pushNotice(
-        "success",
-        tc(kind === "kb" ? (r.reused ? "distill.kbExisting" : "distill.kbDone") : "distill.skillDone", { path: r.path }),
-        { source: "general", duration: 12000, ...(draft && {
-          action: { label: tc("distill.openDraft"), onClick: () => router.push(`/kb?${draft}`) },
-        }) },
-      );
-      return;
-    }
-    pushNotice("error", r?.detail?.error || r?.error || tc("distill.failed"), { source: "general" });
-  }
-
-  /** Skill / KB distillation (P1-2). Skill is deterministic server-side; KB
-   *  fails cleanly when no knowledge vault is configured. */
-  async function distillSessionTo(kind: "skill" | "kb") {
-    const sid = session?.id;
-    if (!sid || distillBusy) return;
-    setDistillBusy(true);
-    try {
-      reportDistill(await api.distillSession(sid, kind), kind);
-    } catch {
-      pushNotice("error", tc("distill.failed"), { source: "general" });
-    } finally {
-      setDistillBusy(false);
-    }
-  }
-
-  /** 「沉淀为…」 picker: workflow reuses the existing summarize-from-session
-   *  flow (draft modal + create/run), not a separate implementation. */
-  function pickDistill(kind: DistillKind) {
-    if (kind === "workflow") {
-      if (session) void openSummarize(session.id);
-      return;
-    }
-    void distillSessionTo(kind);
-  }
+  sessionMissingImpl = createSessionMissingHandler({
+    g, tc, session, storeRef, liveBySessionRef, busyBySessionRef, syncDisplay,
+    replacingSessions, pendingComposerSend, connectSession, waitForSocketOpen, attemptSend,
+  });
 
   const agentById = (id?: string | null) => g.agents.find((a) => a.id === id) ?? null;
 
   const isHome = !session;
 
   // ─── Command / mention autocomplete ────────────────────────────────────────
-  // Re-evaluate whether the composer's current text+caret opens a menu. Called
-  // on every input change and after programmatic edits (the "/" button).
+  // 实现见 ./stream/composerMenu.ts；这里保留同名 hoisted 声明转发（engine 的
+  // deps 在上面已引用 recomputeMenu，与拆分前 function 声明提升同语义）。
+  let composerMenuImpl: ReturnType<typeof createComposerMenu> | null = null;
   function recomputeMenu(text: string) {
-    // 远端会话（审计 C2 fail-closed）：remote turn 只转发 user_text，
-    // @mention / slash skill 到不了对端——菜单整体不弹（附件/slash 按钮
-    // 已在 Composer 禁用，这里兜住键盘打 @ 与手打 "/" 的路径）。
-    if (isRemoteSession(session)) {
-      setMenu(null);
-      return;
-    }
-    const caret = textareaRef.current?.selectionStart ?? text.length;
-    const trigger = detectTrigger(text, caret);
-    if (!trigger) {
-      setMenu(null);
-      return;
-    }
-    // artifact 菜单源 = 本会话条目在前 + 项目内其他会话条目（新会话也能
-    // @ 到历史产物；去重按 id，选中走结构化 mention 精确解析）。
-    const ownIds = new Set(g.artifacts.map((a) => a.id));
-    const others = g.projectArtifacts.filter(
-      (a) => !ownIds.has(a.id) && (!a.session_id || a.session_id !== session?.id),
-    );
-    // v1.3 话题：话题公共流主会话（type=team）也属于该团队——按 main 或 topics 命中。
-    const team = session?.type === "team"
-      ? plazaTeam ?? g.teams.find(
-          (t) =>
-            t.main_session_id === session.id ||
-            (t.topics ?? []).some((tp) => tp.main_session_id === session.id),
-        )
-      : undefined;
-    const teamMembers = session?.type === "team" ? team?.member_rows ?? [] : undefined;
-    // @ 产物可见范围（独立空间）：团队主会话只见本团队产物——主会话 + 全部
-    // 成员会话（含多会话）；无 session 归属的项目级产物保留。其他会话不变。
-    const teamSessionIds = new Set<string>([
-      team?.main_session_id ?? "",
-      ...(team?.member_rows ?? []).flatMap((r) => r.session_ids?.length ? r.session_ids : [r.session_id]),
-    ].filter(Boolean));
-    const inTeamScope = (a: { session_id?: string | null }) =>
-      !team || !a.session_id || teamSessionIds.has(a.session_id);
-    const items = buildMenuItems(trigger, {
-      skills: g.skills,
-      agents: g.agents,
-      // @session/@result 候选：LinkedSessionsChip 同款 members 投影
-      // （linkedMembers state，见顶部 useEffect——打字路径零请求）。
-      linkedSessions: linkedMembers,
-      // @result 兜底候选（2026-11-05）：最近 20 个会话（引用任意历史会话的
-      // 结论；@session 投递候选不受影响）。打字路径零请求——g.sessions 已在内存。
-      recentSessions: [...(g.sessions ?? [])]
-        .filter(
-          (r) =>
-            r.id !== (session?.id ?? null) &&
-            (r.type ?? "") !== "subagent" &&
-            !(r.type ?? "").startsWith("channel"),
-        )
-        .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0))
-        .slice(0, 20)
-        .map((r) => ({ id: r.id, title: r.title, type: r.type, updated_at: r.updated })),
-      artifacts: [...g.artifacts, ...others].filter(inTeamScope),
-      sessionId: session?.id ?? null,
-      teamMembers,
-    });
-    // P1-12：初始高亮落在首个**可选**项——blocked 成员排首位时，
-    // active:0 会让高亮停在禁选项上，Enter 一击即中。
-    const firstEnabled = firstEnabledIndex(items);
-    setMenu(items.length ? { items, active: firstEnabled, trigger } : null);
+    composerMenuImpl!.recomputeMenu(text);
   }
-
   // Insert the picked item, record its resolved mention, and refocus the caret
   // right after the inserted token (ready to type the prompt).
   function pickItem(item: MenuItem) {
-    if (!menu) return;
-    // P1-12：disabled（@ 投递的 blocked 成员）一律拒绝——鼠标侧已有守卫，
-    // 但本函数也被键盘与程序化路径调用，入口再挡一次才是真禁选。
-    if (item.disabled) return;
-    // 远端会话（审计 C2）：recomputeMenu 已 fail-closed，菜单理论上开不了；
-    // 这里再守一道（纵深防御，同 useModelPick 范式）——结构化 mention 在
-    // remote turn 只会被当纯文本丢弃，不让它进输入框。
-    if (isRemoteSession(session)) return;
-    const caret = textareaRef.current?.selectionStart ?? input.length;
-    const r = applySelection(input, caret, menu.trigger, item);
-    let text = r.text;
-    let newCaret = r.caret;
-    // 显示形态化（2026-11-10 用户定稿）：mention 选中后输入框里插
-    // 「emoji + 名」而非裸 `@kind:label` token（协议 token 经
-    // mentionDisplayMap 在发送时还原，runtime 语义零改动）。
-    if (r.mention) {
-      const token = `@${r.mention.kind}:${r.mention.label} `;
-      const display = mentionDisplayToken(r.mention.kind, r.mention.label);
-      if (text.includes(token)) {
-        text = text.replace(token, display);
-        newCaret = r.caret - token.length + display.length;
-        mentionDisplayMap.set(display, token);
-      }
-    }
-    setInput(text);
-    setMenu(null);
-    if (r.mention && session) {
-      const sid = session.id;
-      const rest = (mentionsRef.current[sid] ?? []).filter(
-        (m) => !(m.kind === r.mention!.kind && m.id === r.mention!.id),
-      );
-      mentionsRef.current[sid] = [...rest, r.mention];
-    }
-    // @agent also retargets the turn — same code path as the "Ask X" chips, so
-    // the structured mention and agent_id never disagree from the UI.
-    if (item.kind === "agent") setTarget(item.id);
-    requestAnimationFrame(() => {
-      const el = textareaRef.current;
-      if (el) {
-        el.focus();
-        el.setSelectionRange(r.caret, r.caret);
-      }
-    });
+    composerMenuImpl!.pickItem(item);
   }
+  composerMenuImpl = createComposerMenu({
+    g, session, plazaTeam, linkedMembers, menu, input, setInput, setMenu, textareaRef, mentionsRef, setTarget,
+  });
 
   // Composer box extracted so the landing home can center it. Same single
   // instance; the two keyed slots force a clean remount on home↔session
@@ -1176,146 +739,24 @@ export function ChatStream({
         </div>
       )}
       <div className={`relative flex flex-1 flex-col ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
-      <FindBar state={sessionFind} />
-      <div
-        ref={scrollRef}
-        data-chat-scroll
-        tabIndex={-1}
-        onScroll={(event) => {
-          trackScrollPosition(event.currentTarget);
-          transcriptScrollInputRef.current?.();
-        }}
-        onWheel={(event) => {
-          if (event.deltaY && !event.ctrlKey) handleTranscriptScrollInput(event.currentTarget, event.deltaY > 0);
-        }}
-        onTouchStart={(event) => { transcriptTouchY.current = event.touches[0]?.clientY ?? null; }}
-        onTouchMove={(event) => {
-          const previous = transcriptTouchY.current;
-          const current = event.touches[0]?.clientY ?? null;
-          transcriptTouchY.current = current;
-          if (previous !== null && current !== null && previous !== current) {
-            handleTranscriptScrollInput(event.currentTarget, current < previous);
-          }
-        }}
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget &&
-              !(event.target instanceof HTMLElement && event.target.hasAttribute("data-find-row"))) return;
-          if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key)) {
-            if (event.key === "Home" && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
-              event.preventDefault();
-              noteScrollInput(event.currentTarget, false);
-              transcriptScrollInputRef.current?.(false, true);
-              event.currentTarget.scrollTop = 0;
-              return;
-            }
-            handleTranscriptScrollInput(event.currentTarget, ["ArrowDown", "PageDown", "End"].includes(event.key) ||
-              (event.key === " " && !event.shiftKey));
-          }
-        }}
-        className="flex-1 overflow-y-auto overscroll-contain px-6 py-6"
-      >
-        <div ref={innerRef} className={`${CHAT_COL} flex flex-col gap-5`}>
-          {historyStatus.kind === "loading" && (
-            <p role="status" className="py-4 text-center text-sm text-muted">
-              {tc("history.loadingInitial")}
-            </p>
-          )}
-          {historyStatus.kind === "failed" && (
-            <div className="flex flex-wrap items-center justify-center gap-2 rounded-md border border-line2 px-3 py-2 text-sm">
-              <p role="alert" className="text-muted">
-                {historyStatus.error.kind === "http"
-                  ? tc("history.initialHttpError", { status: historyStatus.error.status })
-                  : historyStatus.error.kind === "connection"
-                    ? tc("history.initialConnectionError")
-                    : tc("history.initialInvalidResponse")}
-              </p>
-              <button
-                type="button"
-                onClick={() => { if (sessionId) retryInitialHistory(sessionId); }}
-                className="rounded-md border border-line2 px-2 py-1 text-txt hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
-              >
-                {tc("history.retryInitial")}
-              </button>
-            </div>
-          )}
-          {historyStatus.kind === "ready" && sourceMessages.length === 0 && (
-            <div className="py-16 text-center text-sm text-faint">
-              {tc("empty.start")}
-            </div>
-          )}
-
-          <TranscriptList
-            key={sessionId}
-            messages={messages}
-            projection={projection}
-            session={session}
-            liveId={liveId}
-            running={running}
-            compacting={compacting}
-            serverRunning={serverRunning}
-            wsStatus={wsStatus}
-            parked={parked}
-            decideSubagentPlan={decideSubagentPlan}
-            answerQuestion={answerQuestion}
-            editResend={editResend}
-            dismissFailed={dismissFailed}
-            retryFailed={retryFailed}
-            retryError={retryError}
-            retryFromCheckpoint={retryFromCheckpoint}
-            dismissContext={dismissContextChip}
-            scrollRef={scrollRef}
-            stickRef={stickRef}
-            resetTranscriptWindowRef={resetTranscriptWindowRef}
-            transcriptScrollInputRef={transcriptScrollInputRef}
-            onWindowEndChange={onWindowEndChange}
-            hasOlderHistory={hasOlderHistory}
-            loadHistory={loadHistory}
-            sendSessionText={(sid, text) => attemptSend(sid, { text, images: [], files: [], mentions: [], agentId: null })}
-            delegationActions={delegatedClient && delegated ? {
-              mandates: delegated.surface.state.mandates,
-              guide: (selection) => setGuidance({ client: delegatedClient, selection }),
-            } : undefined}
-          />
-
-          {delegatedClient && delegated && <DelegatedFeedbackCards snapshots={delegated.surface.state.mandates}
-            client={delegatedClient} pending={delegated.surface.state.pending} error={Boolean(delegated.surface.state.error)} />}
-
-          {delegatedClient && delegated && <DelegatedProgressCards snapshots={delegated.surface.state.mandates}
-            client={delegatedClient} pending={delegated.surface.state.pending} />}
-
-          {appActivity && (
-            <p role="status" className="my-2 flex items-center justify-center gap-1.5 text-xs text-muted">
-              <Link2 className="h-3.5 w-3.5 shrink-0 text-violet" aria-hidden />
-              {tc("mcpApp.chatActivity", { app: appActivity })}
-            </p>
-          )}
-          {runs.map((r) => (
-            <LiveRunBlock
-              key={r.id}
-              run={r}
-              onCancel={cancelRun}
-              onPause={pauseRun}
-              onContinue={continueRun}
-              onRetry={retryRun}
-              onRetryFromCheckpoint={retryRunFromCheckpoint}
-              onDelete={(id) => setConfirmDelRun(id)}
-            />
-          ))}
-
-        </div>
-      </div>
-      {(hasLater || showJumpLatest) && (
-        <button
-          onClick={(event) => {
-            if (event.currentTarget === document.activeElement) scrollRef.current?.focus({ preventScroll: true });
-            jumpToLatest();
-          }}
-          className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line2 bg-card px-3 py-1.5 text-xs text-muted shadow-lg hover:text-txt"
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-          {tc("jumpLatest")}
-        </button>
-      )}
+      <ChatTranscriptPanel
+        sessionFind={sessionFind} scrollRef={scrollRef} innerRef={innerRef} stickRef={stickRef}
+        resetTranscriptWindowRef={resetTranscriptWindowRef} transcriptScrollInputRef={transcriptScrollInputRef}
+        trackScrollPosition={trackScrollPosition} handleTranscriptScrollInput={handleTranscriptScrollInput}
+        transcriptTouchY={transcriptTouchY} noteScrollInput={noteScrollInput}
+        hasLater={hasLater} showJumpLatest={showJumpLatest} jumpToLatest={jumpToLatest}
+        historyStatus={historyStatus} sessionId={sessionId} retryInitialHistory={retryInitialHistory}
+        sourceMessages={sourceMessages} messages={messages} projection={projection} session={session}
+        liveId={liveId} running={running} compacting={compacting} serverRunning={serverRunning}
+        wsStatus={wsStatus} parked={parked} decideSubagentPlan={decideSubagentPlan}
+        answerQuestion={answerQuestion} editResend={editResend} dismissFailed={dismissFailed}
+        retryFailed={retryFailed} retryError={retryError} retryFromCheckpoint={retryFromCheckpoint}
+        dismissContextChip={dismissContextChip} onWindowEndChange={onWindowEndChange}
+        hasOlderHistory={hasOlderHistory} loadHistory={loadHistory} attemptSend={attemptSend}
+        delegated={delegated} setGuidance={setGuidance} appActivity={appActivity} runs={runs}
+        cancelRun={cancelRun} pauseRun={pauseRun} continueRun={continueRun} retryRun={retryRun}
+        retryRunFromCheckpoint={retryRunFromCheckpoint} setConfirmDelRun={setConfirmDelRun}
+      />
       </div>
 
       {confirmDelRun && (

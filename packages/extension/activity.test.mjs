@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {createContext, runInContext} from 'node:vm';
+import {readBackgroundSource} from './test-support.mjs';
 
-const source = readFileSync(new URL('./src/background.js', import.meta.url), 'utf8')
-  .replace(/\nconnectRelay\(\);\s*$/, '\n');
+const source = readBackgroundSource();
 
 function worker() {
   const events = {};

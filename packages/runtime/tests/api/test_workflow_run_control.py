@@ -158,14 +158,18 @@ def test_manual_pause_via_tool_then_resume_to_done(client, monkeypatch):
 def test_pause_endpoint_on_live_run(client, monkeypatch):
     """POST /pause against a running run sets the flag; the step observes it
     and the run transitions to paused; decide resumes it to done."""
-    started = {"on": False}
+    started = {"on": False, "observed": False}
 
     @tool
     def wait_pause() -> str:
         """Block until a manual pause is requested (test seam)."""
+        # Resume replays the step. Only the first call waits for POST /pause.
+        if started["observed"]:
+            return "resumed"
         started["on"] = True
         for _ in range(500):
             if any(c.get("pause_requested") for c in engine._RUN_CONTROLS.values()):
+                started["observed"] = True
                 return "pause observed"
             time.sleep(0.02)
         return "timeout"
@@ -193,6 +197,7 @@ def test_pause_endpoint_on_live_run(client, monkeypatch):
     aw = client.post(f"/api/workflow_runs/{run_id}/_await").json()
     assert aw["run"]["status"] == "paused", aw
     assert (aw["run"].get("pending_interrupt") or {}).get("kind") == "manual"
+    assert started["observed"], "the tool never saw the pause request"
 
     client.post(f"/api/workflow_runs/{run_id}/decide", json={"decision": "continue"})
     aw2 = client.post(f"/api/workflow_runs/{run_id}/_await").json()

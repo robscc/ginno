@@ -214,7 +214,10 @@ def materialize_extension() -> Path | None:
         try:
             out.mkdir(parents=True, exist_ok=True)
             (out / "content-scripts").mkdir(exist_ok=True)
-            for name in ("background.js", "popup.html", "popup.js", "manifest.json"):
+            # background.js 经 importScripts 加载 bg_*.js（service worker 全局
+            # 作用域），物化时必须一起拷，否则装好的扩展缺文件。
+            for name in ("background.js", "bg_relay.js", "bg_bridge.js",
+                         "bg_tools.js", "popup.html", "popup.js", "manifest.json"):
                 if (src_dir / name).exists():
                     shutil.copy2(src_dir / name, out / name)
             if (src_dir / "icons").is_dir():

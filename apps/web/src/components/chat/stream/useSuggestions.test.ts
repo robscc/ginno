@@ -97,10 +97,10 @@ describe("useSuggestions 接线：visibleSuggestions 走 filterVisibleSuggestion
 });
 
 describe("useSuggestions 接线：压缩完成后按 reloadKey 重拉建议", () => {
-  const CHAT = readFileSync(
-    fileURLToPath(new URL("../ChatStream.tsx", import.meta.url)),
-    "utf8",
-  );
+  const CHAT = [
+    readFileSync(fileURLToPath(new URL("../ChatStream.tsx", import.meta.url)), "utf8"),
+    readFileSync(fileURLToPath(new URL("./useCompactionContextReload.ts", import.meta.url)), "utf8"),
+  ].join("\n");
 
   it("hook 监听 reloadKey 重新拉取 /suggestions", () => {
     expect(SRC).toContain("reloadKey?: number;");

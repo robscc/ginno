@@ -12,7 +12,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 if command -v uv >/dev/null 2>&1; then
-  uv run --group test pytest "$@"
+  exec uv run --group test --extra docs pytest "$@"
 else
   echo "uv not found; install from https://docs.astral.sh/uv/" >&2
   exit 1

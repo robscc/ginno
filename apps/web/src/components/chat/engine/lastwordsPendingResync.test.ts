@@ -16,7 +16,10 @@ const WEB = join(__dirname, "..", "..", "..", "..");
 const read = (p: string) => readFileSync(join(WEB, p), "utf8");
 
 describe("lastwords pending 拉取式兜底", () => {
-  const engine = read("src/components/chat/useChatStreamEngine.ts");
+  const engine = [
+    read("src/components/chat/useChatStreamEngine.ts"),
+    read("src/components/chat/engine/socketOpen.ts"),
+  ].join("\n");
   const api = read("src/lib/api/sessions.ts");
 
   it("API 层有 listLastwordsPending 打 GET /lastwords/pending", () => {
