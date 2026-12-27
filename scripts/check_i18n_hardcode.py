@@ -35,6 +35,7 @@ ALLOWED = {
     "lib/mermaidSalvage.ts": "regex character classes and diagram repair comments",
     "components/chat/FileViewer.tsx": "matches runtime preview error text",
     "components/chat/blocks.tsx": "strips the request/progress prefix emitted by the runtime",
+    "components/chat/mcpApps/pageReference.ts": "parses persisted pre-XML MCP page reference prefixes",
     "components/chat/blocks/subagentParse.ts": "parses markers emitted by the runtime",
     "components/chat/streamCore.ts": "language-specific matching keywords for agent suggestions",
     "components/chat/stream/AgentChips.tsx": "passes the locale into streamCore keyword matching",
