@@ -163,7 +163,7 @@
 |---|---|---|
 | turn.state | 重连探针回答：running 镜像、compacting 探针例外、死 turn 的 history 对账 + steer 队列提升 | serverRunningRef；compacting 镜像（探针）；reconcileTurnFromHistory + flushSteerQueue |
 | message.end | 正常收口：清流状态、盖收口时间戳、turn-meta 定格（meta 权威值/本地兜底）、未读点 + reply 合并窗（origin 门）、orphan 对账 + steer 队列提升 | live/busy/orphan/adopted/serverRunning refs；store ts/turn_meta；markSessionUnread·clearSessionUnread；replyMerge.push |
-| turn.stopped | 手动停止：像 end 收流 + 像 error 收口 pending 块，但无错误卡无完成通知；steer 队列弹回 composer；清 parked 提示 | 同上 refs；permsRef/proposeRef 置 null；setPermission/setPropose(null)；closePendingBlocks；recallSteers |
+| turn.stopped | 手动停止后用 `isReplyPlaceholder` 清掉只含计时、隐藏请求或空白文字的本轮占位，保留已输出文字、引用和卡片。待处理块结束，排队输入退回输入框，无错误卡或完成通知 | 同上 refs；permsRef/proposeRef 置 null；setPermission/setPropose(null)；closePendingBlocks；recallSteers |
 | error | 失败收口：失败即时通知（不合并）、live 气泡标 failed、pending 块收口、错误卡（含重试快照 sendPayload）、steer 队列提升 | 同上 refs；notifyNative(failure)；markSessionUnread；store error 卡 |
 
 ## 14-team-replies（2）— handlers/14-team-replies.ts

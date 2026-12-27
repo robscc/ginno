@@ -118,7 +118,7 @@ export const SOCKET_TIMING = {
  * ⑤ tool.start 不再读 preview 字段——服务端 tool.start 只发 {name, id}
  *    （api/stream/stages/toolloop.py 等），实参预览专用 tool.args 事件；
  *    子集版的 argsPreview: ev.preview 是永不触发的死代码。 */
-export { applyBlock } from "@/components/chat/streamCore";
+export { applyBlock, isReplyPlaceholder } from "@/components/chat/streamCore";
 
 /** closeLive(finalizeTools) 的内核：stop/error 路径把仍在 pending 的工具
  *  气泡强制收尾（服务端不会再发它们的 tool.end），“…” 占位换成中断文案。 */

@@ -13,7 +13,7 @@ import { FIND_HISTORY_CHANGED } from "@/lib/sessionFindCache";
 import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
 import { trackReasoningSummaries } from "@/lib/reasoningSummaryStream";
 import { resyncDevSwapRun } from "@/lib/devswap/bus";
-import { closePendingBlocks } from "../streamCore";
+import { closePendingBlocks, isReplyPlaceholder } from "../streamCore";
 import type { EngineCtx } from "./ctx";
 import type { SessionResourceManager } from "@/lib/sessionResources";
 
@@ -181,7 +181,7 @@ export function createOpenSessionSocketNow({
           if (!getCurrentCtx().onSessionMissing(sid, sock, ev.turn_id)) {
             const live = liveBySessionRef.current[sid];
             storeRef.current[sid] = (storeRef.current[sid] ?? [])
-              .filter((m) => m.id !== live || m.blocks.length > 0)
+              .filter((m) => m.id !== live || !isReplyPlaceholder(m.blocks))
               .map((m) => m.id === live ? { ...m, blocks: closePendingBlocks(m.blocks) } : m);
             abandonLiveTurn(sid);
             if (curSessionIdRef.current === sid) showComposerHint(i18nRef.current.tr("sendFailed.sessionMissing"));

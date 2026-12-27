@@ -1174,6 +1174,33 @@ describe("③ 弹层边界与收口复位", () => {
     expect(bag.setPermission).not.toHaveBeenCalled();
   });
 
+  it.each(["turn.stopped", "error"])("%s before output discards telemetry, preserves the context row", event => {
+    const bag = makeBag();
+    handle(bag.ctx, SID, { event: "context.updated", changes: [{ section: "skills", summary: "Skills updated" }] });
+    handle(bag.ctx, SID, { event: "turn.start", turn_id: "silent", agent_id: "dev" });
+    expect(blockOf(bag, "turn_meta")).toBeTruthy();
+    handle(bag.ctx, SID, { event, turn_id: "silent", message: "test failure" });
+    expect(rows(bag).filter(m => m.role === "assistant" && !m.error)).toHaveLength(0);
+    expect(rows(bag).filter(m => m.error)).toHaveLength(event === "error" ? 1 : 0);
+    expect(blockOf(bag, "context")).toMatchObject({ text: "Skills updated" });
+    expect(refOf(bag, "liveBySessionRef")).toBeNull();
+    expect(refOf(bag, "busyBySessionRef")).toBe(false);
+  });
+
+  it("stop drops a request-only row, keeps partial text and file references", () => {
+    const bag = makeBag();
+    for (const turn_id of ["text", "file", "silent"]) {
+      handle(bag.ctx, SID, { event: "turn.start", turn_id, agent_id: "dev" });
+      handle(bag.ctx, SID, { event: "llm.request", req_id: turn_id, attempt: 1, model: "m" });
+      if (turn_id === "text") handle(bag.ctx, SID, { event: "token.delta", turn_id, content: "partial" });
+      if (turn_id === "file") handle(bag.ctx, SID, { event: "ref.emit", turn_id, kind: "file", name: "report.md" });
+      handle(bag.ctx, SID, { event: "turn.stopped", turn_id });
+    }
+    expect(rows(bag).map(m => m.turnId)).toEqual(["text", "file"]);
+    expect(blockOf(bag, "ref")).toMatchObject({ name: "report.md" });
+    expect(blockOf(bag, "text")).toMatchObject({ text: "partial" });
+  });
+
   it("turn.stopped 关闭在飞工具块（pending 收口，running 不卡死）", () => {
     const bag = makeBag();
     handle(bag.ctx, SID, { event: "turn.start", turn_id: "t1", agent_id: "a1" });

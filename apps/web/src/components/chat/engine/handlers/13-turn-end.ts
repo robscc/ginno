@@ -4,7 +4,7 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { hasPendingTool, hasPendingLlmCall } from "@/components/chat/blocks";
-import { closePendingBlocks, mid } from "../../streamCore";
+import { closePendingBlocks, isReplyPlaceholder, mid } from "../../streamCore";
 import { reconcileTurnFromHistory } from "../connect";
 import { flushSteerQueue, recallSteers } from "../steer";
 import {
@@ -89,7 +89,7 @@ export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     markDelivered(ctx, sid, endTurn);
     const rows = ctx.storeRef.current[sid] ?? [];
     const placeholder = (m: (typeof rows)[number]) =>
-      m.role === "assistant" && m.turnId === endTurn && m.blocks.length === 0;
+      m.role === "assistant" && m.turnId === endTurn && isReplyPlaceholder(m.blocks);
     ctx.storeRef.current[sid] = rows.filter((m) => !placeholder(m));
     // The acknowledgement is broadcast, including to windows with a different
     // pending send. Only the compact command's own placeholder can end here.
@@ -114,7 +114,7 @@ export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // Old runtimes send the compact acknowledgement as an untyped message.end.
   if (endTurn && ctx.compactionRef.current[sid] && !ev.meta) {
     ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) =>
-      !(m.role === "assistant" && m.turnId === endTurn && m.blocks.length === 0),
+      !(m.role === "assistant" && m.turnId === endTurn && isReplyPlaceholder(m.blocks)),
     );
   }
   // Turn 收口盖时间戳（2026-10-29 用户反馈：1h 后气泡仍显示「刚刚」）：
@@ -243,7 +243,7 @@ export function onTurnStopped(ctx: EngineCtx, sid: string) {
   ctx.storeRef.current[sid] = list
     // An empty live bubble (stopped before the first token) would
     // render as a confusing "（空回复）" — drop it; streamed text stays.
-    .filter((m) => !(m.id === liveMsgId && m.blocks.length === 0))
+    .filter((m) => !(m.id === liveMsgId && isReplyPlaceholder(m.blocks)))
     // Close out any in-flight tool blocks (and pending question cards —
     // the backend heals a parked ask_user to "(interrupted)" too, which
     // replay reads as skipped) so `running` unsticks. pending 的 llm_call
@@ -307,7 +307,7 @@ export function onError(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     ...list
       // An empty live bubble (error before any token) would render as a
       // confusing "（空回复）" right above the error card — drop it.
-      .filter((m) => !(m.id === liveMsgId && m.blocks.length === 0))
+      .filter((m) => !(m.id === liveMsgId && isReplyPlaceholder(m.blocks)))
       // Close out any in-flight tool blocks as interrupted so `running` unsticks,
       // and mark the live bubble as `failed` so the UI can show a visual
       // indicator (red border + "回复中断" label) instead of looking like

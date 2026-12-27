@@ -36,6 +36,7 @@ import { hasPendingTool, type Block } from "@/components/chat/blocks";
 import {
   applyBlock,
   finalizePendingTools,
+  isReplyPlaceholder,
   makeMid,
   newTurnId,
   type PermissionPrompt,
@@ -163,7 +164,7 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
     setMessages((prev) => {
       let next = prev;
       if (id) {
-        next = next.filter((m) => !(m.id === id && m.blocks.length === 0));
+        next = next.filter((m) => m.id !== id || !isReplyPlaceholder(m.blocks));
         if (finalizeTools) {
           const label = optsRef.current.texts.interruptedTool();
           next = next.map((m) =>
