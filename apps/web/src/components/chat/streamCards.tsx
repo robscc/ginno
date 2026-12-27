@@ -50,7 +50,6 @@ return (
     }}
     type="button"
     data-testid="copy-turn-id"
-    aria-label={tc("turnId.title", { id: turnId })}
     title={tc("turnId.title", { id: turnId })}
     className="inline-flex h-5 shrink-0 items-center rounded-md border border-line2 px-1.5 font-mono text-[10px] text-muted transition-colors hover:border-violet/50 hover:text-violet focus-visible:ring-2 focus-visible:ring-violet"
   >
