@@ -5,7 +5,7 @@
 
 | 文件 | 说明 | 关联文档 / 代码 |
 |---|---|---|
-| [dingdocs.html](dingdocs.html) | 纯正文交互原型与顺丰网页试载 | [设计](../docs/design/dingdocs-dws-mcp-app.md) · [正式应用](../integrations/mcp/dingdocs/README.md) |
+| [dingdocs.html](dingdocs.html) | 钉钉文档工作台、纯正文、版本对比、关注和顺丰网页试载 | [方案 A](../docs/design/dingdocs-dws-mcp-app.md) · [内嵌验证](dingdocs-probe/README.md) · [正式应用](../integrations/mcp/dingdocs/README.md) |
 | `agent-studio.html` | 智能体设置 / 智能体工作室（V6 终稿，v1–v5 迭代稿已删） | — |
 | `agent-team-design.html` | AgentTeam 模式原型（实体化 Agent + 团队协作，三视图） | `docs/agent-team-design.md` |
 | `c-plus-agent-chips.html` | C+ 方向：Chip 增强 + 消息归属 | — |

@@ -59,6 +59,7 @@
       "delegatedInboxNeeds": "{n} delegated chat(s) need you"
     },
     "view": {
+      "label": "Group sessions by",
       "time": "Time",
       "project": "Projects",
       "agent": "Agents"

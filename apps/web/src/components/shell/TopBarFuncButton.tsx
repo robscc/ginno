@@ -77,7 +77,7 @@ export function TopBarFuncButton({
       aria-haspopup={open !== undefined && !controls ? "dialog" : undefined}
       aria-controls={open ? controls : undefined}
       aria-expanded={open}
-      className={`relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-txt ${open ? "bg-card text-txt" : ""} ${className}`}
+      className={`ui-action-icon relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-card hover:text-txt ${open ? "bg-card text-txt" : ""} ${className}`}
       style={style}
     >
       {body}

@@ -59,6 +59,7 @@
       "delegatedInboxNeeds": "{n} 条代聊需要你处理"
     },
     "view": {
+      "label": "会话分组方式",
       "time": "时间",
       "project": "项目",
       "agent": "智能体"

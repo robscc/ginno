@@ -5,7 +5,7 @@
 * P08-03 缺项：390 @150%（260 CSS px）下**话题公共流整体不可见**——团队左栏
   （固定 176px、``shrink-0``）把对话列挤出视口；
 * P08「私有条目授权」缺项：授权弹窗只有 1280 zh 截图，390 窄屏 / 英文无留证；
-  P06-02 缺项：私有原件与共享副本没有同屏分区留证。
+  P06-02 缺项：私有条目、全局原文与共享记录分区切换留证。
 
 本文件不看 ``document.scrollWidth``（团队页根是 ``overflow:hidden`` 的 flex 列，
 内容被挤出时文档宽度照样等于视口——旧断言因此假绿），改用三件套：
@@ -453,87 +453,98 @@ def test_p08_team_memory_grant_modal_reachable(tmp_path, vp, zoom, locale, theme
 
 
 _P06_CTX = [
-    (1.0, "en", "light", "This agent has no copies", "Private original is still listed above",
-     "Private original was deleted", "Delete"),
-    (1.0, "zh-CN", "dark", "没有分享到全局的副本", "私有原件仍在上方", "私有原件已删除", "删除"),
-    (1.5, "en", "dark", "This agent has no copies", "Private original is still listed above",
-     "Private original was deleted", "Delete"),
+    (1.0, "en", "light"),
+    (1.0, "zh-CN", "dark"),
+    (1.5, "en", "dark"),
 ]
 
 
-@pytest.mark.parametrize("zoom,locale,theme,empty_text,alive_text,deleted_text,del_name", _P06_CTX,
-                         ids=[f"390@{c[0]}-{c[1]}" for c in _P06_CTX])
-def test_p06_02_private_and_global_partition_narrow(tmp_path, zoom, locale, theme, empty_text,
-                                                    alive_text, deleted_text, del_name):
-    """P06-02 分区显示：私有记忆面板里「私有记忆」与「全局共享副本」是两张分开的卡，
-    各自带范围说明；分享后副本卡出现该条且标注原件仍在；删除原件后私有计数归 0、
-    全局副本仍为 1 并标注原件已删除。两张卡在 390 / 150% 下都在视口内可读。"""
+@pytest.mark.parametrize("zoom,locale,theme", _P06_CTX, ids=[f"390@{c[0]}-{c[1]}" for c in _P06_CTX])
+def test_p06_02_private_and_global_partition_narrow(tmp_path, zoom, locale, theme):
+    """V6 separates private entries, document text and share markers into views.
+
+    Check the real document for the copied text. A marker only identifies an ID and
+    revision, so text after it must not be presented as belonging to the private ID.
+    """
     H._require_runtime()
-    M = "QA-P06-分区标记-91ce"
+    zh = locale == "zh-CN"
+    mark = "QA-P06-分区标记-91ce"
     sidecar, _log = H.spawn(tmp_path, lang=locale)
     port = sidecar.port
     memory_md = tmp_path / "MEMORY.md"
     try:
-        entry = H._api(port, "POST", "/api/agents/dev/memories", {"text": M})["entry"]
-        assert M not in memory_md.read_text(encoding="utf-8")
+        entry = H._api(port, "POST", "/api/agents/dev/memories", {"text": mark})["entry"]
+        assert mark not in memory_md.read_text(encoding="utf-8")
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             ctx, css_vp = _context(browser, 390, 844, locale, theme, zoom)
             page = ctx.new_page()
             tag = f"390x844-zoom{zoom}-{locale}-{theme}"
             out = H.evidence_dir("P06-02-layout")
-            rec: dict = {"tag": tag, "css_viewport": css_vp, "build": H.build_fingerprint(port)}
-            dialogs: list[str] = []
+            rec = {"tag": tag, "css_viewport": css_vp, "build": H.build_fingerprint(port)}
+            panel = page.get_by_test_id("agent-memory-panel")
+            glob = panel.get_by_test_id("agent-memory-global")
+            entry_count = panel.get_by_test_id("mem-entry-count")
+            marker = glob.get_by_test_id("mem-share-marker")
+            share_name = "分享到全局" if zh else "Share to global"
+            delete_name = "删除" if zh else "Delete"
+            row = panel.locator(f'[data-testid="mem-entry"][data-entry-id="{entry["id"]}"]')
 
-            def _on_dialog(d):
-                dialogs.append(d.message)
-                d.accept()
+            def choose(name):
+                panel.get_by_role("button", name=name, exact=True).click()
 
-            page.on("dialog", _on_dialog)
+            def private_list(count):
+                choose(("私有记忆" if zh else "Private memory") + f" · {count}")
+                choose("条目" if zh else "Entries")
+                expect(entry_count).to_have_text(str(count))
+                expect(glob).to_have_count(0)
+
+            def shares():
+                choose("全局记忆" if zh else "Global memory")
+                choose("共享记录" if zh else "Shares")
+                expect(entry_count).to_have_count(0)
+                expect(glob.get_by_test_id("mem-global-scope")).to_be_visible()
+
+            def check_copy(status, stage):
+                shares()
+                expect(marker).to_have_count(1)
+                expect(marker).to_have_attribute("data-entry-id", entry["id"])
+                expect(marker).to_contain_text(status)
+                rec[stage] = assert_reachable(page, '[data-testid="mem-share-marker"]', tag, min_w=MIN_CARD_W)
+                page.screenshot(path=str(out / f"partition-{stage}-{tag}.png"))
+                choose("原文" if zh else "Document")
+                expect(glob).to_contain_text(mark)
+                assert memory_md.read_text(encoding="utf-8").count(mark) == 1
+
             try:
                 page.goto(f"http://127.0.0.1:{port}/settings/agents/memory?agent=dev", wait_until="load")
-                panel = page.get_by_test_id("agent-memory-panel")
-                expect(panel.get_by_test_id("mem-entry-count")).to_have_text("1", timeout=10_000)
-                glob = panel.get_by_test_id("agent-memory-global")
-                expect(glob.get_by_test_id("mem-global-count")).to_have_text("0")
-                expect(glob.get_by_test_id("mem-global-empty")).to_contain_text(empty_text)
-                # 两张卡是前后两个独立区块，各自有范围说明。
-                order = page.evaluate(
-                    """() => [...document.querySelectorAll('[data-testid="agent-memory-entries"],[data-testid="agent-memory-global"]')]
-                        .map((e) => e.getAttribute('data-testid'))""")
-                assert order == ["agent-memory-entries", "agent-memory-global"], order
-                rec["private_scope"] = assert_reachable(page, '[data-testid="mem-private-scope"]', f"{tag} private scope", min_w=MIN_CARD_W)
-                rec["global_scope"] = assert_reachable(page, '[data-testid="mem-global-scope"]', f"{tag} global scope", min_w=MIN_CARD_W)
-
-                share = panel.locator(f'[data-testid="mem-entry"][data-entry-id="{entry["id"]}"]').get_by_role("button", name="Share to global" if locale == "en" else "分享到全局")
-                share.scroll_into_view_if_needed()
-                rec["share"] = assert_reachable(
-                    page, f'[data-entry-id="{entry["id"]}"] button:has-text("{"Share to global" if locale == "en" else "分享到全局"}")',
-                    f"{tag} share", min_w=24)
+                private_list(1)
+                expect(row).to_contain_text(mark)
+                rec["private_scope"] = assert_reachable(page, '[data-testid="mem-private-scope"]', tag, min_w=MIN_CARD_W)
+                shares()
+                expect(glob).to_contain_text("暂无分享标记" if zh else "No share markers")
+                expect(marker).to_have_count(0)
+                rec["global_scope"] = assert_reachable(page, '[data-testid="mem-global-scope"]', tag, min_w=MIN_CARD_W)
+                private_list(1)
+                share = row.get_by_role("button", name=share_name, exact=True)
+                rec["share"] = assert_reachable(page, f'[data-entry-id="{entry["id"]}"] button:has-text("{share_name}")', tag, min_w=24)
                 share.click()
-                expect(glob.get_by_test_id("mem-global-count")).to_have_text("1", timeout=10_000)
-                copy = glob.locator(f'[data-testid="mem-global-copy"][data-entry-id="{entry["id"]}"]')
-                expect(copy).to_contain_text(M)
-                expect(copy.get_by_test_id("mem-global-origin")).to_contain_text(alive_text)
-                assert copy.get_attribute("data-origin") == "alive"
-                assert memory_md.read_text(encoding="utf-8").count(M) == 1
-                rec["copy"] = assert_reachable(page, f'[data-testid="mem-global-copy"][data-entry-id="{entry["id"]}"]', f"{tag} copy", min_w=MIN_CARD_W)
-                page.screenshot(path=str(out / f"partition-shared-{tag}.png"))
-
-                dele = panel.locator(f'[data-testid="mem-entry"][data-entry-id="{entry["id"]}"]').get_by_role("button", name=del_name, exact=True)
-                dele.scroll_into_view_if_needed()
-                dele.click()
-                expect(panel.get_by_test_id("mem-entry-count")).to_have_text("0", timeout=10_000)
-                expect(glob.get_by_test_id("mem-global-count")).to_have_text("1")
-                expect(copy.get_by_test_id("mem-global-origin")).to_contain_text(deleted_text)
-                assert copy.get_attribute("data-origin") == "deleted"
+                dialog = page.get_by_role("dialog", name=share_name)
+                expect(dialog).to_contain_text("MEMORY.md")
+                expect(dialog).to_contain_text("其他智能体可读" if zh else "Other agents can read")
+                assert mark not in memory_md.read_text(encoding="utf-8")
+                dialog.get_by_role("button", name=share_name, exact=True).click()
+                expect(panel.get_by_role("status")).to_contain_text("已分享到全局记忆" if zh else "Shared to global memory")
+                check_copy("私有条目中有相同编号" if zh else "Matching ID in private entries", "shared")
+                private_list(1)
+                row.get_by_role("button", name=delete_name, exact=True).click()
+                dialog = page.get_by_role("dialog", name=delete_name)
+                expect(dialog).to_be_visible()
+                assert H._api(port, "GET", "/api/agents/dev/memories")["total"] == 1
+                dialog.get_by_role("button", name=delete_name, exact=True).click()
+                expect(entry_count).to_have_text("0", timeout=10_000)
                 assert H._api(port, "GET", "/api/agents/dev/memories")["total"] == 0
-                assert memory_md.read_text(encoding="utf-8").count(M) == 1
-                rec["copy_after_delete"] = assert_reachable(page, f'[data-testid="mem-global-copy"][data-entry-id="{entry["id"]}"]', f"{tag} copy after delete", min_w=MIN_CARD_W)
-                page.screenshot(path=str(out / f"partition-deleted-{tag}.png"))
-                # 确认框说明目标范围（全局 MEMORY.md、其他智能体可读）；删除另有独立确认。
-                assert len(dialogs) == 2 and "MEMORY.md" in dialogs[0], dialogs
-                rec["dialogs"] = dialogs
+                check_copy("私有条目中未找到此编号" if zh else "No matching ID in private entries", "deleted")
             finally:
                 H.save_evidence("P06-02-layout", f"{tag}.json", rec)
                 ctx.close()

@@ -7,11 +7,11 @@ CLAUDE.md 红线（2026-11-12 起）：前端交互改动必须配 packaged UI �
 覆盖三条链路（单 sidecar 串行三段，dist + 真实 Chromium + GINNO_HOME 隔离
 tmp_path + bind(0) 随机端口）：
 1. 侧栏就地过滤（P1-3）：POST 造 3 个标题可区分的会话 → 过滤框输入
-   「旅程」→ 列表收窄到 1 + 计数徽标 1/3；拼音首字母「ztsh」同样命中
+   「旅程」→ 列表按标题过滤；拼音首字母「ddsj」同样命中
    「调度审计」；Esc 清空恢复全量。
 2. 产物面板过滤框（P1-2）：面板头部渲染过滤输入（placeholder 中文），
-   输入无匹配关键词显示「无匹配」空态而非崩溃。
-3. hash 路由兼容（P2-7）：直接 goto /#/scheduled → AppShell 挂载时一次性
+   确认用户可见。
+3. hash 路由兼容（P2-7）：同一页面和冷启动访问 /#/scheduled 都能
    规范化为 /scheduled，调度页元素可见。
 
 Skips gracefully when the binary isn't built or playwright isn't installed.
@@ -95,7 +95,7 @@ def test_packaged_ui_ux_journey_filters_and_hash_route(tmp_path):
     if not RUNTIME_BIN.exists():
         pytest.skip("packaged sidecar not built (run `make runtime`)")
     try:
-        from playwright.sync_api import sync_playwright
+        from playwright.sync_api import expect, sync_playwright
     except Exception:
         pytest.skip("playwright not installed")
 
@@ -122,41 +122,34 @@ def test_packaged_ui_ux_journey_filters_and_hash_route(tmp_path):
             browser = pw.chromium.launch()
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{PORT}/", wait_until="load")
-            page.wait_for_timeout(1500)
-
-            # ---- 段1：侧栏就地过滤（P1-3）----
-            flt = page.locator('input[aria-label*="过滤会话"]').first
-            assert flt.count() >= 1, "sidebar filter input should render"
-            # 中文 contains 命中
+            aside = page.locator('aside[data-workspace-pane="sessions"]')
+            flt = aside.locator('input[aria-label*="过滤会话"]').first
+            expect(flt).to_be_visible()
+            expect(aside).to_contain_text("deploy plan")
             flt.fill("旅程过滤甲")
-            page.wait_for_timeout(400)
-            assert "旅程过滤甲" in page.locator("aside").first.inner_text()
-            assert "deploy plan" not in page.locator("aside").first.inner_text(), (
-                "filter must narrow the list"
-            )
-            # 拼音首字母命中「调度审计」（diaodu shenji → ddsj）
+            expect(aside).to_contain_text("旅程过滤甲")
+            expect(aside).not_to_contain_text("deploy plan")
             flt.fill("ddsj")
-            page.wait_for_timeout(400)
-            aside = page.locator("aside").first.inner_text()
-            assert "调度审计" in aside, "pinyin initials ddsj should match 调度审计"
-            # Esc 清空 → 恢复全量
+            expect(aside).to_contain_text("调度审计")
+            expect(aside).not_to_contain_text("旅程过滤甲")
             flt.press("Escape")
-            page.wait_for_timeout(400)
-            aside = page.locator("aside").first.inner_text()
-            assert "deploy plan" in aside, "Esc should clear the filter"
+            expect(flt).to_have_value("")
+            expect(aside).to_contain_text("deploy plan")
+            expect(page.locator('input[aria-label*="过滤产物"]').first).to_be_visible()
 
-            # ---- 段2：产物面板过滤框渲染（P1-2）----
-            # 产物面板在右侧栏（会话未选中时空态也渲染头部 + 过滤框）
-            art_flt = page.locator('input[aria-label*="过滤产物"]').first
-            assert art_flt.count() >= 1, "artifacts filter input should render"
+            # Only the path-like fragment navigates. Check the visible page, not sidebar copy.
+            base = f"http://127.0.0.1:{PORT}"
+            page.goto(f"{base}/#section")
+            expect(flt).to_be_visible()
+            expect(page).to_have_url(f"{base}/#section")
+            page.goto(f"{base}/#/scheduled")
+            expect(page).to_have_url(f"{base}/scheduled")
+            expect(page.get_by_role("heading", name="定时任务", exact=True)).to_be_visible()
 
-            # ---- 段3：hash 路由兼容（P2-7）----
-            page.goto(f"http://127.0.0.1:{PORT}/#/scheduled", wait_until="load")
-            page.wait_for_timeout(1200)
-            body_text = page.locator("body").inner_text()
-            assert ("定时任务" in body_text) or ("新建任务" in body_text), (
-                "#/scheduled should land on the schedule page (hash-route compat)"
-            )
+            cold = browser.new_page()
+            cold.goto(f"{base}/#/scheduled")
+            expect(cold).to_have_url(f"{base}/scheduled")
+            expect(cold.get_by_role("heading", name="定时任务", exact=True)).to_be_visible()
 
             browser.close()
     finally:

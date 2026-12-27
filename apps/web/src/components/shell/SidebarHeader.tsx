@@ -114,7 +114,7 @@ export function SidebarHeader({
             <Link key={key} role="tab" aria-selected={selected} href={teamHref} className={`${cls} flex items-center justify-center gap-0.5`}>
               {label}
               {/* Beta 标 + 待处理徽标（backlog P1-17）：入口上移后随页签走，口径不变。 */}
-              <span className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-0.5 text-[8px] font-medium uppercase leading-none tracking-wide text-amber-600 dark:text-amber-400">
+              <span className="shrink-0 rounded border border-amber-500/50 bg-amber-500/10 px-0.5 text-[8px] font-medium uppercase leading-none tracking-wide text-amber-800 night:text-amber-400">
                 {t("betaBadge")}
               </span>
               {teamBadge && teamBadge.needs > 0 && (
@@ -151,16 +151,17 @@ export function SidebarHeader({
       </div>
 
       {/* 侧栏工具条（P1-1/P1-2/P1-4）：时间/项目视图切换、一键归档、多选入口 */}
-      <div className="flex items-center gap-1 px-3 pb-1.5">
-        <div className="flex items-center gap-0.5 rounded-md border border-line p-0.5">
+      <div className="flex flex-wrap items-center gap-1 px-3 pb-1.5">
+        <div role="group" aria-label={t("view.label")} className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border border-line p-0.5">
           {(["agent", "time", "project"] as const).map((v) => (
             <button
               key={v}
+              aria-pressed={groupView === v}
               onClick={() => onGroupViewChange(v)}
-              className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
+              className={`min-h-ui-action rounded px-1.5 text-meta transition-colors [@media(pointer:coarse)]:min-h-ui-touch [@media(pointer:coarse)]:min-w-ui-touch ${
                 groupView === v
-                  ? "bg-card2 text-txt"
-                  : "text-faint hover:text-txt"
+                  ? "bg-card2 font-semibold text-txt"
+                  : "text-muted hover:text-txt"
               }`}
             >
               {t(`view.${v}`)}
@@ -177,14 +178,14 @@ export function SidebarHeader({
                 ? t("bulk.archiveAllHint", { count: archiveCandidatesCount })
                 : t("bulk.archiveAllEmpty")
             }
-            className="rounded p-1 text-muted transition-colors hover:bg-card2 hover:text-txt disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+            className="ui-action-icon rounded p-1 text-muted transition-colors hover:bg-card2 hover:text-txt disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
           >
             <Archive className="h-3.5 w-3.5" />
           </button>
           <button
             onClick={onToggleSelectMode}
             title={selectMode ? t("bulk.cancel") : t("bulk.selectHint")}
-            className={`rounded px-1.5 py-0.5 text-[11px] transition-colors ${
+            className={`min-h-ui-action rounded px-1.5 text-meta transition-colors [@media(pointer:coarse)]:min-h-ui-touch [@media(pointer:coarse)]:min-w-ui-touch ${
               selectMode
                 ? "bg-card2 text-violet"
                 : "text-muted hover:bg-card2 hover:text-txt"

@@ -759,11 +759,11 @@ export function TeamShell() {
                         role="status"
                         data-testid="topic-locked"
                         data-lock-state={activeTopic?.state ?? ""}
-                        className="border-b border-yellow-500/40 bg-yellow-500/10 px-4 py-2.5 text-xs"
+                        className="shrink-0 border-b border-yellow-500/40 bg-yellow-500/10 px-3 py-2.5 text-xs"
                       >
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="font-medium text-yellow-500">
+                          <div className="min-w-0 flex-[1_1_14rem] [overflow-wrap:anywhere]">
+                            <div className="font-medium text-amber-800 night:text-amber-300">
                               {activeTopic?.state === "stopped"
                                 ? tc("team.topic.lockedStopped")
                                 : tc("team.topic.lockedPaused")}
@@ -774,7 +774,7 @@ export function TeamShell() {
                                 : tc("team.topic.lockedPausedHint")}
                             </div>
                           </div>
-                          <div className="flex shrink-0 gap-2">
+                          <div className="flex min-w-0 flex-wrap gap-2">
                             <button
                               onClick={() => void topicAction("resume")}
                               className="min-h-9 rounded-md border border-violet/60 bg-violet/10 px-3 text-xs font-medium text-violet hover:bg-violet/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet"
