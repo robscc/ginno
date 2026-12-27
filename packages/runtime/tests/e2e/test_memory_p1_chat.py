@@ -253,6 +253,35 @@ MATRIX = [
 ]
 
 
+@pytest.mark.parametrize("chat", [MATRIX[0], MATRIX[1]], indirect=True)
+def test_message_actions_group_copy_remember_and_turn_id(chat: ChatEnv):
+    """两个方向的气泡共用一排操作，复制正文与复制回合标识互不混淆。"""
+    chat.seed()
+    chat.install_routes(capture=AGENT_OK)
+    chat.page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async text => { window.lastCopied = text } }
+    })""")
+    chat.open()
+    for role, text in (("user", USER_TEXT), ("assistant", ASSISTANT_TEXT)):
+        bar = chat.page.get_by_test_id("message-actions").filter(has=chat.user_button(role=role))
+        expect(bar).to_be_visible()
+        copy = bar.get_by_test_id("copy-message-content")
+        remember = bar.get_by_test_id("msg-remember")
+        trace = bar.get_by_test_id("copy-turn-id")
+        expect(remember).to_be_enabled()
+        expect(trace).to_have_text(f"#{TURN_ID[:8]}")
+        boxes = [button.bounding_box() for button in (copy, remember, trace)]
+        assert all(boxes)
+        assert all(a["x"] + a["width"] <= b["x"] for a, b in zip(boxes, boxes[1:], strict=False))
+        centers = [box["y"] + box["height"] / 2 for box in boxes]
+        assert max(centers) - min(centers) <= 1
+        copy.click()
+        assert chat.page.evaluate("window.lastCopied") == text
+        trace.click()
+        assert chat.page.evaluate("window.lastCopied") == TURN_ID
+    assert not chat.capture_requests
+
+
 @pytest.mark.parametrize("chat", MATRIX, indirect=True)
 def test_remember_user_message_direct_save(chat: ChatEnv):
     """原生会话 × auto-save：一次点击 = 一次 capture 请求 + 一条 toast + 一条内联标记；自己的事件回放不重复。"""
