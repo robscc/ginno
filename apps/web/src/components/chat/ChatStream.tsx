@@ -79,6 +79,8 @@ import { ChatTranscriptPanel } from "./stream/ChatTranscriptPanel";
 import { canReplaceMissingSession, createSessionMissingHandler, type PendingComposerSend } from "./stream/sessionMissing";
 import { useTranscriptViewport } from "./stream/useTranscriptViewport";
 import { SessionAppPanel } from "./mcpApps/SessionAppPanel";
+import { HideAppInput, useAppComposer } from "./mcpApps/AppComposer";
+import appStyles from "./mcpApps/AppComposer.module.css";
 import { AppTurnLine } from "./mcpApps/AppTurnLine";
 import { AskUserCard } from "./AskUserCard";
 import type { QuestionBlock as PendingQuestion } from "./blocks/types";
@@ -559,8 +561,15 @@ export function ChatStream({
   const isChannel = session?.type === "channel";
   const localRoot = session && (!session.type || session.type === "main" || session.type === "quick")
     && !session.channel && !session.parent_session_id && !session.workflow_id && !isRemoteSession(session) && !isSyncReadonly(session);
+  const appInput = useAppComposer(currentApp, textareaRef, {
+    draft: !!(input || attachments.length || fileAttachments.length),
+    reveal: !!(g.composerInsert || g.composerDragOver || composerHint || imagesReading),
+    parked: parked || !!compaction || !!proposeResult || goal?.status === "blocked" || !!(attachments.length || fileAttachments.length || steerItems.length),
+    running, stop: stopTurn,
+  });
   const composerBoxEl = (
     <Composer
+      appMode={!!currentApp}
       inputLockedReason={inputLockedReason}
       compacting={compacting}
       g={g}
@@ -730,7 +739,7 @@ export function ChatStream({
       {/* V2 P1-2 「沉淀为…」: turn this session into a reusable skill / KB card
           / workflow. Kept out of the subagent and delegation (read-only) views
           ——渠道会话同属只读家族。 */}
-      {session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
+      {!currentApp && session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
         <div className={`${CHAT_COL} mb-1 flex shrink-0 flex-wrap justify-end`}>
           {localRoot && <ComputerAccessLink sid={session.id} />}
           {localRoot && <BrowserAccessLink sid={session.id} />}
@@ -759,7 +768,7 @@ export function ChatStream({
           </button>
         </div>
       )}
-      {currentApp && <SessionAppPanel />}
+      {sessionApps && preview?.sessionId === sessionId && <SessionAppPanel input={appInput} />}
       <div className={`relative flex-1 flex-col ${currentApp ? "hidden" : "flex"} ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
       <ChatTranscriptPanel
         sessionFind={sessionFind} scrollRef={scrollRef} innerRef={innerRef} stickRef={stickRef}
@@ -849,8 +858,9 @@ export function ChatStream({
         />
       )}
 
-      {/* composer */}
-      <div className="px-6 pb-5 pt-2">
+      {/* Keep decisions in normal flow and the same composer mounted across layout changes. */}
+      <div data-app-composer={currentApp ? (appInput.hidden ? "hidden" : appInput.floating ? "floating" : "docked") : undefined}
+        className={!currentApp ? "px-6 pb-5 pt-2" : appInput.hidden ? "" : appInput.floating ? appStyles.floating : appStyles.docked}>
         <div className={CHAT_COL}>
           {!hideDel && goal?.status === "blocked" && (
             <GoalBlockedCard
@@ -883,7 +893,7 @@ export function ChatStream({
               onDismiss={dismissSuggestion}
             />
           )}
-          {session.type !== "delegation" && (
+          {!currentApp && session.type !== "delegation" && (
             <div className="mb-2 flex flex-wrap gap-2 empty:hidden">{agentChipsEl}</div>
           )}
 
@@ -891,12 +901,15 @@ export function ChatStream({
             <CompactionProgress key={`${session.id}:${compaction.startedAtMs ?? "active"}`}
               activity={compaction} connected={wsStatus === "live"} />
           )}
-          <div key="composer-session">
+          <div key="composer-session" hidden={appInput.hidden}>
               {currentApp?.activityTurn && (
                 <AppTurnLine key={currentApp.activityTurn.turnId} {...currentApp.activityTurn}
                   rows={sourceMessages} liveId={liveId} parked={parked} offline={wsStatus !== "live"} />
               )}
-              {attachApp && <AppReference />}
+              {currentApp && <div className="flex min-w-0 items-center gap-1 px-1 pt-1">
+                {attachApp && <AppReference />}
+                <HideAppInput state={appInput} />
+              </div>}
               {/* 运行中侧问卡片（side-question-design.md §6）：独立于 transcript，
                   刷新即消失；渠道/委托回放会话不渲染。 */}
               {session && session.type !== "delegation" && session.type !== "channel" && (

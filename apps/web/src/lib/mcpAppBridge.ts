@@ -7,7 +7,7 @@
  * - 入站：event.source 必须严格 === 目标 iframe.contentWindow。沙箱 iframe
  *   （无 allow-same-origin）是不透明源，origin 恒为 "null"，source 比对是
  *   唯一可靠的来源校验。
- * - 入站 method 白名单：ui/initialize、tools/call、logging/*（后者只打
+ * - 入站 method 白名单：ui/initialize、tools/call、ui/download-file、logging/*（后者只打
  *   console）。未知 method 丢弃 + console.warn，绝不透传。
  * - 出站：只发 ui/initialize 应答与 ui/data 推送；targetOrigin 用 "*"
  *   （不透明源无法收窄）——payload 不含任何凭证，泄露面为零。
@@ -45,6 +45,7 @@ export interface McpAppBridgeDeps {
   /** POST /api/mcp/call（server 名由组件闭包注入；tool 用 app 上报的原始名）。 */
   callMcp: (tool: string, args: Record<string, unknown>) => Promise<McpCallResult>;
   onInitialized?: () => void;
+  downloadFile?: (params: unknown) => Promise<boolean>;
   beforeCall?: (tool: string, args: Record<string, unknown>) => Promise<boolean>;
   viewId?: string;
   subviews?: boolean;
@@ -68,7 +69,7 @@ interface _QueueItem {
 }
 
 // 入站 method 白名单 = handleMessage 里显式分支的三个前缀：
-// ui/initialize、tools/call、logging/*（未知一律丢弃 + warn）。
+// ui/initialize、tools/call、ui/download-file、logging/*（未知一律丢弃 + warn）。
 
 /** 规整为官方 CallToolResult content 块数组：裸字符串元素映射为
  * {type:"text"} 块。server 侧（如 trending repo_detail）返回的 content
@@ -129,6 +130,14 @@ export class McpAppBridge {
     if (method === "ui/notifications/initialized") {
       this.deps.onInitialized?.();
       this.deps.log?.("mcpApp: initialized notification received");
+      return;
+    }
+    if (method === "ui/download-file" && this.deps.downloadFile) {
+      if (typeof id !== "number" && typeof id !== "string") return;
+      void this.deps.downloadFile(msg.params).then(
+        saved => this.reply(id, { isError: !saved }),
+        () => this.reply(id, undefined, { code: -32603, message: "File save failed" }),
+      );
       return;
     }
     if (method === "tools/call") {
@@ -215,7 +224,7 @@ export class McpAppBridge {
           // 构建期从 package.json 注入（next.config.mjs），不再硬编码
           version: process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
         },
-        hostCapabilities: { serverTools: {}, ...(this.deps.subviews
+        hostCapabilities: { serverTools: {}, ...(this.deps.downloadFile ? { downloadFile: {} } : {}), ...(this.deps.subviews
           ? { experimental: { "io.ginno/open-view": {}, "io.ginno/view-state": {} } } : {}) },
         // hostContext 必填（App 类 zod 严格校验，2026-11-07 联调实测）；子字段
         // 全 optional——给主题即可，toolInfo 等按需后续补。

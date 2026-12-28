@@ -153,6 +153,7 @@ def test_tools_with_ui_lists_active_tools_only(isolated_home):
     cfg = reg_mod.MCPServerConfig(name="s1", transport="http", url="http://x")
     cfg.disabled_tools = ["hidden"]
     live = reg_mod._LiveServer(cfg)
+    live.session = object()
     live.tools = [
         _UiTool("show", ui={"resourceUri": "ui://s1/show"}),
         _UiTool("plain"),
@@ -168,6 +169,11 @@ def test_tools_with_ui_lists_active_tools_only(isolated_home):
     assert out["mcp_s1_show"]["resourceUri"] == "ui://s1/show"
     assert out["mcp_s1_show"]["csp"] is None
     assert out["mcp_s1_show"]["permissions"] is None
+    cfg.enabled = False
+    assert not reg.tools_with_ui()
+    cfg.enabled = True
+    live.session = None
+    assert not reg.tools_with_ui()
 
 
 def test_find_tool_ui_by_graph_name(isolated_home):

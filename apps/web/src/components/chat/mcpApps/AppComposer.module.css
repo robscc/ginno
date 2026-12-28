@@ -1,0 +1,54 @@
+.surface {
+  container: app-panel / inline-size;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  flex-shrink: 0;
+}
+
+@container app-panel (max-width: 620px) {
+  .caption { display: none; }
+  .status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .toolbar { padding-inline: 4px; gap: 2px; }
+}
+@container app-panel (max-width: 300px) {
+  .toolbar { flex-wrap: wrap; }
+  .title { display: none; }
+}
+
+/* Only the card intercepts pointer events. Side gutters still belong to the app. */
+.floating {
+  position: absolute;
+  z-index: 20;
+  inset-inline: 0;
+  bottom: 12px;
+  padding-inline: 10px;
+  pointer-events: none;
+}
+.floating > div {
+  max-width: 680px;
+  pointer-events: auto;
+  background: rgb(var(--card));
+  border-radius: 14px;
+  box-shadow: 0 4px 20px rgb(0 0 0 / 13%), 0 1px 3px rgb(0 0 0 / 8%);
+  border: 1px solid rgb(var(--line2));
+}
+.floating > div:focus-within { border-color: rgb(var(--accent) / 55%); }
+.floating [data-chat-composer] { border: none; padding: 6px 10px 10px; }
+/* Let the input grow to a few lines before scrolling. The user can also
+   drag the existing resize grip. Keep voice actions reachable while recording. */
+.floating [data-chat-composer] > textarea { max-height: min(160px, 22vh); }
+.floating [data-chat-composer] > textarea:not([style]),
+.docked [data-chat-composer] > textarea:not([style]) { field-sizing: content; min-height: 28px; max-height: min(160px, 22vh); }
+.floating:has([data-recording]) .hideButton,
+.docked:has([data-recording]) .hideButton { display:none; }
+.floating [data-app-turn] { margin-bottom: 0; }
+.docked { padding: 4px 12px 10px; }
+@media (max-height: 540px) {
+  .floating { bottom: 6px; }
+  .floating [data-chat-composer] > textarea { max-height: 68px; }
+}

@@ -33,7 +33,7 @@ export function useComposerResize({
     // window.innerHeight*0.7——拖到 70% 窗高会把消息流挤没了）。取
     // composer 的 offsetParent（即整列 flex 容器）作为"对话 session 高度"，
     // 兜底 window 高度；1/3 至少 160px 保证小窗可用。
-    const sessionEl = box.offsetParent as HTMLElement | null;
+    const sessionEl = box.closest<HTMLElement>("[data-chat-session]") ?? box.offsetParent as HTMLElement | null;
     const sessionH = sessionEl?.offsetHeight || window.innerHeight;
     const maxH = Math.max(160, Math.floor(sessionH / 3));
     const move = (ev: PointerEvent) => {

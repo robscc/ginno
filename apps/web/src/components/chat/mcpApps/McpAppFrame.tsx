@@ -1,7 +1,12 @@
 "use client";
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { createPortal } from "react-dom";
+import { useGinno } from "@/lib/store";
+import { uploadFile } from "@/lib/api/workspace";
+import { appDownload } from "@/lib/mcpAppDownload";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { RotateCcw, ShieldCheck } from "lucide-react";
 import { grantFor, grantsChanged, isRemembered, setRemembered } from "./appGrants";
 import { useTranslations } from "next-intl";
 import { getMcpToolUi, mcpAppCall, type McpToolUiPayload } from "@/lib/api/mcpApps";
@@ -13,6 +18,7 @@ import type { McpAppDisplayResult, McpAppResult, McpToolUiInfo } from "@/lib/mcp
 const viewState = new WeakMap<McpAppTarget, string>();
 
 type ViewProps = {
+  toolbar?: HTMLDivElement | null;
   viewTarget?: McpAppTarget;
   onDocumentClosed?: () => void;
   onOpenView?: (view?: McpAppTarget["view"]) => void;
@@ -27,6 +33,7 @@ export function McpAppFrame({ app, result, className, onCallResult, ...view }: V
   const t = useTranslations("chat.mcpApp");
   const { server, tool, resourceUri } = app;
   const [attempt, setAttempt] = useState(0);
+  const [reset, setReset] = useState(false);
   const [ui, setUi] = useState<McpToolUiPayload | null>();
   useEffect(() => {
     let current = true;
@@ -41,6 +48,18 @@ export function McpAppFrame({ app, result, className, onCallResult, ...view }: V
 
   return (
     <div className={`flex min-h-0 flex-col overflow-hidden ${className ?? ""}`}>
+      {view.viewTarget && view.toolbar && ui && createPortal(<>
+        <button type="button" title={t("resetView")} aria-label={t("resetView")} onClick={() => setReset(true)}
+          className="ui-action-icon text-muted hover:bg-card2 hover:text-txt">
+          <RotateCcw size={14} aria-hidden />
+        </button>
+        {reset && <ConfirmModal title={t("resetView")} message={t("resetHint")} confirmLabel={t("resetView")}
+          onCancel={() => setReset(false)} onConfirm={() => {
+            setReset(false);
+            if (view.viewTarget) viewState.delete(view.viewTarget);
+            setAttempt(n => n + 1);
+          }} />}
+      </>, view.toolbar)}
       {ui ? (
         <McpAppDocument key={attempt} {...view} ui={ui} result={result} onCallResult={onCallResult} />
       ) : (
@@ -62,12 +81,14 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView, onDo
   onCallResult?: (result: McpAppResult) => void;
 }) {
   const t = useTranslations("chat.mcpApp");
+  const { reloadArtifacts, reloadProjectArtifacts } = useGinno();
+  const [saveStatus, setSaveStatus] = useState("");
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const bridgeRef = useRef<McpAppBridge | null>(null);
   const propsRef = useRef({ result, onCallResult, onOpenView, onDocumentClosed });
   const approval = useRef<((ok: boolean) => void) | null>(null);
   const modal = useRef<HTMLDialogElement>(null);
-  const [pending, setPending] = useState<{ name: string; args: Record<string, unknown> }>();
+  const [pending, setPending] = useState<{ name: string; args: Record<string, unknown>; download?: boolean }>();
   const grant = useMemo(() => grantFor(ui), [ui]);
   const [remembered, setGranted] = useState(() => isRemembered(grant));
   const [storageError, setStorageError] = useState(false);
@@ -120,6 +141,30 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView, onDo
       targetWindow: target,
       viewId: viewTarget?.view?.id,
       subviews: !!propsRef.current.onOpenView,
+      // Downloads are independent of tool grants. Every save needs a fresh
+      // user decision. Never accept a path or a target session from the app.
+      downloadFile: viewTarget && ui.server === "drawio-official" ? async params => {
+        if (!state.initialized || approval.current || !iframeRef.current?.getClientRects().length) return false;
+        const file = appDownload(params);
+        if (!file) { setSaveStatus(t("saveFailed")); return false; }
+        setSaveStatus("");
+        const allowed = await new Promise<boolean>(resolve => {
+          approval.current = resolve;
+          setPending({ name: file.name, args: { bytes: file.size }, download: true });
+        });
+        if (!allowed || !iframeRef.current?.getClientRects().length) return false;
+        try {
+          const response = await uploadFile(viewTarget.sessionId, file);
+          if (response.ok && response.file) {
+            setSaveStatus(t("savedFile", { file: file.name }));
+            void reloadArtifacts();
+            void reloadProjectArtifacts();
+            return true;
+          }
+        } catch { /* do not retry a write with an unknown outcome */ }
+        setSaveStatus(t("saveFailed"));
+        return false;
+      } : undefined,
       beforeCall: (name, args) => new Promise<boolean>(resolve => {
         if (approval.current || !iframeRef.current?.getClientRects().length) return resolve(false);
         // Read on every dispatch, including items that were queued before the user chose Always.
@@ -190,7 +235,7 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView, onDo
       approval.current = null;
       bridgeRef.current = null;
     };
-  }, [ui.server, ui.sourceVersion, state, viewTarget, grant]);
+  }, [ui, state, viewTarget, grant, t, reloadArtifacts, reloadProjectArtifacts]);
 
   useEffect(() => {
     if (state.ready && state.last !== result) {
@@ -201,6 +246,7 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView, onDo
 
   return (
     <>
+      {saveStatus && <p role="status" className="shrink-0 break-all border-b border-line px-3 py-1 text-xs text-muted">{saveStatus}</p>}
       {pending && <dialog ref={modal} onCancel={() => decide(false)} aria-label={t("confirmCall")}
         className="m-auto max-h-[90vh] w-[min(29rem,92vw)] overflow-y-auto rounded-xl border border-line bg-panel p-4 text-txt shadow-xl backdrop:bg-black/45">
         <p className="mb-2 font-semibold">{t("confirmCall")}</p>
@@ -219,13 +265,13 @@ function McpAppDocument({ ui, result, onCallResult, viewTarget, onOpenView, onDo
             </details>
           </>}
         </div>
-        {grant && <p className="mb-3 break-words text-xs leading-5 text-muted">{t("alwaysHint", { app: ui.server })}</p>}
+        {grant && !pending.download && <p className="mb-3 break-words text-xs leading-5 text-muted">{t("alwaysHint", { app: ui.server })}</p>}
         {storageError && <p role="alert" className="mb-3 text-xs text-red">{t("grantSaveFailed")}</p>}
         <div className="flex flex-wrap items-center justify-end gap-2 text-sm">
           <button type="button" className="mr-auto rounded-md border border-line px-3 py-1.5" onClick={() => decide(false)}>{t("cancel")}</button>
-          {grant && <button type="button" className="rounded-md border border-violet/30 px-3 py-1.5 text-violet hover:bg-violet/10"
+          {grant && !pending.download && <button type="button" className="rounded-md border border-violet/30 px-3 py-1.5 text-violet hover:bg-violet/10"
             onClick={() => remember(true)}>{t("allowAlways")}</button>}
-          <button type="button" className="rounded-md bg-violet px-3 py-1.5 text-white" onClick={() => decide(true)}>{t("allowOnce")}</button>
+          <button type="button" className="rounded-md bg-violet px-3 py-1.5 text-white" onClick={() => decide(true)}>{t(pending.download ? "saveSession" : "allowOnce")}</button>
         </div>
       </dialog>}
       {remembered && !pending && <div className="flex shrink-0 flex-wrap items-center gap-x-2 border-b border-line bg-panel px-3 py-1 text-xs text-muted">

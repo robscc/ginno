@@ -46,6 +46,7 @@ import { ComposerOverflow, OverflowRow, useComposerNarrow } from "./ComposerOver
 type MenuState = { items: MenuItem[]; active: number; trigger: Trigger } | null;
 
 export function Composer({
+  appMode = false,
   g,
   session,
   isHome,
@@ -92,6 +93,7 @@ export function Composer({
   inputLockedReason,
   homeCreating,
 }: {
+  appMode?: boolean;
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
   isHome: boolean;
@@ -362,6 +364,7 @@ export function Composer({
         void addFiles(e.dataTransfer.files);
       }}
       data-chat-composer
+      data-recording={voiceBusy || undefined}
       className={`relative rounded-[12px] border bg-card p-[length:var(--ui-panel-pad,12px)] transition-colors focus-within:border-line2 ${
         dragOver || g.composerDragOver ? "border-violet/70 ring-2 ring-violet/30" : "border-line"
       }`}
@@ -720,7 +723,7 @@ export function Composer({
             sendDraft();
           }
         }}
-        rows={2}
+        rows={appMode ? Math.min(5, input.split("\n", 5).length) : 2}
         readOnly={hardLocked}
         aria-disabled={hardLocked || undefined}
         data-testid={hardLocked ? "composer-input-locked" : undefined}
@@ -730,13 +733,13 @@ export function Composer({
             ? tb("placeholder")
             : compacting
               ? tc("composer.compactingPlaceholder")
-              : tc("composer.placeholder")
+              : appMode ? tc("mcpApp.askPage") : tc("composer.placeholder")
         }
         data-btw-mode={btwMode ? "1" : undefined}
         style={
           composerH != null
             ? { height: composerH - 56, minHeight: 44, overflowY: "auto" }
-            : { maxHeight: 240 }
+            : appMode ? undefined : { maxHeight: 240 }
         }
         className="w-full resize-none bg-transparent px-1.5 py-1 text-sm text-txt outline-none placeholder:text-faint"
       />

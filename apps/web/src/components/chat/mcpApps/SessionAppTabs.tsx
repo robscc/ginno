@@ -26,7 +26,8 @@ export function SessionAppTabs() {
   }, [selected]);
   if (!preview?.sessionId) return null;
   const { workspace: ws, activate, arrange, close } = preview;
-  const labels = ws.tabs.map(({ target }) => referenceLabels(targetPage(target), catalog));
+  const labels = ws.tabs.map(({ target }) => referenceLabels(targetPage(target),
+    target.app.entry ? { ...catalog, [target.app.tool]: target.app } : catalog));
   return (
     <nav aria-label={t("tabs")} className="flex min-w-0 shrink-0 items-center gap-1 border-b border-line bg-panel px-2 py-1">
       <button type="button" className={control} aria-pressed={!selected} onClick={() => activate(null)}>
@@ -74,7 +75,8 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
   const t = useTranslations("chat.mcpApp");
   const ref = useRef<HTMLDialogElement>(null);
   const [search, setSearch] = useState("");
-  const [entries, setEntries] = useState<McpToolUiInfo[]>();
+  const [apps, setApps] = useState<Record<string, McpToolUiInfo>>();
+  const [server, setServer] = useState("");
   const [pending, setPending] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState("");
@@ -83,16 +85,26 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
     el.showModal();
     el.querySelector("input")?.focus();
     setError("");
+    setApps(undefined);
+    setServer("");
     let live = true;
     toolsWithUi.refresh().then(map => {
-      if (live) setEntries(Object.values(map).filter(app => app.entry));
+      if (live) setApps(map);
     }, () => { if (live) setError(t("unavailable")); });
     return () => { live = false; el.close(); };
   }, [t, attempt]);
   const matches = (s: string) => s.toLowerCase().includes(search.trim().toLowerCase());
-  const recent = preview.recent.map(tab => ({ tab, ...referenceLabels(targetPage(tab.target), toolsWithUi.peek() ?? {}) }))
-    .filter(({ tab, hint }) => matches(`${hint} ${tabLabel(tab.target)}`));
-  const filtered = entries?.filter(app => matches(`${app.entry!.title} ${app.server} ${app.entry!.name}`));
+  const entries = apps && Object.values(apps).filter(app => app.entry);
+  const available = preview.recent.filter(({ target }) => {
+    const current = apps?.[target.app.tool];
+    return current?.server === target.app.server && current.resourceUri === target.app.resourceUri;
+  });
+  const servers = [...new Set([...(entries ?? []).map(app => app.server),
+    ...available.map(tab => tab.target.app.server)])].sort();
+  const recent = available.filter(tab => !server || tab.target.app.server === server)
+    .map(tab => ({ tab, ...referenceLabels(targetPage(tab.target), apps ?? {}) }))
+    .filter(({ tab, label, hint }) => matches(`${label} ${hint} ${tabLabel(tab.target)} ${tab.target.app.server}`));
+  const filtered = entries?.filter(app => (!server || app.server === server) && matches(`${app.entry!.title} ${app.server} ${app.entry!.name}`));
   async function launch(app: McpToolUiInfo) {
     if (pending || !app.entry || !preview.sessionId) return;
     const sessionId = preview.sessionId;
@@ -120,6 +132,11 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
         <label className="flex items-center gap-2 rounded-md border border-line2 bg-base px-2"><Search size={14} />
           <input type="search" className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none" placeholder={t("search")} value={search}
             onChange={e => setSearch(e.target.value)} /></label>
+        {servers.length > 1 && <select aria-label={t("filterServer")} value={server}
+          onChange={e => setServer(e.target.value)} className="ui-control w-full border border-line2 bg-base text-sm">
+          <option value="">{t("allServers")}</option>
+          {servers.map(name => <option key={name} value={name}>{name}</option>)}
+        </select>}
         {recent.length > 0 && <p className="text-xs text-muted">{t("recent")}</p>}
         {recent.map(({ tab, label, hint }) => <button type="button" title={hint} key={appKey(tab.target)} className={item} disabled={!!pending}
           onClick={() => { preview.open(tab.target, tab.result!, tab.chatCallId); dismiss(); }}>
@@ -146,7 +163,7 @@ export function AppReference() {
   const attached = !preview.workspace.detached;
   const { label, source, hint } = referenceLabels(targetPage(preview.active.target), catalog);
   return <button type="button" onClick={preview.toggleReference} aria-pressed={attached}
-    title={`${t("referenceHint")} · ${hint}`} className={`${control} mb-1 max-w-full`}>
+    title={`${t("referenceHint")} · ${hint}`} className={`${control} ui-action min-w-0 shrink`}>
     <Link2 size={13} aria-hidden /><span>{t(attached ? "attached" : "attach")}</span>
     <span className="truncate">· {source && `${source} › `}<bdi>{label}</bdi></span>
     {attached && <X size={13} />}

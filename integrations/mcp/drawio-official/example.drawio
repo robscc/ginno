@@ -1,0 +1,11 @@
+<mxfile host="Ginno"><diagram name="发布审批"><mxGraphModel><root>
+  <mxCell id="0"/><mxCell id="1" parent="0"/>
+  <mxCell id="start" parent="1" vertex="1" value="提交申请" style="ellipse;fillColor=#d5f5e9;strokeColor=#168361;"><mxGeometry x="40" y="100" width="130" height="64" as="geometry"/></mxCell>
+  <mxCell id="check" parent="1" vertex="1" value="审核通过？" style="rhombus;fillColor=#fff1d6;strokeColor=#b76c09;"><mxGeometry x="232" y="78" width="152" height="108" as="geometry"/></mxCell>
+  <mxCell id="publish" parent="1" vertex="1" value="执行发布" style="rounded=1;fillColor=#e6edff;strokeColor=#4869d2;"><mxGeometry x="460" y="100" width="138" height="64" as="geometry"/></mxCell>
+  <mxCell id="revise" parent="1" vertex="1" value="补充材料" style="rounded=1;fillColor=#e6edff;strokeColor=#4869d2;"><mxGeometry x="239" y="254" width="138" height="64" as="geometry"/></mxCell>
+  <mxCell id="e1" parent="1" edge="1" source="start" target="check"><mxGeometry relative="1" as="geometry"/></mxCell>
+  <mxCell id="e2" parent="1" edge="1" source="check" target="publish" value="是"><mxGeometry relative="1" as="geometry"/></mxCell>
+  <mxCell id="e3" parent="1" edge="1" source="check" target="revise" value="否"><mxGeometry relative="1" as="geometry"/></mxCell>
+  <mxCell id="e4" parent="1" edge="1" source="revise" target="start" style="edgeStyle=orthogonalEdgeStyle;"><mxGeometry relative="1" as="geometry"/></mxCell>
+</root></mxGraphModel></diagram></mxfile>

@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AppInputControls, type AppComposerState } from "./AppComposer";
+import styles from "./AppComposer.module.css";
 import { Link2, Puzzle, RefreshCw, Sparkles } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useGinno } from "@/lib/store";
@@ -13,12 +15,13 @@ import { launcher, referenceLabels, targetPage } from "./pageReference";
 import { useMcpAppPreview } from "./McpAppPreviewContext";
 import { useMcpToolsWithUi } from "./useMcpToolsWithUi";
 
-export function SessionAppPanel() {
+export function SessionAppPanel({ input }: { input: AppComposerState }) {
   const active = useMcpAppPreview()?.active;
-  return active ? <AppContent key={appKey(active.target)} active={active} /> : null;
+  return active ? <AppContent key={appKey(active.target)} active={active} input={input} /> : null;
 }
 
-function AppContent({ active }: { active: Tab }) {
+function AppContent({ active, input }: { active: Tab; input: AppComposerState }) {
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const t = useTranslations("chat.mcpApp");
   const preview = useMcpAppPreview()!;
   const { insertToComposer } = useGinno();
@@ -65,7 +68,7 @@ function AppContent({ active }: { active: Tab }) {
   }
 
   const frame = result && <McpAppFrame app={target.app} result={result} className="flex-1"
-    viewTarget={target}
+    toolbar={toolbar} viewTarget={target}
     onOpenView={(view) => preview.open({ ...target, view }, result, active.chatCallId)}
     onDocumentClosed={() => setCallback({ base: result })}
     onCallResult={(update) => {
@@ -81,35 +84,37 @@ function AppContent({ active }: { active: Tab }) {
       preview.receiveApp(target, update);
     }} />;
   const canRefresh = !!launcher(page, catalog);
-  const refreshButton = <button type="button" className="flex shrink-0 items-center gap-1 rounded-md p-2 text-muted hover:bg-card2 hover:text-txt disabled:opacity-50"
+  const refreshButton = <button type="button" className="ui-action shrink-0 gap-1 p-2 text-muted hover:bg-card2 hover:text-txt disabled:opacity-50"
     aria-label={t("refreshData")} title={t("refreshData")} onClick={refresh} disabled={busy}>
     <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
     {!result && <span className="text-xs">{t("readAgain")}</span>}
   </button>;
   return (
-    <section aria-label={`MCP App · ${target.app.server}`} className="flex min-h-0 min-w-0 flex-1 flex-col bg-base" data-app-surface="session">
-      <header className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5">
+    <section aria-label={`MCP App · ${target.app.server}`} className={`${styles.surface} flex min-h-0 min-w-0 flex-1 flex-col bg-base`} data-app-surface="session">
+      <header className={`${styles.toolbar} border-b border-line`}>
         <Puzzle className="size-4 shrink-0 text-violet" aria-hidden />
-        <span className="min-w-0 flex-1 truncate text-sm font-semibold text-txt" title={hint}>
+        <span className={`${styles.title} min-w-0 flex-1 truncate text-sm font-semibold text-txt`} title={hint}>
           {appName && <span className="font-normal text-muted">{appName} › </span>}<bdi>{label}</bdi>
         </span>
+        <span role="status" className={`${styles.status} flex min-w-0 items-center gap-1 text-xs text-muted`} title={target.app.server}>
+          <Link2 size={14} aria-hidden /><span className="truncate">{t(busy ? "refreshing" : source === "refresh" ? "refreshed" : source === "chat" ? "syncedByChat" : source === "app" ? "syncedByApp" : "linked")}</span>
+        </span>
         {result && canRefresh && refreshButton}
-        <button type="button" disabled={!result} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1.5 text-xs text-violet hover:bg-violet/10 disabled:opacity-50"
+        <div ref={setToolbar} className="flex empty:hidden" />
+        <button type="button" disabled={!result} title={t("discuss")} aria-label={t("discuss")} className="ui-action shrink-0 gap-1 px-2 text-xs text-violet hover:bg-violet/10 disabled:opacity-50"
           onClick={() => {
+            if (input.hidden) input.show();
             if (preview.workspace.detached) preview.toggleReference();
             insertToComposer(t("discussDraft"));
-          }}><Sparkles size={14} />{t("discuss")}</button>
+          }}><Sparkles size={14} /><span className={styles.caption}>{t("discuss")}</span></button>
+        <AppInputControls state={input} />
       </header>
+      {error && <p role="alert" className="px-3 py-1 text-xs text-red">{error}</p>}
       {result ? (target.app.server === "dingdocs" ? <DingDocsView target={doc}>{frame}</DingDocsView> : frame) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-sm text-muted">
           {t(canRefresh ? "restoreRead" : "restoreHint")}{refreshButton}
         </div>
       )}
-      <footer className="flex shrink-0 items-center gap-2 border-t border-line px-3 py-1.5 text-xs text-muted">
-        <Link2 className="size-3.5 shrink-0 text-violet" aria-hidden />
-        {error ? <span role="alert" className="text-red">{error}</span> : <span role="status">{t(busy ? "refreshing" : source === "refresh" ? "refreshed" : source === "chat" ? "syncedByChat" : source === "app" ? "syncedByApp" : "linked")}</span>}
-        <span className="ml-auto max-w-[42%] truncate" title={target.app.server}>{t("protocol")} · {target.app.server}</span>
-      </footer>
     </section>
   );
 }

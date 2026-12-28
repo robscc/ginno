@@ -362,3 +362,25 @@ describe("MCP app session tabs", () => {
     expect(h.posted[0].params).toMatchObject({ _meta: { "io.ginno/viewId": "LB-28" } });
   });
 });
+
+
+describe("MCP App downloads", () => {
+  it("only advertises downloads when session-bound and ignores foreign frames", async () => {
+    const downloadFile = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const h = makeBridge({ downloadFile });
+    const req = { jsonrpc: "2.0", id: 2, method: "ui/download-file", params: { contents: [] } };
+    h.msg({ jsonrpc: "2.0", method: "ui/initialize", id: 1 });
+    expect(h.posted[0]).toMatchObject({ result: { hostCapabilities: { downloadFile: {} } } });
+    h.msg(req, {});
+    h.msg({ ...req, id: undefined });
+    expect(downloadFile).not.toHaveBeenCalled();
+    h.msg(req);
+    h.msg({ ...req, id: 3 });
+    await h.flush();
+    expect(h.posted.slice(1)).toEqual([
+      { jsonrpc: "2.0", id: 2, result: { isError: false } },
+      { jsonrpc: "2.0", id: 3, result: { isError: true } },
+    ]);
+    expect(h.callMcp).not.toHaveBeenCalled();
+  });
+});

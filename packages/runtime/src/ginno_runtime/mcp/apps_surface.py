@@ -93,6 +93,8 @@ class MCPAppsMixin:
         """
         out: dict[str, dict[str, Any]] = {}
         for name, live in self._live.items():
+            if not live.config.enabled or live.session is None:
+                continue
             for t in live._enabled_tools():
                 ui = _tool_ui(t)
                 if not ui or not ui.get("resourceUri"):
