@@ -9,6 +9,7 @@ import { ActionNotice } from "../blocks/ActionNotice";
 
 const eventName = "ginno:computer-access";
 const button = "min-h-11 rounded-lg border border-line2 bg-card px-3 text-xs text-txt hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet disabled:opacity-50";
+const closeButton = "min-h-ui-action rounded-md border border-line2 bg-card px-2 text-xs text-txt hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet [@media(pointer:coarse)]:min-h-ui-touch [@media(pointer:coarse)]:min-w-ui-touch";
 const field = "min-h-11 min-w-0 max-w-full rounded-lg border border-line2 bg-card px-2 text-txt focus-visible:ring-2 focus-visible:ring-violet";
 type Backend = "native" | "dsh";
 type Command = "status" | "enable" | "select" | "authorize" | "execute" | "stop" | "revoke" | "takeover";
@@ -169,7 +170,7 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
   }} className="mx-auto mb-2 max-h-[48vh] w-full min-w-0 max-w-3xl shrink-0 space-y-2 overflow-y-auto rounded-xl border border-line bg-card p-3 text-xs leading-5 text-txt [overflow-wrap:anywhere]">
     <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 bg-card">
       <h3 ref={heading} id="computer-heading" tabIndex={-1} className="mr-auto text-sm font-semibold focus-visible:ring-2 focus-visible:ring-violet">{t("title")}</h3>
-      {canClose && <button type="button" className={button} onClick={close}>{t("close")}</button>}
+      {canClose && <button type="button" className={closeButton} onClick={close}>{t("close")}</button>}
       {(busy || error) && cancel("stop", t("stop"))}
       {active && !busy && !error && cancel("revoke", stage === "granted" ? (t("revoke")) : (t("deny")))}
       {(active || busy) && cancel("takeover", t("takeOver"))}
