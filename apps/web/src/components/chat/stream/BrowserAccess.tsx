@@ -15,11 +15,12 @@ const button = "min-h-10 rounded-lg border border-line2 bg-card px-3 text-body t
 const openEvent = "ginno:browser-access";
 
 // AppShell keeps the chat and its local WebSocket mounted on the Connectors route.
-export function BrowserAccessLink({ sid, connector = false }: { sid?: string | null; connector?: boolean }) {
+export function BrowserAccessLink({ sid, connector = false, beforeOpen }: { sid?: string | null; connector?: boolean; beforeOpen?: () => void }) {
   const t = useTranslations("chat.browserAccess");
   const router = useRouter();
   return <button type="button" disabled={!sid} className="rounded-md px-2 py-1 text-xs text-muted hover:text-txt focus-visible:ring-2 focus-visible:ring-violet"
     onClick={() => {
+      beforeOpen?.(); // Return focus to the persistent trigger before the panel records it.
       if (connector) router.push("/");
       window.dispatchEvent(new CustomEvent(openEvent, { detail: sid }));
     }}>

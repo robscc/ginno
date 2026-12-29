@@ -34,10 +34,10 @@ export function RemotePeerBadge({
           ? tr("remote-badge-title", { name, endpoint })
           : tr("remote-badge-title-noendpoint", { name })
       }
-      className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-violet/40 bg-violet/10 px-2 py-px text-[10px] leading-4 text-violet"
+      className="flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-violet/40 bg-violet/10 px-2 py-px text-[10px] leading-4 text-violet"
     >
       <Icon name="server" className="h-3 w-3" />
-      {tr("remote-badge", { name })}
+      <span className="truncate">{tr("remote-badge", { name })}</span>
     </span>
   );
 }

@@ -10,7 +10,7 @@ import { pushNotice } from "@/lib/notice";
 import { GinnoProvider, useGinno, LAST_SESSION_KEY, panelWidthMax } from "@/lib/store";
 import * as api from "@/lib/runtime";
 import { SettingsCorruptBanner } from "@/components/settings/SettingsCorruptBanner";
-import { filterByText } from "@/lib/sessionTextFilter";
+import { sidebarMatches } from "./sidebarSessions";
 import { applyFontPrefs, readFontPrefs } from "@/lib/fontPrefs";
 import { applyOperationMotion, OPERATION_MOTION_KEY, readOperationMotion } from "@/lib/operationMotion";
 import { watchTheme } from "@/lib/themeInit";
@@ -347,7 +347,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     if (el.offsetParent === null) return; // display:none 的归零不是用户滚动
     sidebarScrollTop.current[sidebarSpace] = el.scrollTop;
   }, [sidebarSpace]);
-  const layout = useWorkspaceLayout(!sidebarCollapsed);
+  const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null);
+  const layout = useWorkspaceLayout(!sidebarCollapsed, g.rightTab === "code");
   const single = layout.mode === "single";
   const drawer = layout.mode === "drawer";
   const focused = focusMode && !single;
@@ -388,9 +389,19 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
 
   // 就地过滤派生（P1-3）：过滤在分组 hook 之前——置顶/天分组/父子/归档全部
   // 基于过滤后的集合自然派生；无查询时零成本直通。
-  const filteredSessions = useMemo(
-    () => filterByText(g.sessions, sidebarFilter, (s) => s.title || ""),
-    [g.sessions, sidebarFilter],
+  const filterInput = useRef<HTMLInputElement>(null);
+  const clearKeyword = useCallback(() => {
+    setSidebarFilter("");
+    filterInput.current?.focus();
+  }, []);
+  const clearAgent = useCallback(() => {
+    setAgentFilter(null);
+    filterInput.current?.focus();
+  }, []);
+  const keyword = sidebarFilter.trim();
+  const matches = useMemo(
+    () => sidebarMatches(g.sessions, keyword),
+    [g.sessions, keyword],
   );
 
   // 远程 peer chips（2026-11-21 用户需求）：A2A 远程会话按 remote_peer_name
@@ -411,7 +422,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     childrenOf,
     runsOf,
     descendantCount,
-    sortedSessions,
+    visibleSessions,
     pinnedSessions,
     sessionGroups,
     projectGroups,
@@ -421,7 +432,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     selectedArchivedIds,
     agentGroups,
   } = useSessionGrouping({
-    sessions: filteredSessions,
+    sessions: matches.sessions,
     workflowRuns: g.workflowRuns,
     agents: g.agents,
     agentFilter,
@@ -430,6 +441,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     selected,
     ungroupedLabel: t("groups.ungrouped"),
   });
+  const sidebarTotal = matches.total ?? g.sessions.length - hiddenIds.size;
 
   // 组名 / ＋（P02）：回首页并以该智能体为草稿目标；各自的草稿槽独立，
   // 不创建会话、不改任何已有会话。
@@ -606,8 +618,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
           onScroll={onSidebarScroll}
           filterQuery={sidebarFilter}
           onFilterQueryChange={setSidebarFilter}
-          filteredCount={filteredSessions.length}
-          totalCount={g.sessions.length}
+          filterInput={filterInput}
+          filteredCount={visibleSessions.length}
+          totalCount={sidebarTotal}
           archiveCandidatesCount={archiveCandidates.length}
           bulkBusy={bulkBusy}
           onArchiveAll={() => setArchiveAllConfirm(true)}
@@ -645,8 +658,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             childrenOf={childrenOf}
             renderSessionRow={renderSessionRow}
             ready={g.ready}
-            sessionsCount={g.sessions.length}
-            sortedCount={sortedSessions.length}
+            sessionsCount={sidebarTotal}
+            visibleCount={visibleSessions.length}
+            hasQuery={!!keyword}
+            agentFilter={agentFilter}
+            onClearKeyword={clearKeyword}
+            onClearAgent={clearAgent}
             sessionError={g.sessionError}
             onOpenSessionError={openSessionError}
           >
@@ -757,7 +774,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                   running={runningIds.has(session.id)}
                   waiting={Object.hasOwn(waitingMap, session.id)}
                   compacting={compactingIds.has(session.id)}
-                  usage={usage}
+                  showApps={!delegated.surface.target}
+                  actionsRef={setActionsHost}
                   context={contextState}
                   delegated={<DelegatedLauncher surface={delegated.surface} />}
                 />
@@ -767,6 +785,8 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 <div className={`${delegated.surface.target ? delegatedStyles.covered : ""} flex min-h-0 min-w-0 flex-1`}>
                   <ChatStream
                     sessionApps
+                    actionsHost={actionsHost}
+                    sessionUsage={usage}
                     session={session}
                     onUsageChange={(turn) =>
                       setUsageDelta((d) => ({

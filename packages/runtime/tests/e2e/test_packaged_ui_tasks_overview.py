@@ -182,6 +182,9 @@ def _stop(target, err_log=None) -> None:
 
 def _open_running_tab(page) -> None:
     """打开右栏「运行」tab（role=tab / aria-label 含 running），等面板挂载。"""
+    toggle = page.locator('button[aria-controls="workspace-details"][aria-expanded]')
+    if toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
     page.locator('[role="tab"]').first.wait_for(state="visible", timeout=20_000)
     tabs = page.locator('[role="tab"]')
     target = None

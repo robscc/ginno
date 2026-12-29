@@ -77,15 +77,17 @@
       "showMore": "展开更多（{count}）"
     },
     "filter": {
-      "clear": "清除筛选",
+      "clear": "清除关键词",
+      "clearAgent": "取消智能体筛选",
       "showOnly": "只看 {name} 的会话",
       "filterSessions": "过滤会话（标题/拼音首字母）"
     },
     "empty": {
       "noSessions": "还没有会话。",
       "noSessionsHint": "点击「新建会话」或按 ⌘N，开始第一段对话。",
-      "filtered": "该 Agent 下暂无会话。",
-      "filteredHint": "再次点击高亮的筛选标签即可取消筛选。"
+      "keyword": "没有匹配该关键词的会话。",
+      "agent": "该智能体暂无会话。",
+      "combined": "该智能体下没有匹配该关键词的会话。"
     },
     "session": {
       "untitled": "未命名会话",

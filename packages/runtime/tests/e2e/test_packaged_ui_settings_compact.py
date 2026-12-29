@@ -29,10 +29,13 @@ pytestmark = pytest.mark.e2e
 
 
 @pytest.fixture
-def page(tmp_path):
+def page(tmp_path, request, monkeypatch):
     smoke._require_runtime()
     from playwright.sync_api import sync_playwright
 
+    settings = smoke._settings()
+    language = getattr(request, "param", "en")
+    monkeypatch.setattr(smoke, "_settings", lambda: {**settings, "language": language})
     iso = smoke._spawn_isolated(tmp_path)
     try:
         iso.wait_health()
@@ -373,3 +376,172 @@ def test_mcp_card_menu_name_focus_esc(tmp_path):
                 browser.close()
     finally:
         iso.stop()
+
+
+def _model_delete_page(page, *, fallback=True):
+    pg, port = page
+    puts = []
+    configs = [
+        {
+            "id": key, "name": key, "enabled": enabled,
+            "kind": "asr" if key == "voice" else "chat",
+            "protocol": "openai-compatible", "base_url": "https://example.invalid",
+            "models": ["example"], "default_model": "example", "api_key": "",
+        }
+        for key, enabled in [("primary", True), ("voice", True), ("off", False),
+                             ("z-backup", fallback), ("a-edit", fallback)]
+    ]
+    state = {"configs": configs, "default_config": "primary"}
+
+    def models(route):
+        if route.request.method == "GET":
+            route.fulfill(json=state)
+        else:
+            assert route.request.method == "PUT"
+            puts.append(route)
+
+    pg.route("**/api/model_configs", models)
+    pg.goto(f"http://127.0.0.1:{port}/settings/connections/model-api", wait_until="load")
+    pg.locator('[data-model-edit="primary"]').wait_for()
+    return pg, puts, state
+
+
+def test_model_delete_keyboard_draft_and_single_put(page):
+    from playwright.sync_api import expect
+
+    pg, puts, state = _model_delete_page(page)
+    name = pg.locator('[data-model-edit="primary"]')
+    trash = pg.locator('[data-model-trash="primary"]')
+    confirm = pg.locator('[data-model-confirm="primary"]')
+    cancel = pg.locator('[data-model-cancel="primary"]')
+    name.focus()
+    pg.keyboard.press("Tab")
+    expect(trash).to_be_focused()
+    pg.keyboard.press("Tab")
+    expect(trash.locator("..").get_by_role("switch")).to_be_focused()
+    pg.keyboard.press("Tab")
+    other = pg.locator('[data-model-edit="a-edit"]')
+    expect(other).to_be_focused()
+    expect(confirm).to_have_count(0)
+    pg.keyboard.press("Shift+Tab")
+    pg.keyboard.press("Shift+Tab")
+    expect(trash).to_be_focused()
+    pg.keyboard.press("Enter")
+    expect(cancel).to_be_focused()
+    pg.keyboard.press("Tab")
+    expect(confirm).to_be_focused()
+    pg.keyboard.press("Shift+Tab")
+    expect(cancel).to_be_focused()
+    cancel.click()
+    expect(trash).to_be_focused()
+    expect(name).to_have_attribute("aria-expanded", "false")
+    other.click()
+    draft = other.locator("../..").locator("input.field").first
+    draft.fill("local draft")
+    trash.click()
+    expect(cancel).to_be_focused()
+    pg.keyboard.press("Escape")
+    expect(trash).to_be_focused()
+    expect(other).to_have_attribute("aria-expanded", "true")
+    expect(draft).to_have_value("local draft")
+    assert not puts
+    trash.click()
+    expect(confirm.locator("../..")).to_contain_text("z-backup")
+    with pg.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/api/model_configs")):
+        confirm.evaluate("button => { button.click(); button.click(); }")
+    expect(confirm).to_be_disabled()
+    expect(trash).to_be_disabled()
+    pg.keyboard.press("Escape")
+    expect(cancel).to_be_disabled()
+    assert len(puts) == 1
+    body = puts[0].request.post_data_json
+    assert body["default_config"] == "z-backup"
+    assert [c["id"] for c in body["configs"]] == ["voice", "off", "z-backup", "a-edit"]
+    assert body["configs"][-1]["name"] == "a-edit"
+    state.update(body)
+    puts[0].fulfill(json={"ok": True, **state})
+    expect(name).to_have_count(0)
+    expect(draft).to_have_value("local draft")
+    assert len(puts) == 1
+
+
+def test_model_delete_refusal_retry_and_reconcile(page):
+    from playwright.sync_api import expect
+
+    pg, puts, _ = _model_delete_page(page, fallback=False)
+    pg.locator('[data-model-trash="primary"]').click()
+    expect(pg.locator('[data-model-confirm="primary"]')).to_be_disabled()
+    pg.keyboard.press("Escape")
+    name = pg.locator('[data-model-edit="voice"]')
+    name.click()
+    draft = name.locator("../..").locator("input.field").first
+    draft.fill("unsaved")
+    trash = pg.locator('[data-model-trash="voice"]')
+    confirm = pg.locator('[data-model-confirm="voice"]')
+
+    def submit():
+        with pg.expect_request(lambda req: req.method == "PUT" and req.url.endswith("/api/model_configs")):
+            confirm.click()
+        expect(confirm).to_be_disabled()
+        return puts[-1]
+
+    trash.click()
+    submit().fulfill(status=400, json={
+        "ok": False, "references": {"voice": {"agents": [{"name": "Recorder"}]}},
+    })
+    alert = pg.locator('section[aria-busy] [role="alert"]')
+    expect(alert).to_contain_text("Recorder")
+    expect(confirm).to_have_count(0)
+    expect(draft).to_have_value("unsaved")
+    pg.keyboard.press("Escape")
+    expect(trash).to_be_focused()
+    trash.click()
+    submit().fulfill(status=400, json={"ok": False, "error": "Temporary refusal"})
+    expect(alert).to_contain_text("Temporary refusal")
+    expect(confirm).to_be_enabled()
+    submit().abort()
+    expect(trash).to_be_disabled()
+    pg.locator('[role="alert"] button').click()
+    expect(trash).to_be_enabled()
+    expect(draft).to_have_value("unsaved")
+    assert len(puts) == 3
+
+
+@pytest.mark.parametrize("page", ["zh-CN"], indirect=True)
+@pytest.mark.parametrize("theme", ["light", "dark", "pixel-desktop"])
+def test_model_delete_touch_keeps_controls_visible(page, theme):
+    from playwright.sync_api import expect
+
+    owner, port = page
+    browser = owner.context.browser
+    assert browser is not None
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, locale="zh-CN")
+    try:
+        pg = context.new_page()
+        pg.add_init_script(f"""
+          localStorage.setItem('ginno.language','zh-CN');
+          localStorage.setItem('ginno-theme',{json.dumps(theme)});
+          localStorage.setItem('ginno-font-prefs',JSON.stringify({{family:'inter',size:'large'}}));
+        """)
+        _, puts, _ = _model_delete_page((pg, port))
+        trash = pg.locator('[data-model-trash="primary"]')
+        cancel = pg.locator('[data-model-cancel="primary"]')
+        confirm = pg.locator('[data-model-confirm="primary"]')
+        trash.tap()
+        expect(cancel).to_be_focused()
+        expect(confirm).to_have_accessible_name("确认删除")
+        expect(confirm.locator("../..")).to_contain_text("z-backup")
+        for button in (trash, cancel, confirm):
+            button.scroll_into_view_if_needed()
+            box = button.bounding_box()
+            assert box and min(box["width"], box["height"]) >= 44, box
+            assert button.evaluate("""e => {const b=e.getBoundingClientRect();
+                return b.left >= 0 && b.right <= innerWidth &&
+                    e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));}""")
+        cancel.tap()
+        expect(confirm).to_have_count(0)
+        expect(trash).to_be_focused()
+        _no_overflow(pg)
+        assert not puts
+    finally:
+        context.close()

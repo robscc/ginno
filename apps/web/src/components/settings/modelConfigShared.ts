@@ -218,3 +218,10 @@ export function modelTagsForSave(draft: ModelConfig): ModelConfig["model_tags"] 
     Object.entries(draft.model_tags ?? {}).filter(([id]) => activeModels.has(id)),
   );
 }
+
+// Keep API order (not display order), matching providers.get_default_config.
+export function deletionDefault(configs: ModelConfig[], current: string, removed: string) {
+  return current === removed
+    ? configs.find(c => c.id !== removed && c.enabled && c.kind !== "asr")
+    : configs.find(c => c.id === current && c.kind !== "asr");
+}

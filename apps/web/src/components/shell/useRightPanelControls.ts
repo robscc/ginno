@@ -50,7 +50,17 @@ export function useRightPanelControls({
   const lastRightRequest = useRef(rightPanelOpenRequest);
   // A drawer opens on an explicit action (including links to files and notices).
   // Resizing an inline panel into drawer mode leaves the composer accessible.
-  useEffect(() => setDrawerOpen(false), [layoutMode, onWorkspace]);
+  // Switching away from a wide code editor may itself change the layout.
+  // Keep an explicitly selected tab visible, while a resize still dismisses the drawer.
+  const previous = useRef({ layoutMode, tab: g.rightTab, onWorkspace, showRight });
+  useEffect(() => {
+    const before = previous.current;
+    previous.current = { layoutMode, tab: g.rightTab, onWorkspace, showRight };
+    if (before.layoutMode === layoutMode && before.onWorkspace === onWorkspace) return;
+    const switched = onWorkspace && before.onWorkspace && before.showRight && before.tab !== g.rightTab;
+    setDrawerOpen(drawer && switched);
+    if (switched && layoutMode === "inline" && !rightPanelOpen) setRightPanelOpen(true);
+  }, [layoutMode, onWorkspace, showRight, g.rightTab, drawer, rightPanelOpen, setRightPanelOpen, setDrawerOpen]);
   // 窄屏（single）右栏是整屏「详情」面板：记下打开前的面板与焦点元素（通知铃等触发项），
   // 关闭时回到原面板并把焦点还给仍可见的触发项（P10-01；此前 Esc 后一律回「聊天」，
   // 铃铛随「会话」面板隐藏，焦点落到面板切换按钮——qa-shell D3）。
@@ -106,6 +116,25 @@ export function useRightPanelControls({
     // In single-pane and expanded mode the chat trigger is hidden until the commit.
     requestAnimationFrame(restoreFocus);
   }, [drawer, g.activeSessionId, setRightPanelOpen, single]);
+  // The drawer is non-modal. If keyboard navigation leaves it for a chat
+  // control underneath, uncover that control without moving focus back.
+  useEffect(() => {
+    if (!onWorkspace || !drawer || !showRight || expanded) return;
+    const reveal = (event: FocusEvent) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement) || !target.closest('[data-workspace-pane="chat"]')) return;
+      const panel = document.getElementById("workspace-details");
+      if (!panel || !(event.relatedTarget instanceof Node) || !panel.contains(event.relatedTarget)) return;
+      const r = target.getBoundingClientRect();
+      if (!panel.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) return;
+      setDrawerOpen(false);
+      setSessionWorkTarget(null);
+      sessionWorkOrigin.current = null;
+    };
+    document.addEventListener("focusin", reveal);
+    return () => document.removeEventListener("focusin", reveal);
+  }, [drawer, expanded, onWorkspace, sessionWorkOrigin, setDrawerOpen, setSessionWorkTarget, showRight]);
+
   const toggleRight = useCallback(() => {
     if (showRight) closeRight();
     else if (single) setNarrowPane("details");

@@ -54,6 +54,7 @@ def test_composer_agent_row_omits_duplicate_actions(app):
     expect(page.get_by_role("button", name="+ New Session", exact=True)).to_have_count(0)
     expect(page.get_by_role("button", name="Summarize into workflow", exact=True)).to_have_count(0)
     expect(page.get_by_title("Back to the landing home; the session is created on first send")).to_be_visible()
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     page.get_by_role("button", name="Distill to…", exact=True).click()
     expect(page.get_by_text("Summarize this session into a workflow", exact=True)).to_be_visible()
 

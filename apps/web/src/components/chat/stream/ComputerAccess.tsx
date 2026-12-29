@@ -63,11 +63,12 @@ function knownError(code: string): code is keyof typeof errorKeys {
 }
 
 
-export function ComputerAccessLink({ sid, connector = false }: { sid?: string | null; connector?: boolean }) {
+export function ComputerAccessLink({ sid, connector = false, beforeOpen }: { sid?: string | null; connector?: boolean; beforeOpen?: () => void }) {
   const t = useTranslations("chat.computerAccess");
   const router = useRouter();
   return <button type="button" disabled={!sid} className="rounded-md px-2 py-1 text-xs text-muted hover:text-txt focus-visible:ring-2 focus-visible:ring-violet disabled:opacity-50"
     onClick={() => {
+      beforeOpen?.(); // Return focus to the persistent trigger before the panel records it.
       if (connector) router.push("/");
       window.dispatchEvent(new CustomEvent(eventName, { detail: sid }));
     }}>
@@ -149,9 +150,11 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
     return () => window.clearInterval(timer);
   }, [open, active, pending, error, request]);
 
-  if (!open || parked) return null;
+  if (!open) return null;
   const stage = view?.stage;
   const busy = !!pending || view?.busy || stage === "executing" || stage === "probe";
+  // While a question or permission is parked, keep only the emergency controls.
+  if (parked && !active && !busy && !error) return null;
   const locked = !!(busy || running || error);
   const canClose = !busy && !active;
   function close() { if (canClose) { setOpen(false); previous.current?.focus(); } }
@@ -175,6 +178,7 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
       {active && !busy && !error && cancel("revoke", stage === "granted" ? (t("revoke")) : (t("deny")))}
       {(active || busy) && cancel("takeover", t("takeOver"))}
     </div>
+    {!parked && <>
     <p>{t("local")} · <code>{sid}</code> · TextEdit · {backend === "native" ? (t("native")) : "DSH"}</p>
     <div role="status">
       {error ? null : busy ? t("pending") :
@@ -228,5 +232,6 @@ export function ComputerAccess({ sid, running, parked }: { sid: string; running:
       <strong>{t("single")} · {selected?.bounds.join(", ")} · {view?.operation === "observe" ? observe : scroll}</strong>
       {stage === "granted" && <button type="button" disabled={locked || !selected} className={button} onClick={() => void request("execute", identity)}>{t("execute")}</button>}
     </div>}
+    </>}
   </section>;
 }

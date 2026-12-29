@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ginno · 模型配置删除确认</title>
+<style>
+:root{color-scheme:light;--base:#f7f7fa;--panel:#fff;--card:#f7f7fa;--line:#e0e0e9;--border:#cccdd9;--ink:#191923;--muted:#606170;--purple:#6840c5;--tint:#f1edff;--amber:#754408;--amber-bg:#fff8e9;--amber-line:#efce8e;--green:#087458;--red:#b12c38;--danger-bg:#fff1f2;--danger-line:#edb4b9;--button:#bf303b;--h:32px;--shadow:0 1px 3px #25234708}
+[data-theme=dark]{color-scheme:dark;--base:#101016;--panel:#191921;--card:#22222e;--line:#32323e;--border:#474754;--ink:#f0eff7;--muted:#b1b1c2;--purple:#c2a9ff;--tint:#32274c;--amber:#ffd38f;--amber-bg:#302516;--amber-line:#72552c;--green:#72d6ba;--red:#ff9ca6;--danger-bg:#381f28;--danger-line:#7e3b48;--button:#bb2836;--shadow:none}
+*{box-sizing:border-box}body{margin:0;background:var(--base);color:var(--ink);font:13px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}button,input{font:inherit;color:inherit}button{background:none;min-width:28px;min-height:var(--h);padding:4px 11px;display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid transparent;border-radius:7px;cursor:pointer;transition:background .12s,border-color .12s}button:disabled{opacity:.58;cursor:default}button:hover:enabled{background:var(--card)}button:focus-visible,input:focus-visible{outline:2px solid var(--purple);outline-offset:2px}button.primary{background:var(--purple);color:var(--panel)}button.primary:hover:enabled{background:var(--purple);filter:brightness(1.08)}h1,h2,p{margin:0}svg{flex:none;width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}[hidden]{display:none!important}.row{display:flex;align-items:center;gap:8px}.grow{flex:1;min-width:0}.muted{color:var(--muted)}.small{font-size:12px}.icon{width:var(--h);padding:0;color:var(--muted)}.outline{border-color:var(--border);background:var(--panel)}
+main{max-width:1024px;margin:auto;padding:26px 34px 40px}.brand{font-size:15px;font-weight:650;letter-spacing:-.35px}.brandmark{color:white;background:#734bd5;display:grid;place-items:center;width:25px;height:25px;border-radius:8px}.brandmark svg{width:19px;height:19px}.bar{gap:12px}.sep{color:var(--border)}.badge{font-size:12px;padding:2px 7px;border-radius:5px;color:var(--muted);border:1px solid var(--line);background:var(--panel)}
+.intro{margin:30px 0 16px;align-items:end}h1{font-size:23px;line-height:1.4;letter-spacing:-.5px;font-weight:650}.intro p{margin-top:5px;color:var(--muted)}.scenes{margin-bottom:18px;gap:10px;flex-wrap:wrap}.segment{display:flex;gap:2px;background:var(--panel);border:1px solid var(--line);padding:3px;border-radius:10px;flex-wrap:wrap}.segment button{color:var(--muted);border-radius:6px;min-height:28px}.segment [aria-pressed=true],.segment [aria-pressed=true]:hover{background:var(--tint);color:var(--purple);font-weight:600}.reset{font-size:12px;color:var(--muted);padding-inline:6px}
+#rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}.model{border:1px solid var(--line);background:var(--panel);padding:17px;border-radius:13px;box-shadow:var(--shadow);min-width:0;overflow-wrap:anywhere}.model[data-edit=true]{border-color:var(--purple)}.symbol{display:grid;place-items:center;width:30px;height:30px;border-radius:8px;flex:none;background:var(--tint);color:var(--purple)}.symbol svg{width:18px;height:18px}.symbol.blue{background:#e9f2ff;color:#2262ad}.title{min-width:0;max-width:100%;gap:6px}.name{font-weight:600;padding:0 2px;font-size:15px;min-width:0;justify-content:start}.name span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.name:hover:enabled{color:var(--purple);background:none}.default{flex:none;color:var(--purple);padding:1px 7px;border-radius:20px;font-size:11px;background:var(--tint);font-weight:500}.trash:hover:enabled,.trash[aria-expanded=true]{background:var(--danger-bg);color:var(--red)}.power{width:34px;flex:none;padding:0}.power span{width:30px;height:18px;border-radius:10px;background:var(--border);padding:3px}.power span:before{content:'';background:white;display:block;border-radius:50%;height:12px;width:12px}.power[aria-checked=true] span{background:#7750d5}.power[aria-checked=true] span:before{transform:translateX(12px)}.meta{margin:11px 0 8px;color:var(--muted);font-size:12px}.chips{display:flex;flex-wrap:wrap;gap:5px}.chips span{display:flex;align-items:center;background:var(--card);color:var(--muted);padding:3px 7px;border-radius:6px;font:12px/17px ui-monospace,SFMono-Regular,Menlo,monospace}.chips span:first-child{background:var(--tint);color:var(--purple)}.state{margin-top:12px;font-size:12px;gap:5px;color:var(--muted)}.ok{color:var(--green)}.state svg{width:14px;height:14px}.status-msg{margin-bottom:14px;background:var(--panel);border-left:3px solid var(--green);border-radius:6px;color:var(--green);padding:11px 14px}.status-msg:empty{display:none}.status-msg.error{color:var(--red);border-color:var(--red)}
+.confirm{margin-top:14px;background:var(--amber-bg);border:1px solid var(--amber-line);border-radius:9px;padding:14px;color:var(--amber)}.confirm h2{font-size:14px;font-weight:650;line-height:1.55;display:flex;align-items:flex-start;gap:8px}.confirm h2 svg{margin-top:3px}.confirm p{line-height:1.75;margin:6px 0 0 24px}.end{justify-content:flex-end;margin-top:14px;flex-wrap:wrap}.end .outline{color:var(--ink)}.danger{background:var(--button);color:white;font-weight:550}.danger:hover:enabled{background:#a82431}.confirm[aria-busy=true] .danger{opacity:1}.confirm.error{color:var(--red);background:var(--danger-bg);border-color:var(--danger-line)}.failed{font-weight:550}.edit{padding-top:12px;margin-top:12px;border-top:1px solid var(--line)}.edit input{width:100%;border:1px solid var(--border);background:var(--panel);height:var(--h);border-radius:6px;padding:4px 9px;margin-top:6px}.edit .end{margin-top:9px}.spin{animation:rotate .9s linear infinite}@keyframes rotate{to{transform:rotate(360deg)}}
+footer{margin-top:24px;padding-top:16px;border-top:1px solid var(--line);display:flex;gap:10px;align-items:baseline;color:var(--muted);flex-wrap:wrap;font-size:12px}kbd{font:12px ui-monospace,monospace;background:var(--panel);border:1px solid var(--border);border-radius:4px;padding:2px 5px;box-shadow:var(--shadow)}footer span{white-space:nowrap}footer p{margin-left:auto}
+@media(max-width:760px){main{padding:16px}#rows{grid-template-columns:1fr}.intro{margin-top:20px}.segment{flex:1 1 100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}.segment button{padding-inline:2px;font-size:12px}.scenes{gap:7px}.scenes .grow{display:none}.scenes .reset{margin-left:auto}.model{padding:14px}.confirm{padding:12px}.crumb{display:none}footer p{margin-left:0;width:100%}.bar{gap:8px}.title{gap:4px}.model>.row:first-child{gap:5px}}
+@media(max-width:400px){main{padding:12px}.confirm p{margin-left:0}.model{padding:12px}.meta{font-size:11.5px}.name{font-size:14px}.intro p{font-size:12px}.symbol{height:26px;width:26px}.default{padding-inline:5px}.brand{font-size:14px}.model>.row:first-child{gap:3px}.model .icon{width:30px}.model .symbol{display:none}}
+@media(pointer:coarse){:root{--h:44px}button,.segment button,.model .icon{min-height:44px;min-width:44px}.keys{display:none}.edit input{font-size:16px}}
+@media(max-width:760px) and (max-height:640px){.intro p{display:none}.intro{margin:10px 0}.scenes{margin-bottom:8px}.model{padding:10px}.confirm{margin-top:8px}.end{margin-top:8px}}
+@media(prefers-reduced-motion:reduce){button{transition:none}.spin{animation:none}}
+</style>
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0">
+ <symbol id="mark" viewBox="0 0 24 24"><path d="M18.5 6a8.5 8.5 0 1 0 1.7 10v-4H12m4 0v4"/></symbol>
+ <symbol id="link" viewBox="0 0 24 24"><path d="m8 12 4-4 4 4-4 4zM3 8l4-4h4M21 16l-4 4h-4M16 3l5 5M8 21l-5-5"/></symbol>
+ <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></symbol>
+ <symbol id="trash" viewBox="0 0 24 24"><path d="M3 6h18M9 6V3h6v3m-9 0 1 15h10l1-15M10 10v7m4-7v7"/></symbol>
+ <symbol id="warn" viewBox="0 0 24 24"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14A2 2 0 0 1 20 21H4a2 2 0 0 1-1.7-3zM12 9v4m0 4v.2"/></symbol>
+ <symbol id="resetIcon" viewBox="0 0 24 24"><path d="M3 5v6h6M3 11a9 9 0 1 1 3 8"/></symbol>
+ <symbol id="check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></symbol>
+ <symbol id="theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 1 0-18" fill="currentColor"/></symbol>
+ <symbol id="pending" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9"/></symbol>
+</svg>
+<main>
+ <header class="row bar"><div class="row brand"><span class="brandmark"><svg aria-hidden="true"><use href="#mark"/></svg></span>GinnoWork</div><span class="crumb sep">/</span><span class="crumb muted">设置</span><span class="crumb sep">/</span><span class="crumb muted">模型与连接</span><span class="grow"></span><span class="badge">本地交互原型</span><button id="mode" class="icon" title="切换深浅色" aria-label="切换深浅色"><svg aria-hidden="true"><use href="#theme"/></svg></button></header>
+ <div class="row intro"><div><h1>模型 API</h1><p>点击配置名称编辑，点击垃圾桶查看删除影响。</p></div></div>
+ <div class="row scenes"><div role="group" aria-label="模拟场景" class="segment"><button data-scene="default">默认配置</button><button data-scene="editing">编辑中</button><button data-scene="blocked">被引用</button><button data-scene="error">请求失败</button></div><span class="grow"></span><button class="reset" id="reset"><svg aria-hidden="true"><use href="#resetIcon"/></svg>重置示例</button></div>
+ <div class="status-msg" id="notice" role="status"></div>
+ <section id="rows" aria-label="模型配置列表"></section>
+ <footer><span class="keys"><kbd>Esc</kbd> 取消确认</span><span class="keys"><kbd>Tab</kbd> 切换焦点</span><p>仅操作示例数据，不会更改 Ginno 的真实配置。</p></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const root=document.documentElement;
+root.dataset.theme=matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
+$('mode').onclick=()=>{root.dataset.theme=root.dataset.theme==='dark'?'light':'dark'};
+const icon=id=>`<svg aria-hidden="true"><use href="#${id}"/></svg>`;
+const esc=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const initial=[
+ {id:'primary',name:'GPT-5.5',protocol:'OpenAI Responses',symbol:'link',models:['gpt-5.5','gpt-5.4','gpt-5.3'],enabled:true},
+ {id:'backup',name:'DeepSeek V4',protocol:'OpenAI 兼容',symbol:'layers',models:['deepseek-v4-pro','deepseek-v4-flash'],enabled:true}
+];
+let rows,primary,scene,editing,asking,changes,busy,error,failedOnce;
+const find=id=>rows.find(c=>c.id===id);
+const fallback=id=>rows.find(c=>c.id!==id&&c.enabled);
+const label=c=>esc(c.name);
+const focus=id=>$(id)?.focus({preventScroll:false});
+const disabled=()=>busy?'disabled':'';
+function notice(text='',failed=false){$('notice').classList.toggle('error',failed);$('notice').textContent=text}
+function start(key,autoFocus=true){
+ if(busy)return;
+ scene=key;rows=initial.map(x=>({...x}));primary='primary';editing=key==='editing'?'primary':null;
+ changes={};if(editing)changes.primary='GPT-5.5 · 开发环境';
+ asking=key==='blocked'?'backup':'primary';error='';failedOnce=false;notice();
+ if(key==='error')notice('模拟网络中断。首次确认会失败，点击“重试删除”可恢复。');
+ if(key==='blocked')notice('模拟服务端引用检查。确认后会显示正在使用这项配置的智能体。');
+ for(const b of document.querySelectorAll('[data-scene]'))b.setAttribute('aria-pressed',String(b.dataset.scene===key));
+ draw();if(autoFocus)focus('cancel-'+asking);
+}
+function editor(c){return `<div class="edit"><label>配置名称<input id="input-${c.id}" maxlength="60" value="${esc(changes[c.id]??c.name)}" ${disabled()}></label>
+ <div class="row end"><button class="outline" data-action="discard" ${disabled()}>取消编辑</button><button class="primary" data-action="save" ${disabled()}>保存名称</button></div></div>`}
+function confirmation(c){
+ const next=fallback(c.id),isDefault=primary===c.id;
+ const impact=isDefault?next?`默认配置将切换到 <b>${label(next)}</b>。`:'删除后没有已启用的配置，请先启用其他配置。':`默认配置仍为 <b>${label(find(primary))}</b>。`;
+ const warning=error==='blocked'?'“调研助手”和“写作助手”仍在使用这项配置。请先给它们更换模型，再尝试删除。':error==='offline'?'连接中断，配置已保留。请检查网络后重试。':'';
+ return `<section id="confirmation-${c.id}" class="confirm ${error?'error':''}" role="group" aria-labelledby="question-${c.id}" aria-describedby="impact-${c.id}" aria-busy="${busy}">
+ <h2 id="question-${c.id}">${icon('warn')}<span>${error?'未能删除':'确认删除'}「${label(c)}」${error?'':'？'}</span></h2>
+ <p id="impact-${c.id}" ${warning?'role="alert"':''}>${warning||impact+'<br>历史会话记录会保留。'+(changes[c.id]!==undefined&&changes[c.id]!==c.name?'<br>确认删除后，未保存的修改将丢失。':'')}</p>
+ <div class="row end"><button id="cancel-${c.id}" class="outline" data-action="cancel" ${disabled()}>${error==='blocked'?'知道了':'取消'}</button>
+ ${error==='blocked'?'':`<button class="danger" data-action="confirm" ${busy||isDefault&&!next?'disabled':''}>${busy?'<span class="row spin">'+icon('pending')+'</span>正在删除…':error==='offline'?'重试删除':'确认删除'}</button>`}</div>
+ </section>`;
+}
+function card(c){
+ const isOpen=c.id===editing,confirm=c.id===asking;
+ return `<article class="model" data-id="${c.id}" data-edit="${isOpen}">
+ <div class="row"><span class="symbol ${c.id==='backup'?'blue':''}">${icon(c.symbol)}</span>
+ <div class="row grow title"><button class="name" id="name-${c.id}" data-action="edit" title="${label(c)}" aria-expanded="${isOpen}" ${disabled()}><span>${label(c)}</span></button>${c.id===primary?'<span class="default">默认</span>':''}</div>
+ <button id="trash-${c.id}" class="icon trash" data-action="ask" title="删除 ${label(c)}" aria-label="删除 ${label(c)}" aria-expanded="${confirm}" ${confirm?`aria-controls="confirmation-${c.id}"`:''} ${disabled()}>${icon('trash')}</button>
+ <button class="power" id="power-${c.id}" role="switch" data-action="power" aria-label="启用 ${label(c)}" aria-checked="${c.enabled}" ${disabled()}><span></span></button></div>
+ <p class="meta">${c.protocol}　·　${c.models.length} 个模型</p>
+ <div class="chips">${c.models.map(x=>`<span>${x}</span>`).join('')}</div>
+ <div class="row state ${c.enabled?'ok':''}">${c.enabled?icon('check')+'连接正常':'已停用'}</div>
+ ${isOpen?editor(c):''}${confirm?confirmation(c):''}</article>`;
+}
+function draw(){
+ $('rows').innerHTML=rows.map(card).join('');
+ document.querySelectorAll('[data-scene],#reset').forEach(b=>b.disabled=!!busy);
+}
+function dismiss(){const id=asking;asking=null;error='';draw();focus('trash-'+id)}
+async function remove(c){
+ if(busy||asking!==c.id||error==='blocked'||(primary===c.id&&!fallback(c.id)))return;
+ busy=true;error='';notice();draw();
+ await new Promise(r=>setTimeout(r,800));busy=false;
+ if(scene==='blocked'&&c.id==='backup')error='blocked';
+ if(scene==='error'&&!failedOnce){error='offline';failedOnce=true}
+ if(error){draw();focus('cancel-'+c.id);return}
+ const changed=primary===c.id;if(changed)primary=fallback(c.id).id;
+ rows=rows.filter(x=>x.id!==c.id);asking=null;if(editing===c.id)editing=null;delete changes[c.id];
+ notice(`已删除示例配置「${c.name}」。`+(changed?`默认配置已切换到「${find(primary).name}」。`:''));draw();focus('name-'+primary);
+}
+$('rows').addEventListener('input',e=>{
+ if(e.target.tagName==='INPUT')changes[e.target.closest('[data-id]').dataset.id]=e.target.value;
+});
+$('rows').addEventListener('click',e=>{
+ const b=e.target.closest('[data-action]');if(!b||b.disabled||busy)return;
+ const id=b.closest('[data-id]').dataset.id,c=find(id),action=b.dataset.action;
+ if(action==='cancel'){dismiss();return}
+ if(action==='confirm'){remove(c);return}
+ if(action==='ask'){
+  if(asking===id){dismiss();return}
+  error='';asking=id;notice();draw();focus('cancel-'+id);return;
+ }
+ if(action==='power'){
+  if(c.enabled&&id===primary&&!fallback(id)){notice('请先启用另一项配置，再停用当前默认配置。',true);return}
+  c.enabled=!c.enabled;
+  if(!c.enabled&&id===primary){primary=fallback(id).id;notice(`默认配置已切换到「${find(primary).name}」。`)}else notice(`已${c.enabled?'启用':'停用'}「${c.name}」。`);
+  asking=null;error='';draw();focus('power-'+id);return;
+ }
+ if(action==='save'){
+  const name=$('input-'+id).value.trim();
+  if(!name||rows.some(x=>x.id!==id&&x.name===name)){notice('请输入不重复的配置名称。',true);focus('input-'+id);return}
+  c.name=name;delete changes[id];notice('示例名称已保存。');
+ }else if(action==='discard'){delete changes[id];notice()}else notice();
+ asking=null;error='';editing=action==='edit'&&editing!==id?id:null;draw();focus((editing?'input-':'name-')+id);
+});
+document.addEventListener('keydown',e=>{
+ if(e.isComposing||e.keyCode===229||busy)return;
+ if(e.key==='Escape'&&!e.repeat){
+  if(asking){e.preventDefault();dismiss()}
+  else if(editing){e.preventDefault();const id=editing;editing=null;draw();focus('name-'+id)}
+ }
+ if(e.key==='Enter'&&e.repeat&&e.target.closest('button'))e.preventDefault();
+});
+for(const b of document.querySelectorAll('[data-scene]'))b.onclick=()=>start(b.dataset.scene);
+$('reset').onclick=()=>start('default');
+start('default',false);$('cancel-primary').focus({preventScroll:true});
+</script>
+</body>
+</html>

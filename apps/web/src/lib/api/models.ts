@@ -52,6 +52,7 @@ export async function putModelConfigs(configs: ModelConfig[], default_config: st
     ok: boolean;
     error?: string;
     references?: Record<string, ModelConfigReference>;
+    configs?: ModelConfig[];
     default_config?: string;
   }>(`${BASE}/model_configs`, {
     method: "PUT",

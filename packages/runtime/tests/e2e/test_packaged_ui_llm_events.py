@@ -411,6 +411,9 @@ def test_remote_session_code_panel_shows_note(app):
     page.get_by_test_id("remote-peer-badge").wait_for(state="visible", timeout=15_000)
 
     # 右栏切到「代码」tab（默认 tab 顺序里可见；面板保持可打开）
+    toggle = page.locator('button[aria-controls="workspace-details"][aria-expanded]')
+    if toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
     page.get_by_role("tab", name=CODE_TAB_LABEL, exact=False).first.click()
     note = page.get_by_test_id("code-panel-remote-note")
     note.wait_for(state="visible", timeout=15_000)

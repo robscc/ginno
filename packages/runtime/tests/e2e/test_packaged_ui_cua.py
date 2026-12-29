@@ -241,6 +241,7 @@ def test_packaged_browser_authority_and_handback(browser_script, app):  # noqa: 
     summaries = [e["snapshot"] for e in incoming if e.get("snapshot") and e["event"] == "tool.end"]
     assert [s["mode"] for s in summaries] == ["full", "reset"]
     assert summaries[1]["reason"] == "baseline"
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     page.get_by_role("button", name="Browser access", exact=True).click()
     site = panel.locator("article").filter(has_text="https://example.test:8443")
     revoke = site.get_by_role("button", name="Revoke session access")
@@ -323,6 +324,7 @@ def test_zh_pause_and_delta_history(app):  # noqa: F811
 def test_connector_opens_active_chat_and_stale_grant_cannot_repeat(app):  # noqa: F811
     page, port, sid = app
     open_session(page, port, sid)
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     expect(page.get_by_role("button", name="Browser access", exact=True)).to_be_visible()
     page.goto(f"http://127.0.0.1:{port}/connectors")
     opener = page.get_by_role("button", name="Manage browser access in current chat")

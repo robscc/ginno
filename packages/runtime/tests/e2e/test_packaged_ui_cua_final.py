@@ -57,6 +57,7 @@ def control(page, sid, backend):
         assert response.value.request.headers["x-cua-session"] == sid
         return response.value.json()
 
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     assert click("Computer use (experimental)") == {"stage": "off"}
     if backend == "dsh":
         panel.get_by_label("DSH", exact=True).check()
@@ -432,6 +433,7 @@ def test_browser_dom_round_trip(browser_model, app):  # noqa: F811
     ]
     assert [s["mode"] for s in summaries] == ["full", "delta", "full"]
     assert [b["snapshot"] for b in records if "snapshot" in b] == summaries
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     button(page, "Browser access").click()
     site = panel.locator("article").filter(has_text="127.0.0.1")
     revoke_button = site.get_by_role("button", name="Revoke session access")

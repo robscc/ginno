@@ -67,6 +67,7 @@ export function useArtifacts({
       // is selected).
       const scope = handlesRef.current.activeSessionRef.current;
       const next = await api.listArtifacts("default", scope ?? undefined);
+      if (scope !== handlesRef.current.activeSessionRef.current) return;
       const scopeChanged = artifactScopeRef.current !== scope;
       artifactScopeRef.current = scope;
 

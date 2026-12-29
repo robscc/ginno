@@ -163,6 +163,7 @@ def test_pixel_desktop_theme_persists_and_syncs_workspace(settings_port):
         expect(workspace.locator("html")).to_have_css("color-scheme", "light")
         expect(icon).to_have_css("mask-image", re.compile("data:image/svg"))
         expect(workspace.locator("[data-workspace-brand] img")).to_have_css("content", re.compile("duck.*svg"))
+        workspace.get_by_role("button", name="Toggle details panel").click()
         tabs = workspace.locator('[data-workspace-pane="details"] [role="tablist"]')
         last_tab = tabs.get_by_role("tab").last
         expect(last_tab).to_be_in_viewport(ratio=1)
@@ -503,6 +504,7 @@ def test_language_syncs_open_chat_without_refreshing_access(settings_port, tmp_p
         open_session(chat, settings_port, sid)
         wait_for_session_socket(chat, sid, require_turn_state=True)
         chat.wait_for_load_state("networkidle")
+        chat.get_by_role("button", name="Session actions", exact=True).press("Enter")
         chat.get_by_role("button", name="Browser access", exact=True).click()
         expect(chat.get_by_text("No pending requests.", exact=True)).to_be_visible()
         chat.wait_for_load_state("networkidle")
