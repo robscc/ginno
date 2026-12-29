@@ -810,8 +810,9 @@ export function useChatStreamEngine(deps: EngineDeps) {
   function respondPropose(decision: "allow" | "deny") {
     respondProposeImpl(ctx, decision);
   }
-  function answerQuestion(id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string) {
-    answerQuestionImpl(ctx, id, answer, optionIndex, skip, qid);
+  function answerQuestion(id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string,
+    redirect?: { text: string; agentId: string | null }) {
+    return answerQuestionImpl(ctx, id, answer, optionIndex, skip, qid, redirect);
   }
   function decideSubagentPlan(
     planId: string,

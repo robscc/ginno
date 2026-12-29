@@ -32,6 +32,7 @@ import { ModelChipMenu } from "./ModelChipMenu";
 import { ThinkingButton } from "./ThinkingButton";
 import { ServiceTierButton } from "./ServiceTierButton";
 import { ToolPolicyPopover } from "./ToolPolicyPopover";
+import { QuestionComposer, type QuestionEditor } from "./QuestionComposer";
 import { ConnStatusChip } from "./ConnStatusChip";
 import { ComposerAttachmentRows, ImagesReadingRow } from "./ComposerAttachmentRows";
 import { ModBand, type ModBandGroup } from "../mod/ModBand";
@@ -47,6 +48,7 @@ type MenuState = { items: MenuItem[]; active: number; trigger: Trigger } | null;
 
 export function Composer({
   appMode = false,
+  question,
   g,
   session,
   isHome,
@@ -102,6 +104,7 @@ export function Composer({
   delegatedQuotes?: ReactNode;
   running: boolean;
   parked: boolean;
+  question?: QuestionEditor;
   /** 压缩进行中（2026-11-12）：锁输入与发送——压缩期间的消息会落进
    * 旧历史被一并摘要，语义错误。 */
   compacting?: boolean;
@@ -355,6 +358,23 @@ export function Composer({
     >
     <Keyboard className="h-4 w-4" />
   </button>;
+
+  // Keep the component (and the box observed by useComposerNarrow) mounted.
+  // An already active side question or recording keeps its own input until exit.
+  if (question && !btwMode && !voiceBusy) {
+    return (
+      <div ref={composerBoxRef} data-chat-composer
+        className="relative rounded-xl border border-violet/50 bg-card px-3 py-2 focus-within:border-violet"
+        onDragOver={e => e.preventDefault()} onDrop={e => e.preventDefault()}>
+        <QuestionComposer key={JSON.stringify([question.sid, question.block.id, question.block.qid])} {...question}
+          live={question.live && !hardLocked && !lockedMirror && !agentReadonly}
+          online={wsStatus === "live"} original={input}
+          hasFiles={!!(attachments.length || fileAttachments.length || imagesReading)}
+          reconnect={<ConnStatusChip wsStatus={wsStatus} onReconnect={onReconnect} />}
+          sendSide={sendBtw} sideDisabled={btwDisabledReason || (btwActive ? tb("activeTitle") : "")} />
+      </div>
+    );
+  }
 
   return (
     <div

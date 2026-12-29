@@ -147,14 +147,20 @@ runtime 在 turn 段结束时清空 stash（与 `_RUNNING_TURNS` 注销同一道
 
 ### 3.4 parked 状态：答复 / 改主意（已确认）
 
-turn 停在 interrupt 上时用户输入，**不入队**，走 resume 路径。按卡种分语义：
+2026-12-29 更新。`ask_user` 通过[问题输入区](../apps/web/src/components/chat/stream/QuestionComposer.tsx)作答，[交互原型](../design-mocks/question-composer.html)演示单题和多题。提问前的消息草稿和附件留在原会话，回答有独立草稿。授权与提案保留原来的改指令操作。
+
+- 允许自填的单题支持点选、点击“回答”或回车。固定选项单题可以点“跳过并改指令”，按原顺序先 `steer` 再 `skip`。
+- 多题点选或回车只在本窗口暂存，自动移到未填题。答齐后逐项核对，可以返回修改。一次 `user_answer` 按原顺序携带 `multi` 和 `answers`，已在别处解决的行保留原位置并标记 `skip`。全部跳过需再次确认。
+- 回答沿用 `question_id` 和 `qid`。连接不可用或同步发送失败时原问题和草稿保留，不自动重发。正常发送后先显示乐观回执，再由工具结果校正。输入法确认、Shift + Enter 和侧问均不提交问题。
+
+回合在中断处等待时，显式提交通过 resume 处理。下表列出各类中断的行为。
 
 | 挂起类型 | 用户输入文本的含义 | 实现 |
 |---|---|---|
 | `permission_request`（`graph.py:783`） | **改主意**：不批这个工具，按新指令重来 | `_spawn_resume({"decision": "deny"})` + 同批 stash 该文本 |
 | `version_propose`（`workflow_tools.py:185`） | 改主意：不采纳该 diff | 同上（共用 resume 通道，`stream.py:467-471`） |
-| `user_question` 且 `allow_free_text`（`ask_tools.py:183`） | **答复** | `user_answer`，`answer = 文本`（`stream.py:476-497`） |
-| `user_question` 且不允许自由文本 | 改主意/跳过 | `user_answer` with `skip: true` + 同批 stash 该文本 |
+| 单题 `user_question` 且 `allow_free_text`（`ask_tools.py:183`） | **答复** | `user_answer`，`answer = 文本`（`stream.py:476-497`） |
+| 单题 `user_question` 且不允许自由文本 | 改主意/跳过 | `user_answer` with `skip: true` + 同批 stash 该文本 |
 
 关键验证（本设计的省力点）：**permission 卡 deny 之后图会回到 `agent_node`** —— `graph.py:785-795` 是 `Command(goto="agent", update={messages:[AIMessage("… user denied")]})`。ask_user 同理：resume 返回值交给工具 → 工具产出 ToolMessage → `tools → agent`。所以「拒绝/跳过 + 改主意」**不需要任何新的注入机制**，喂给 §3.2 的同一个 stash 即可，模型看到的顺序是：
 

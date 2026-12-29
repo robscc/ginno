@@ -3,7 +3,7 @@
 Same harness as test_packaged_ui_playwright.py (real PyInstaller binary on a free
 port, temp home, GINNO_FAKE_LLM, real Chromium), but walks the ambiguity flow
 end to end: the agent parks the turn on an ask_user interrupt, the card renders
-inside the assistant bubble, the user clicks an option, the receipt folds in —
+in the composer, the user clicks an option, the receipt folds into the bubble —
 and the card SURVIVES A PAGE RELOAD, which is the property that separates it
 from the permission prompt (a client-side ref that is lost on reload).
 
@@ -108,8 +108,14 @@ def _settings() -> dict:
     }
 
 
-def _ask_scripts(path: Path) -> None:
+def _ask_scripts(path: Path, mode: str = "single") -> None:
     """One scripted turn: park on ask_user, then finish once the answer lands."""
+    group = [
+        {"header": "口径", "question": "计入哪月？", "options": ["按下单月", "按退款月"]},
+        {"header": "范围", "question": "导出哪些退款？", "options": ["跨月退款", "全部退款"],
+         "allow_free_text": False},
+        {"header": "文件名", "question": "导出的表叫什么？"},
+    ]
     path.write_text(
         json.dumps(
             [
@@ -118,10 +124,11 @@ def _ask_scripts(path: Path) -> None:
                     "tool_calls": [
                         {
                             "name": "ask_user",
-                            "args": {
+                            "args": {"questions": group} if mode == "multi" else {
                                 "question": "「导入 skill」装到哪个目录？",
                                 "options": [OPTION_A, OPTION_B],
                                 "header": HEADER,
+                                "allow_free_text": mode != "fixed",
                             },
                         }
                     ],
@@ -140,7 +147,7 @@ def app(tmp_path, request):
     Parametrize indirectly to give each test a private port:
     ``@pytest.mark.parametrize("app", [8897], indirect=True)``.
     """
-    port = request.param
+    port, mode = request.param if isinstance(request.param, tuple) else (request.param, "single")
     if not RUNTIME_BIN.exists():
         pytest.skip("packaged sidecar not built (run `make runtime`)")
     try:
@@ -156,7 +163,7 @@ def app(tmp_path, request):
     home.mkdir()
     (home / "settings.json").write_text(json.dumps(_settings()))
     scripts = tmp_path / "scripts.json"
-    _ask_scripts(scripts)
+    _ask_scripts(scripts, mode)
 
     env = dict(
         os.environ,
@@ -165,12 +172,27 @@ def app(tmp_path, request):
         GINNO_FAKE_LLM_SCRIPTS=str(scripts),
         GINNO_RUNTIME_PORT=str(port),
     )
+    if mode == "draft":
+        env["GINNO_FAKE_LLM_DELAY"] = "2"
     proc = sc.spawn_sidecar(str(RUNTIME_BIN), env)
     try:
         _wait_health(port)
         with sync_playwright() as pw:
             browser = _launch_chromium(pw)
-            page = browser.new_page()
+            page = browser.new_page(has_touch=mode == "multi")
+            page.answer_action = mode
+            page.answer_frames = []
+            page.steer_frames = []
+
+            def record(frame):
+                if isinstance(frame, str) and frame.startswith("{"):
+                    data = json.loads(frame)
+                    if data.get("type") == "user_answer":
+                        page.answer_frames.append(data)
+                    elif data.get("type") == "steer":
+                        page.steer_frames.append(data)
+
+            page.on("websocket", lambda socket: socket.on("framesent", record))
             page.goto(f"http://127.0.0.1:{port}/", wait_until="load")
             page.wait_for_timeout(1500)
             yield page, home
@@ -228,9 +250,7 @@ def test_card_renders_answer_folds_and_survives_reload(app):
     assert page.locator(f"text={OPTION_A}").count() >= 1
     assert page.locator(f"text={OPTION_B}").count() >= 1
     # the Skip escape hatch is always offered alongside the options
-    # 文案已改为 composer.json 的 askCard.skip（"Skip · let the agent use its
-    # best judgment"）——跟随 catalog，勿写死旧措辞
-    assert page.locator("text=let the agent use its best judgment").count() >= 1
+    assert page.locator("[data-question-composer]").get_by_role("button", name="Skip", exact=True).is_visible()
 
     page.locator(f"text={OPTION_B}").first.click()
 
@@ -394,3 +414,145 @@ def test_inline_choices_survive_reload(app_inline):
     b.wait_for(timeout=20_000)
     b.click()
     page.locator("text=Chosen:").first.wait_for(timeout=20_000)
+
+@pytest.mark.parametrize("app", [(8893, "keyboard"), (8892, "button")], indirect=True)
+def test_answer_composer_single(app):
+    from playwright.sync_api import expect
+
+    page, _home = app
+    _send(page, "用自定义答案")
+    editor = page.locator('[data-question-composer="single"]')
+    expect(editor).to_be_visible(timeout=20_000)
+    expect(page.locator("textarea:visible")).to_have_count(1)
+    field = editor.locator("textarea")
+    submit = editor.get_by_test_id("question-next")
+    expect(submit).to_be_disabled()
+    field.fill("其他安装位置")
+    field.press("Shift+Enter")
+    expect(editor).to_be_visible()
+    expect(submit).to_be_enabled()
+    # A side question gets its own draft. Leaving it must preserve the answer.
+    editor.get_by_test_id("composer-btw-toggle").click()
+    field.fill("想确认一下")
+    field.press("Escape")
+    expect(field).to_have_value("其他安装位置\n")
+    if page.answer_action == "keyboard":
+        field.press("Enter")
+    else:
+        submit.click()
+    expect(page.get_by_text("Chosen: 其他安装位置", exact=True)).to_be_visible(timeout=15_000)
+    expect(page.get_by_text("好，按你选的位置装好了。")).to_be_visible(timeout=15_000)
+    assert len(page.answer_frames) == 1
+    assert page.answer_frames[0]["answer"] == "其他安装位置"
+    assert page.answer_frames[0]["qid"] and page.answer_frames[0]["question_id"]
+
+
+@pytest.mark.parametrize("app", [(8891, "multi")], indirect=True)
+def test_group_reviews_before_sending_one_frame(app):
+    from playwright.sync_api import expect
+
+    page, _home = app
+    _send(page, "核对跨月退款")
+    editor = page.locator('[data-question-composer="multi"]')
+    expect(editor).to_be_visible(timeout=20_000)
+    page.set_viewport_size({"width": 390, "height": 480})
+    field = editor.locator("textarea")
+    assert field.evaluate("e => e.getBoundingClientRect().height >= 44")
+    choice = editor.get_by_role("button", name="按下单月")
+    expect(choice).to_be_visible()
+    assert choice.evaluate("""e => {const r = e.getBoundingClientRect();
+      return r.width >= 44 && r.height >= 44 && e.contains(document.elementFromPoint(
+        r.x + r.width/2, r.y + r.height/2))}""")
+    editor.get_by_role("button", name="文件名").click()
+    field.fill("12 月明细")
+    field.press("Enter")
+    editor.get_by_role("button", name="按下单月").click()
+    expect(field).to_have_count(0)
+    editor.get_by_role("button", name="全部退款").click()
+    submit = editor.get_by_role("button", name="Submit all (3)")
+    expect(submit).to_be_visible()
+    assert submit.evaluate("""e => { const r = e.getBoundingClientRect();
+      return e.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2)) }""")
+    editor.get_by_role("button", name="Skip all").click()
+    editor.get_by_role("button", name="Cancel").click()
+    editor.get_by_role("button", name="按下单月").click()
+    field.fill("按实际到账月份")
+    field.press("Enter")
+    expect(editor.get_by_text("12 月明细", exact=True)).to_be_visible()
+    assert not page.answer_frames
+    submit.click()
+    expect(page.get_by_text("好，按你选的位置装好了。")).to_be_visible(timeout=15_000)
+    assert len(page.answer_frames) == 1
+    sent = page.answer_frames[0]
+    assert sent["multi"] and sent["qid"] and sent["question_id"]
+    assert sent["answers"] == [
+        {"answer": "按实际到账月份", "option_index": None, "skip": False},
+        {"answer": "全部退款", "option_index": 1, "skip": False},
+        {"answer": "12 月明细", "option_index": None, "skip": False},
+    ]
+    expect(editor).to_have_count(0)
+    page.reload(wait_until="load")
+    expect(page.get_by_text("按实际到账月份", exact=False).first).to_be_visible(timeout=15_000)
+    expect(editor).to_have_count(0)
+
+@pytest.mark.parametrize("app", [(8890, "draft")], indirect=True)
+def test_answer_and_normal_draft_survive_switching_sessions(app):
+    from playwright.sync_api import expect
+
+    page, _home = app
+    _send(page, "草稿保护检查")
+    normal = page.locator("[data-chat-session] [data-chat-composer] textarea")
+    expect(page.locator("[data-chat-session]")).to_have_count(1, timeout=10_000)
+    normal.fill("核对后再导出，不要现在发送")
+    editor = page.locator('[data-question-composer="single"]')
+    expect(editor).to_be_visible(timeout=20_000)
+    answer = editor.locator("textarea")
+    expect(answer).to_have_value("")
+    answer.fill("单独的回答草稿")
+    editor.get_by_role("button", name="Original draft").click()
+    expect(editor.get_by_text("核对后再导出，不要现在发送", exact=True)).to_be_visible()
+    editor.get_by_role("button", name="Back to question").last.click()
+    expect(answer).to_have_value("单独的回答草稿")
+    page.get_by_text("New session", exact=True).first.click()
+    expect(editor).to_have_count(0)
+    page.locator("[data-workspace-pane=sessions] button").filter(has_text="草稿保护检查").first.click()
+    expect(answer).to_have_value("单独的回答草稿", timeout=15_000)
+    expect(editor.get_by_test_id("question-next")).to_be_enabled()
+    answer.press("Enter")
+    expect(page.get_by_text("好，按你选的位置装好了。")).to_be_visible(timeout=15_000)
+    expect(normal).to_have_value("核对后再导出，不要现在发送")
+    assert [item["answer"] for item in page.answer_frames] == ["单独的回答草稿"]
+
+
+@pytest.mark.parametrize("app", [(8889, "multi")], indirect=True)
+def test_skip_group_only_after_confirmation(app):
+    from playwright.sync_api import expect
+
+    page, _home = app
+    _send(page, "跳过整组问题")
+    editor = page.locator('[data-question-composer="multi"]')
+    expect(editor).to_be_visible(timeout=20_000)
+    editor.get_by_role("button", name="按退款月").click()
+    editor.get_by_role("button", name="Skip all").click()
+    assert not page.answer_frames
+    editor.get_by_role("button", name="Confirm skip all").click()
+    expect(page.get_by_text("好，按你选的位置装好了。")).to_be_visible(timeout=15_000)
+    assert len(page.answer_frames) == 1
+    assert page.answer_frames[0]["skip"] is True
+    assert "answers" not in page.answer_frames[0]
+
+
+@pytest.mark.parametrize("app", [(8888, "fixed")], indirect=True)
+def test_fixed_question_redirect_is_not_free_text(app):
+    from playwright.sync_api import expect
+
+    page, _home = app
+    _send(page, "固定选项测试")
+    editor = page.locator('[data-question-composer="single"]')
+    expect(editor).to_be_visible(timeout=20_000)
+    editor.locator("textarea").fill("先给出预览")
+    editor.get_by_role("button", name="Skip and redirect").click()
+    expect(page.get_by_text("好，按你选的位置装好了。")).to_be_visible(timeout=15_000)
+    assert len(page.answer_frames) == 1
+    assert page.answer_frames[0]["skip"] and not page.answer_frames[0]["answer"]
+    assert page.steer_frames and page.steer_frames[0]["message"] == "先给出预览"

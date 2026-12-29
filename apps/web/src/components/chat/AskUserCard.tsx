@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Check, CornerDownLeft, HelpCircle, SkipForward } from "lucide-react";
 import { Markdown } from "@/components/chat/Markdown";
@@ -38,7 +38,7 @@ export function parseInlineOptions(question: string): string[] {
  * any future shape drift, can still hand the card an object. React renders an
  * object child as its JSON dump (observed 2026-10-29: buttons showing the whole
  * `{'description': …, 'label': …}` literal), so defend here too. */
-function optionLabel(o: unknown): string {
+export function optionLabel(o: unknown): string {
   if (typeof o === "string") return o;
   if (o && typeof o === "object") {
     const rec = o as Record<string, unknown>;
@@ -66,6 +66,8 @@ function optionLabel(o: unknown): string {
  * then renders disabled, since its answer could never reach the graph
  * (defensive; the stop path normally flips the block to "skipped" first).
  */
+export const DockedQuestionId = createContext<string | undefined>(undefined);
+
 export function AskUserCard({
   block,
   live,
@@ -81,6 +83,12 @@ export function AskUserCard({
   // composer 域 catalog（必须在早退 return 之前取 hook，保证 hooks 顺序稳定）
   const t = useTranslations("composer");
 
+  const docked = useContext(DockedQuestionId);
+  if (docked && block.id === docked && block.status === "pending") {
+    return <div className="mt-1 flex items-center gap-1.5 text-[length:var(--ui-font)] text-muted">
+      <HelpCircle className="h-4 w-4 shrink-0" />{t("questionEditor.waiting")}
+    </div>;
+  }
   const multiSubs = block.multi && block.questions && block.questions.length >= 2 ? block.questions : null;
 
   // Answered/skipped collapse to a one-line receipt (same shape as

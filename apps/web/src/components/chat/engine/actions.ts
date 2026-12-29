@@ -12,7 +12,7 @@ import type { SubagentPlanSubtask } from "@/lib/types";
 import type { Block, QuestionBlock } from "../blocks/types";
 import type { EngineCtx } from "./ctx";
 import { withoutPageReference } from "../mcpApps/pageReference";
-import { requeueSteersOnResume } from "./steer";
+import { enqueueSteer, requeueSteersOnResume } from "./steer";
 
 /** Click on the red ❗: resend the exact payload with a fresh turn id (a
  * retry is a genuinely new turn). Operates on the failed bubble IN PLACE —
@@ -254,18 +254,21 @@ export function respondPropose(ctx: EngineCtx, decision: "allow" | "deny") {
 // pending copy of the card by id — a post-reload re-emit can briefly have
 // the history card and a live one on screen; the authoritative receipt still
 // arrives via the tool's tool.end.
-export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string) {
+export function answerQuestion(
+  ctx: EngineCtx, id: string, answer: string, optionIndex: number | null, skip: boolean, qid?: string,
+  redirect?: { text: string; agentId: string | null },
+) {
   const sid = ctx.curSessionIdRef.current;
-  if (!sid) return;
+  if (!sid) return false;
   // A history card may lack qid while a live duplicate already carries it.
   // Check before requeueing steers so a stale click has no side effects.
   const matches = (b: Block): b is QuestionBlock => b.kind === "question" && b.id === id && b.status === "pending";
   const copies = (ctx.storeRef.current[sid] ?? []).flatMap(m => m.blocks.filter(matches));
-  if (!id || !copies.length) return;
+  if (!id || !copies.length) return false;
   const localId = qid || copies.find(b => b.qid)?.qid;
-  if (copies.some(b => b.qid && b.qid !== localId)) return;
+  if (copies.some(b => b.qid && b.qid !== localId)) return false;
   const identity = { question_id: id, qid: localId };
-  // 多问题卡（AskUserCard 提交）把逐题答案序列化成 JSON 数组放在 answer 里
+  // 多问题把逐题答案序列化成 JSON 数组放在 answer 里
   // ——这里解包走 multi 恢复通道（服务端 user_answer.multi/answers）。
   let multiAnswers: Array<{ answer: string; option_index: number | null; skip: boolean }> | null = null;
   if (copies.some(b => b.multi) && !skip && optionIndex === null && answer.startsWith("[")) {
@@ -282,11 +285,20 @@ export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optio
       /* 纯文本回答恰好以 [ 开头——按单答原样发送 */
     }
   }
+  // A partial or malformed multi-answer must never resume as a single string.
+  if (copies.some(b => b.multi) && !skip && (!multiAnswers || copies.some(b =>
+    b.multi && b.questions?.length !== multiAnswers?.length))) return false;
+  const socket = ctx.socketsRef.current[sid];
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false;
   // Same rule as the permission path: queued entries belong to this turn, so
   // re-send them as `steer` before the answer resumes it (design §3.4).
-  requeueSteersOnResume(ctx, sid);
   try {
-    ctx.socketsRef.current[sid]?.send(
+    if (redirect) {
+      if (!skip || !redirect.text.trim() || copies.some(b => b.multi || b.allowFreeText)) return false;
+      enqueueSteer(ctx, sid, redirect.text, redirect.agentId);
+    }
+    requeueSteersOnResume(ctx, sid);
+    socket.send(
       JSON.stringify(
         multiAnswers
           ? { type: "user_answer", ...identity, multi: true, answers: multiAnswers }
@@ -294,7 +306,8 @@ export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optio
       ),
     );
   } catch {
-    /* socket gone — reconnect re-emits user.question if still parked */
+    // Only fold after the socket accepted the frame. Leave the editor retryable.
+    return false;
   }
   ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).map((m) =>
     m.blocks.some(matches)
@@ -325,6 +338,7 @@ export function answerQuestion(ctx: EngineCtx, id: string, answer: string, optio
       : m,
   );
   ctx.syncDisplay(sid);
+  return true;
 }
 
 // Band 按钮 press 回发(§7.1):后端/broker 未就绪时静默——按钮是「禁用
