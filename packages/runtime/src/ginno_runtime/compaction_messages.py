@@ -125,11 +125,13 @@ def _copy_with_new_id(m: BaseMessage) -> BaseMessage:
         return m.model_copy(update={"id": new_id, "additional_kwargs": dict(m.additional_kwargs),
                                     "response_metadata": metadata})
     if isinstance(m, ToolMessage):
+        task_id = m.additional_kwargs.get("ginno_background_task")
         return ToolMessage(
             content=m.content,
             tool_call_id=getattr(m, "tool_call_id", None),
             name=getattr(m, "name", None),
             status=m.status,
+            additional_kwargs={"ginno_background_task": task_id} if isinstance(task_id, str) else {},
             artifact=_receipt_artifact(m),
             id=new_id,
         )

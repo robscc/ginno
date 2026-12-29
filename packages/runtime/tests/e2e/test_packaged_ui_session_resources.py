@@ -349,7 +349,9 @@ def test_packaged_ui_dormant_session_wakes_on_global_activity(tmp_path, offline)
 def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
     """A second client runs a turn while this window misses both WS channels."""
     from playwright.sync_api import expect, sync_playwright
-    from test_packaged_ui_transcript_event_rows import capture_socket, open_session, wait_for_session_socket
+    from test_packaged_ui_transcript_event_rows import (
+        capture_socket, open_session, reconnect_session_socket, wait_for_session_socket,
+    )
     from websockets.sync.client import connect
 
     smoke._require_runtime()
@@ -418,6 +420,14 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
                     page.evaluate("window.dispatchEvent(new Event('focus'))")
                 if gap == "question":
                     expect(page.get_by_text("external request", exact=True)).to_be_visible(timeout=6000)
+                    # Exercise repeated reconnects while the same tool is parked.
+                    for _ in range(4):
+                        expect(page.get_by_text("Go north", exact=True)).to_have_count(1)
+                        with page.expect_response(lambda r: f"/sessions/{sid}/history?" in r.url) as refreshed:
+                            reconnect_session_socket(page, sid)
+                        assert refreshed.value.ok
+                        expect(page.get_by_text("external request", exact=True)).to_have_count(1)
+                        expect(box).to_have_value("keep this draft")
                     page.get_by_text("Go north", exact=True).click(timeout=6000)
                 expect(page.get_by_text(reply, exact=True)).to_be_visible(timeout=6000)
                 expect(page.get_by_text("external request", exact=True)).to_have_count(1)

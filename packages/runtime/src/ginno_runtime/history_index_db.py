@@ -19,7 +19,7 @@ from . import paths
 
 _log = logging.getLogger("ginno.history_index")
 
-FORMAT = 1
+FORMAT = 2  # Rebuild cached rows that split mid-turn task receipts into new turns.
 _TAIL_SIG_BYTES = 4096
 _META_CACHE_MAX = 32
 _META_CACHE_BYTES_MAX = 8 * 1024 * 1024

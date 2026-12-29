@@ -221,6 +221,13 @@ def wait_for_session_socket(page, sid, *, require_turn_state=False):
     )
 
 
+def reconnect_session_socket(page, sid):
+    page.evaluate("""sid => window.__transcriptTestSockets.find(ws =>
+        ws.readyState === WebSocket.OPEN && new URL(ws.url).pathname.endsWith('/' + sid)
+    ).close()""", sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+
+
 def send_frames(page, sid, *frames):
     page.evaluate('''([sid, frames]) => {
         const ws = window.__transcriptTestSockets.find(ws =>
@@ -2314,6 +2321,29 @@ def test_shell_handoff_runs_one_real_command_and_keeps_original_turn(tmp_path, m
             assert (repo / "launches").read_text().splitlines() == ["started"]
             assert "build-end" in harness._api(port, "GET", f"/api/tasks/{task_id}/logs")["lines"]
             browser.close()
+
+
+@pytest.mark.parametrize("width", [1280, 560])
+def test_mid_turn_service_ready_keeps_one_assistant_on_reload(app, width):
+    from ginno_runtime.server_shared import steer_messages
+
+    page, port, sid = app
+    page.set_viewport_size({"width": width, "height": 820})
+    save_messages(sid, [
+        HumanMessage(id="turn-ready", content="Start a server"),
+        AIMessage(id="a1", content="Starting the server"),
+        *steer_messages([{
+            "steer_id": "task-ready", "turn_id": "turn-ready", "text": "ready",
+            "extra_kwargs": {"ginno_task_event": {"task": "t_ready", "kind": "healthy"}},
+        }]),
+        AIMessage(id="a2", content="Checking the page"),
+    ])
+    open_session(page, port, sid)
+    bubble = page.locator('[data-message-bubble="assistant"]')
+    expect(page.get_by_text("Checking the page", exact=True)).to_be_visible()
+    expect(bubble).to_have_count(1)
+    expect(bubble).to_contain_text("Starting the server")
+    expect(bubble).to_contain_text("Checking the page")
 
 
 def test_mcp_background_receipt_renders_one_task_card_live_and_on_replay(app):
