@@ -35,7 +35,10 @@ function localize(html) {
       #toolbar-menu.shown { top:50px !important; max-height:calc(100dvh - 56px) !important; overflow-y:auto; }
       #expand-btn, #fullscreen-btn { display:none !important; }
     </style></head>`)
-    .replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">`);
+    // Sandboxed srcdoc iframes have an opaque origin in WebKit (macOS WKWebView):
+    // 'self' matches nothing there, so the local viewer script must be allowed
+    // by explicit loopback origins. Only the local Ginno runtime/dev servers.
+    .replace('<head>', `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline' http://127.0.0.1:* http://localhost:*; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'">`);
 }
 
 function request(msg) {
