@@ -43,6 +43,7 @@ export interface SidebarHeaderProps {
   onAgentFilterChange: (id: string | null) => void;
   /** 就地过滤（2026-11-18 旅程走查 P1-3）：213 会话规模下 ⌘K 全局搜索之外，
    * 侧栏内按标题（contains > 拼音首字母 > 子序列）快速缩小列表。 */
+  filterInput: React.RefObject<HTMLInputElement>;
   filterQuery: string;
   onFilterQueryChange: (v: string) => void;
   filteredCount: number;
@@ -81,6 +82,7 @@ export function SidebarHeader({
   peers,
   agentFilter,
   onAgentFilterChange,
+  filterInput,
   filterQuery,
   onFilterQueryChange,
   filteredCount,
@@ -210,6 +212,7 @@ export function SidebarHeader({
           <div ref={searchRef} data-sidebar-search className={s.row}>
             <Search className={`h-3.5 w-3.5 shrink-0 ${s.icon}`} />
             <input
+              ref={filterInput}
               value={filterQuery}
               onChange={(e) => onFilterQueryChange(e.target.value)}
               onKeyDown={(e) => {
@@ -225,7 +228,10 @@ export function SidebarHeader({
                   {filteredCount}/{totalCount}
                 </span>
                 <button
-                  onClick={() => onFilterQueryChange("")}
+                  onClick={() => {
+                    onFilterQueryChange("");
+                    filterInput.current?.focus();
+                  }}
                   aria-label={t("filter.clear")}
                   className={s.clear}
                 >
@@ -257,8 +263,10 @@ export function SidebarHeader({
             return (
               <button
                 key={a.id}
+                data-sidebar-agent={a.id}
                 onClick={() => onAgentFilterChange(sel ? null : a.id)}
-                title={sel ? t("filter.clear") : t("filter.showOnly", { name: a.name })}
+                aria-pressed={sel}
+                title={sel ? t("filter.clearAgent") : t("filter.showOnly", { name: a.name })}
                 className={`group relative flex max-w-[11ch] items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
                   sel ? "" : "border-line bg-card text-muted hover:border-line2 hover:text-txt"
                 }`}
@@ -279,8 +287,10 @@ export function SidebarHeader({
             return (
               <button
                 key={id}
+                data-sidebar-agent={id}
                 onClick={() => onAgentFilterChange(sel ? null : id)}
-                title={sel ? t("filter.clear") : t("filter.showOnly", { name })}
+                aria-pressed={sel}
+                title={sel ? t("filter.clearAgent") : t("filter.showOnly", { name })}
                 className={`group relative flex max-w-[11ch] items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-colors ${
                   sel ? "" : "border-line bg-card text-muted hover:border-line2 hover:text-txt"
                 }`}

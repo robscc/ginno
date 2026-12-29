@@ -16,6 +16,7 @@ def button(panel, name):
 def test_connector_real_status(app):  # noqa: F811
     page, port, sid = app
     open_session(page, port, sid)
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     expect(button(page, "Computer use (experimental)")).to_be_visible()
     page.goto(f"http://127.0.0.1:{port}/connectors")
     opener = button(page, "Computer use (experimental) · Current chat")
@@ -68,6 +69,7 @@ def test_explicit_window_scope_once(app, backend):  # noqa: F811
 
     page.route("**/api/sessions/*/computer-use", respond)
     open_session(page, port, sid)
+    page.get_by_role("button", name="Session actions", exact=True).press("Enter")
     opener = button(page, "Computer use (experimental)")
     opener.press("Enter")
     panel = page.locator(f'[data-computer-access="{sid}"]')
@@ -165,6 +167,7 @@ def test_zh_preflight_reasons(app):  # noqa: F811
 
     page.route("**/api/sessions/*/computer-use", respond)
     open_session(page, port, sid)
+    page.get_by_role("button", name="会话操作", exact=True).press("Enter")
     button(page, "电脑操作（实验）").press("Enter")
     panel = page.locator(f'[data-computer-access="{sid}"]')
     for code, reason in [("NOT_INSTALLED", "缺少 GinnoAX"), ("UNSUPPORTED", "14.2"),
@@ -201,6 +204,7 @@ def test_native_execution_reports_one_diagnostic_and_preserves_outcome(app):  # 
     page.route("**/api/sessions/*/computer-use", respond)
     page.set_viewport_size({"width": 390, "height": 844})
     open_session(page, port, sid)
+    page.get_by_role("button", name="会话操作", exact=True).press("Enter")
     button(page, "电脑操作（实验）").press("Enter")
     panel = page.locator(f'[data-computer-access="{sid}"]')
     enable = button(panel, "开启实验并检查可用性")

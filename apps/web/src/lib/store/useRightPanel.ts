@@ -45,6 +45,10 @@ export function panelWidthMax(tab: RightTab): number {
 // (the single width migrates onto the tab active at hydration time).
 const PANEL_PREFS_KEY = "ginno-right-panel";
 
+export function panelOpenForContent(preference: boolean | undefined, tab: RightTab, hasArtifacts: boolean) {
+  return preference ?? (tab !== "artifacts" || hasArtifacts);
+}
+
 export function useRightPanel() {
   // Right panel: tab is store-owned so chat events can auto-switch to
   // Artifacts when the active session gains one (docs §7.6). Manual clicks
@@ -60,9 +64,9 @@ export function useRightPanel() {
   const [flashArtifactIds, setFlashArtifactIds] = useState<string[]>([]);
 
   // ---- right panel open/width + collapsed badges (right-panel-redesign.md) ----
-  // Defaults match the pre-redesign behavior (open, 380px) so upgrading users
-  // see no sudden change. Persisted as one JSON blob (`ginno-right-panel`).
-  const [rightPanelOpen, setRightPanelOpenState] = useState(true);
+  // Undefined follows content until the user makes an explicit choice.
+  const [openPreference, setRightPanelOpenState] = useState<boolean>();
+  const preferenceRef = useRef<boolean>();
   const [rightPanelOpenRequest, setRightPanelOpenRequest] = useState(0);
   // Width is per tab (design §4.5): the active tab's entry is what the panel
   // renders, so a switch reads the new tab's remembered width. The ref mirrors
@@ -99,7 +103,7 @@ export function useRightPanel() {
       localStorage.setItem(
         PANEL_PREFS_KEY,
         JSON.stringify({
-          open: rightPanelOpenRef.current,
+          open: preferenceRef.current,
           widths: rightPanelWidthByTabRef.current,
           order: rightTabOrderRef.current,
           hidden: rightTabsHiddenRef.current,
@@ -124,7 +128,7 @@ export function useRightPanel() {
         hidden?: unknown;
       };
       if (typeof v.open === "boolean") {
-        rightPanelOpenRef.current = v.open;
+        preferenceRef.current = rightPanelOpenRef.current = v.open;
         setRightPanelOpenState(v.open);
       }
       if (v.widths && typeof v.widths === "object") {
@@ -173,7 +177,7 @@ export function useRightPanel() {
 
   const setRightPanelOpen = useCallback(
     (open: boolean) => {
-      rightPanelOpenRef.current = open;
+      preferenceRef.current = rightPanelOpenRef.current = open;
       setRightPanelOpenState(open);
       if (open) {
         setRightPanelOpenRequest((request) => request + 1);
@@ -294,7 +298,7 @@ export function useRightPanel() {
     setArtifactsFollow,
     flashArtifactIds,
     setFlashArtifactIds,
-    rightPanelOpen,
+    openPreference,
     rightPanelOpenRequest,
     rightPanelWidth,
     rightPanelWidthByTab,

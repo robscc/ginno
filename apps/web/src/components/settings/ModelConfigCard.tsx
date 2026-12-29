@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
 import { ChevronUp, AudioLines, Layers, Plug, Sparkles, Star, Trash2 } from "lucide-react";
 import type { ModelConfig, ModelProtocol } from "@/lib/types";
@@ -8,7 +8,7 @@ import { hostOf, PROTOCOL_LABEL, protocolBadge, relTimeParts } from "./modelConf
 
 // One saved model config in the list. 卡片化（2026-10-17，对齐 AgentsSettings
 // 的卡片语言）：默认收起为摘要卡，点击展开为 col-span-full 编辑体（children =
-// ModelConfigForm embedded）。展开/收起与删除确认条都走 grid-rows 0fr↔1fr
+// ModelConfigForm embedded）。展开/收起走 grid-rows 0fr↔1fr
 // 动画，与 agent 卡逐字同一手感。所有写操作仍走父组件回调（PUT 是全量替换，
 // 列表归父级所有）。头行右侧按钮区整体 stopPropagation：点按钮不触发展开。
 // 铅笔按钮已移除——点击卡片即编辑（agents 语义）。
@@ -22,21 +22,25 @@ const PROTOCOL_ICON: Record<ModelProtocol, typeof Plug> = {
   "openai-responses": Layers,
 };
 
-function Toggle({ on, onClick, label }: { on: boolean; onClick: () => void; label: string }) {
+function Toggle({ on, onClick, label, disabled }: { disabled?: boolean; on: boolean; onClick: () => void; label: string }) {
   return (
     <button
       type="button"
       role="switch"
+      disabled={disabled}
       aria-checked={on}
       aria-label={label}
       onClick={onClick}
-      className="relative h-5 w-9 shrink-0 rounded-full transition-colors"
-      style={{ background: on ? "#8b5cf6" : "#34343f" }}
+      className="ui-action-icon shrink-0 px-0"
     >
-      <span
-        className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all"
-        style={{ left: on ? "18px" : "2px" }}
-      />
+      <span className="relative h-5 w-9 rounded-full transition-colors"
+        style={{ background: on ? "#8b5cf6" : "#34343f" }}
+      >
+        <span
+          className="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all"
+          style={{ left: on ? "18px" : "2px" }}
+        />
+      </span>
     </button>
   );
 }
@@ -79,27 +83,45 @@ export function ModelConfigCard({
   cfg,
   isDefault,
   busy,
+  writeDisabled,
   open,
   onOpen,
   onClose,
   onToggle,
   onSetDefault,
+  confirmation,
+  onAsk,
   onDelete,
   children,
 }: {
   cfg: ModelConfig;
   isDefault: boolean;
   busy?: boolean;
+  writeDisabled?: boolean;
   open: boolean;
   onOpen: () => void;
   onClose: () => void;
   onToggle: () => void;
   onSetDefault: () => void;
+  confirmation?: { next?: ModelConfig; error?: string; blocked?: boolean };
+  onAsk: (ask: boolean) => void;
   onDelete: () => void;
   children: ReactNode;
 }) {
   const t = useTranslations("settings.model");
-  const [confirming, setConfirming] = useState(false);
+  const trash = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const panel = useId();
+  const confirming = !!confirmation;
+  const next = confirmation?.next;
+  const dismiss = () => {
+    if (busy) return;
+    onAsk(false);
+    trash.current?.focus();
+  };
+  useEffect(() => {
+    if (confirming && !busy) cancel.current?.focus();
+  }, [confirming, busy]);
   const isAsr = cfg.kind === "asr";
   const badge = protocolBadge(cfg);
   const host = hostOf(cfg.base_url) || t("officialEndpoint");
@@ -107,27 +129,38 @@ export function ModelConfigCard({
   const chips = models.slice(0, 4); // 收起卡更矮，预览前 4 个 + "+N"（原 6）
   const Icon = isAsr ? AudioLines : (PROTOCOL_ICON[cfg.protocol] ?? Plug);
   const nameBtn = useRef<HTMLButtonElement>(null);
-  // 展开态 Esc 收起并把焦点还给模型名按钮。
+  // Handle confirmation before the window-level editor shortcut, even on another card.
   useEffect(() => {
-    if (!open) return;
+    if (!open && !confirming) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
       e.stopPropagation();
-      onClose();
-      nameBtn.current?.focus();
+      if (busy || e.repeat) return;
+      if (confirming) {
+        onAsk(false);
+        trash.current?.focus();
+      } else {
+        onClose();
+        nameBtn.current?.focus();
+      }
     };
+    if (confirming) {
+      document.addEventListener("keydown", onKey);
+      return () => document.removeEventListener("keydown", onKey);
+    }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [open, confirming, busy, onAsk, onClose]);
 
   return (
     <div
-      onClick={() => !open && onOpen()}
-      className={`rounded-xl border bg-card p-3 transition-[border-color,opacity] ${
+      onClick={() => !busy && !open && onOpen()}
+      className={`min-w-0 rounded-xl border bg-card p-3 transition-[border-color,opacity] ${
         open ? "col-span-full border-violet/40" : "cursor-pointer border-line hover:border-violet/30"
-      } ${cfg.enabled ? "" : "opacity-70"}`}
+      } ${cfg.enabled || confirming ? "" : "opacity-70"}`}
     >
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <span
           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
           style={{ background: `${badge.color}22`, color: badge.color }}
@@ -137,6 +170,7 @@ export function ModelConfigCard({
         </span>
         <button
           ref={nameBtn}
+          disabled={busy}
           type="button"
           data-model-edit={cfg.id}
           aria-expanded={open}
@@ -147,7 +181,7 @@ export function ModelConfigCard({
             if (open) onClose();
             else onOpen();
           }}
-          className="min-h-[var(--ui-action-h)] truncate rounded-md px-1 text-left font-medium text-txt outline-none hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
+          className="ui-action min-w-0 truncate rounded-md px-1 text-left font-medium text-txt outline-none hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
         >
           {cfg.name || cfg.id}
         </button>
@@ -165,12 +199,12 @@ export function ModelConfigCard({
             {t("defaultLabel")}
           </span>
         )}
-        <div className="ml-auto flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+        <div className="ml-auto flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
           {!isDefault && !isAsr && cfg.enabled && (
             <button
               onClick={onSetDefault}
-              disabled={busy}
-              className="pill border border-line2 text-faint transition-colors hover:text-muted disabled:opacity-50"
+              disabled={busy || writeDisabled}
+              className="ui-action pill border border-line2 text-muted transition-colors hover:text-muted disabled:opacity-50"
               title={t("setDefaultTooltip")}
             >
               {t("setDefault")}
@@ -178,22 +212,30 @@ export function ModelConfigCard({
           )}
           {open && (
             <button
+              disabled={busy}
               onClick={onClose}
               aria-label={t("collapseCard")}
-              className="flex min-h-[var(--ui-action-h)] min-w-[var(--ui-action-h)] items-center justify-center rounded-md text-xs text-faint hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
+              className="ui-action-icon rounded-md text-xs text-faint hover:text-violet focus-visible:ring-2 focus-visible:ring-violet/60"
               title={t("collapseCard")}
             >
               <ChevronUp className="h-3.5 w-3.5" />
             </button>
           )}
           <button
-            onClick={() => setConfirming((v) => !v)}
-            aria-label={t("deleteAria", { name: cfg.name })}
-            className="rounded-md p-1.5 text-faint transition-colors hover:bg-card2 hover:text-red"
+            type="button"
+            ref={trash}
+            disabled={busy || writeDisabled}
+            data-model-trash={cfg.id}
+            aria-expanded={confirming}
+            aria-controls={confirming ? panel : undefined}
+            onKeyDown={e => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
+            onClick={() => confirming ? dismiss() : onAsk(true)}
+            aria-label={t("deleteAria", { name: cfg.name || cfg.id })}
+            className="ui-action-icon rounded-md text-muted transition-colors hover:bg-card2 hover:text-red"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
-          <Toggle on={cfg.enabled} onClick={onToggle} label={t("enableAria", { name: cfg.name })} />
+          <Toggle disabled={busy || writeDisabled} on={cfg.enabled} onClick={onToggle} label={t("enableAria", { name: cfg.name })} />
         </div>
       </div>
 
@@ -245,38 +287,43 @@ export function ModelConfigCard({
         </div>
       </div>
 
-      {/* Q8: single yellow bar inline, no second dialog. If the backend still
-          refuses (default / referenced), the parent shows the refs list.
-          常驻 DOM + grid 动画（条件渲染会跳过入场动画）。 */}
-      <div
-        className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${
-          confirming ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0"
-        }`}
-      >
-        <div className="overflow-hidden">
-          <div className="mt-3 rounded-md border border-yellow/40 bg-yellow/10 px-3 py-2 text-xs text-yellow">
-            {isDefault ? `${t("confirmDefaultPrefix")} ` : ""}
+      {confirmation && (
+        <section
+          id={panel}
+          role="group"
+          aria-labelledby={`${panel}-title`}
+          aria-describedby={`${panel}-impact`}
+          aria-busy={!!busy}
+          onClick={e => e.stopPropagation()}
+          onKeyDown={e => { if (e.key === "Enter" && e.repeat) e.preventDefault(); }}
+          className="mt-3 cursor-default rounded-md border border-yellow/40 bg-yellow/10 p-3 text-body text-txt [overflow-wrap:anywhere]"
+        >
+          <h3 id={`${panel}-title`} className="font-semibold">
             {t("confirmDelete", { name: cfg.name || cfg.id })}
-            <div className="mt-2 flex gap-2">
-              <button
-                onClick={() => {
-                  setConfirming(false);
-                  onDelete();
-                }}
-                className="rounded-md border border-yellow/50 px-2.5 py-1 font-medium transition-colors hover:bg-yellow/20"
-              >
-                {t("delete")}
-              </button>
-              <button
-                onClick={() => setConfirming(false)}
-                className="rounded-md px-2.5 py-1 text-muted transition-colors hover:text-txt"
-              >
-                {t("cancel")}
-              </button>
-            </div>
+          </h3>
+          <div id={`${panel}-impact`} className="my-2">
+            {next ? t(isDefault ? "deleteSwitch" : "deleteKeep", { name: next.name || next.id })
+              : isDefault ? t("deleteNoDefault") : null}
+            <p>{t("deleteHistory")}</p>
+            {open && <p>{t("deleteDraft")}</p>}
+            {confirmation.error && <p role="alert" className="mt-2 font-medium">{confirmation.error}</p>}
           </div>
-        </div>
-      </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" ref={cancel} data-model-cancel={cfg.id} disabled={busy} onClick={dismiss}
+              aria-describedby={`${panel}-title ${panel}-impact`}
+              className="ui-action rounded-md border border-line2 bg-card hover:bg-card2">
+              {t("cancel")}
+            </button>
+            {!confirmation.blocked && (
+              <button type="button" data-model-confirm={cfg.id} disabled={busy || (isDefault && !next)}
+                onClick={onDelete}
+                className="ui-action rounded-md border border-red/50 bg-red/10 font-medium hover:bg-red/20 disabled:opacity-50">
+                {t(busy ? "deleting" : confirmation.error ? "retryDelete" : "delete")}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

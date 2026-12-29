@@ -8,7 +8,7 @@ import * as api from "@/lib/runtime";
 import type { ModelConfig } from "@/lib/types";
 import { ModelConfigCard } from "./ModelConfigCard";
 import { ModelConfigForm } from "./ModelConfigForm";
-import { blankConfig, describeBlockedConfigs, normalizeConfig } from "./modelConfigShared";
+import { blankConfig, deletionDefault, describeBlockedConfigs, normalizeConfig } from "./modelConfigShared";
 
 const COLLAPSE_AT = 8; // Q9: no hard cap; fold beyond N cards（卡片化后单卡变矮，6→8）
 
@@ -26,6 +26,20 @@ export function ModelApiSettings() {
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const writing = useRef(false);
+  const [asking, setAsking] = useState<{ id: string; error?: string; blocked?: boolean } | null>(null);
+  const [uncertain, setUncertain] = useState(false);
+  const checkButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (uncertain && !busy) checkButton.current?.focus();
+  }, [uncertain, busy]);
+  const locked = busy || uncertain;
+  const edit = (id: string | null) => {
+    if (busy) return;
+    setAsking(null);
+    setEditing(id);
+  };
 
   // System-proxy switch (settings.json top-level `use_system_proxy`, default
   // on). Kept in this tab from the previous providers UI: the proxy is a
@@ -45,15 +59,26 @@ export function ModelApiSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const load = async () => {
+  const load = async (checking = false) => {
+    if (checking) setBusy(true);
     try {
       const r = await api.listModelConfigs();
-      setConfigs((r.configs ?? []).map(normalizeConfig));
+      if (!Array.isArray(r.configs) || r.ok === false) throw new Error("Invalid model list");
+      setConfigs(r.configs.map(normalizeConfig));
+      if (checking) {
+        setUncertain(false);
+        setNotice(null);
+        if (editing && editing !== "new" && !r.configs.some(c => c.id === editing)) setEditing(null);
+        g.reloadProviders();
+        g.reloadSessions();
+      }
       setDefaultConfig(r.default_config ?? "");
       setLoadError(null);
     } catch {
-      setLoadError(t("connError"));
+      if (!checking) setLoadError(t("connError"));
+      else setNotice({ kind: "error", text: t("checkFailed") });
     } finally {
+      if (checking) setBusy(false);
       setLoading(false);
     }
   };
@@ -66,20 +91,28 @@ export function ModelApiSettings() {
   }, [notice]);
 
   // PUT replaces the whole model_configs block, so always send every config.
-  // Re-list after success: the server is the source of truth (it may have
-  // re-assigned the default after a delete). Other pages (Agents dropdown,
-  // session creation) still read the legacy providers key — refresh it too.
-  const applyPut = async (next: ModelConfig[], dc: string, okText?: string): Promise<boolean> => {
+  // A lost response must not lead to another full replacement from stale state.
+  const applyPut = async (next: ModelConfig[], dc: string, okText: string, deleting?: string) => {
+    if (locked || writing.current) return;
+    writing.current = true;
     setBusy(true);
+    if (!deleting) setAsking(null);
+    setNotice(null);
     try {
       const r = await api.putModelConfigs(next, dc);
-      if (r?.ok !== false) {
-        await load();
+      if (r?.ok === true) {
+        // The PUT returns the normalized, masked list. Keep unrelated keyed forms mounted.
+        const saved = Array.isArray(r.configs) ? r.configs : next;
+        setConfigs(saved.map(normalizeConfig));
+        setDefaultConfig(r.default_config ?? dc);
+        setAsking(null);
+        if (deleting && editing === deleting) setEditing(null);
         g.reloadProviders();
         g.reloadSessions();
         if (okText) setNotice({ kind: "ok", text: okText });
-        return true;
+        return;
       }
+      if (r?.ok !== false) throw new Error("Unconfirmed model write");
       // 删不掉的原因要说清(设计 §2.5「列出示数」):守卫在 400 body 的
       // `references` 里给了被挡下的配置 + 引用它的 agent 名,摊成人话再上黄条
       // ——原来这里读的是后端从不发送的扁平 `refs`,所以原因一直没显示。
@@ -101,16 +134,17 @@ export function ModelApiSettings() {
         if (b.agents.length) return t("blockedByAgents", { config: b.name, agents });
         return t("blockedByDefault", { config: b.name });
       };
-      setNotice({
-        kind: "error",
-        text: blocked.length ? blocked.map(reason).join(" ") : r.error || t("saveFailed"),
-      });
+      const text = blocked.length ? blocked.map(reason).join(" ") : r.error || t("saveFailed");
+      if (deleting) setAsking({ id: deleting, error: text, blocked: blocked.length > 0 });
+      else setNotice({ kind: "error", text });
     } catch {
-      setNotice({ kind: "error", text: t("saveFailedConn") });
+      setAsking(null);
+      setUncertain(true);
+      setNotice({ kind: "error", text: t("writeUnknown") });
     } finally {
+      writing.current = false;
       setBusy(false);
     }
-    return false;
   };
 
   const onToggle = (cfg: ModelConfig) => {
@@ -122,23 +156,16 @@ export function ModelApiSettings() {
     void applyPut(configs, id, t("setAsDefault"));
   };
 
-  const onDelete = (id: string) => {
-    const cfg = configs.find((c) => c.id === id);
-    let dc = defaultConfig;
-    let okText = t("deleted", { name: cfg?.name || id });
-    // Removing the default: re-point the default at the first remaining
-    // enabled config in the same PUT (mirrors the backend fallback chain);
-    // if none remains, clear it and let the backend decide.
-    if (cfg && dc === id) {
-      dc = nextEnabledAfterRemoval(configs, id);
-      if (dc) okText += t("defaultSwitched", { name: configs.find((c) => c.id === dc)?.name ?? dc });
+  const nextDefault = asking ? deletionDefault(configs, defaultConfig, asking.id) : undefined;
+  const onDelete = (cfg: ModelConfig) => {
+    if (asking?.id !== cfg.id || asking.blocked || locked) return;
+    const changesDefault = defaultConfig === cfg.id;
+    if (changesDefault && !nextDefault) return;
+    let okText = t("deleted", { name: cfg.name || cfg.id });
+    if (changesDefault && nextDefault) {
+      okText += t("defaultSwitched", { name: nextDefault.name || nextDefault.id });
     }
-    void applyPut(
-      configs.filter((c) => c.id !== id),
-      dc,
-      okText,
-    );
-    if (editing === id) setEditing(null);
+    void applyPut(configs.filter(c => c.id !== cfg.id), nextDefault?.id ?? "", okText, cfg.id);
   };
 
   const onSaved = (saved: ModelConfig, latencyMs: number) => {
@@ -164,17 +191,18 @@ export function ModelApiSettings() {
     return (a.name || a.id).localeCompare(b.name || b.id);
   });
 
+  const formProps = { writeDisabled: locked || !!asking, onSaving: setBusy };
   const visible = showAll || editing === "new" ? sorted : sorted.slice(0, COLLAPSE_AT);
 
   return (
-    <div className="mx-auto max-w-3xl px-8 py-7">
-      <div className="flex items-center justify-between">
+    <div className="mx-auto max-w-3xl px-4 py-7 sm:px-8">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-semibold text-txt">{t("title")}</h2>
           <p className="mt-1 text-sm text-muted">{t("description")}</p>
         </div>
         <button
-          onClick={() => setEditing(editing === "new" ? null : "new")}
+          onClick={() => edit(editing === "new" ? null : "new")}
           disabled={busy}
           className="flex shrink-0 items-center gap-1.5 rounded-lg bg-violet px-3 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
@@ -187,11 +215,18 @@ export function ModelApiSettings() {
         // Yellow bar for refusals (reason text is built in applyPut from the
         // guard's `references`). Success notices share the slot and self-dismiss.
         <div
-          className={`selectable mt-4 rounded-md border px-3 py-2 text-xs ${
-            notice.kind === "ok" ? "border-green/40 bg-green/10 text-green" : "border-yellow/40 bg-yellow/10 text-yellow"
+          role={notice.kind === "ok" ? "status" : "alert"}
+          className={`selectable mt-4 rounded-md border px-3 py-2 text-body [overflow-wrap:anywhere] ${
+            notice.kind === "ok" ? "border-green/40 bg-green/10 text-green" : "border-yellow/40 bg-yellow/10 text-txt"
           }`}
         >
           {notice.text}
+          {uncertain && (
+            <button type="button" ref={checkButton} disabled={busy} className="ui-action ml-2 underline"
+              onClick={() => void load(true)}>
+              {t("checkList")}
+            </button>
+          )}
         </div>
       )}
 
@@ -204,11 +239,11 @@ export function ModelApiSettings() {
       ) : (
         <div
           className="mt-5 grid gap-3"
-          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(300px, 1fr))" }}
+          style={{ gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 300px), 1fr))" }}
         >
           {editing === "new" && (
             <div className="col-span-full">
-              <ModelConfigForm initial={blankConfig()} isNew onCancel={() => setEditing(null)} onSaved={onSaved} />
+              <ModelConfigForm {...formProps} initial={blankConfig()} isNew onCancel={() => edit(null)} onSaved={onSaved} />
             </div>
           )}
 
@@ -225,19 +260,27 @@ export function ModelApiSettings() {
               cfg={cfg}
               isDefault={cfg.id === defaultConfig}
               busy={busy}
+              writeDisabled={uncertain}
               open={editing === cfg.id}
-              onOpen={() => setEditing(cfg.id)}
-              onClose={() => setEditing(null)}
+              onOpen={() => edit(cfg.id)}
+              onClose={() => edit(null)}
               onToggle={() => onToggle(cfg)}
               onSetDefault={() => onSetDefault(cfg.id)}
-              onDelete={() => onDelete(cfg.id)}
+              confirmation={asking?.id === cfg.id ? { ...asking, next: nextDefault } : undefined}
+              onAsk={ask => {
+                if (locked) return;
+                setNotice(null);
+                setAsking(ask ? { id: cfg.id } : null);
+              }}
+              onDelete={() => onDelete(cfg)}
             >
               {editing === cfg.id && (
                 <ModelConfigForm
+                  {...formProps}
                   initial={cfg}
                   isNew={false}
                   embedded
-                  onCancel={() => setEditing(null)}
+                  onCancel={() => edit(null)}
                   onSaved={onSaved}
                 />
               )}
@@ -246,7 +289,8 @@ export function ModelApiSettings() {
 
           {/* 新建 tile：与 agents 页同一虚线语言；与顶部按钮开同一展开态 */}
           <button
-            onClick={() => setEditing(editing === "new" ? null : "new")}
+            onClick={() => edit(editing === "new" ? null : "new")}
+            disabled={busy}
             className="flex min-h-[110px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-line text-xs text-faint transition-colors hover:border-violet/50 hover:text-violet"
           >
             <Plus className="h-4 w-4" />
@@ -255,7 +299,8 @@ export function ModelApiSettings() {
 
           {sorted.length > COLLAPSE_AT && editing !== "new" && (
             <button
-              onClick={() => setShowAll((v) => !v)}
+              disabled={busy}
+              onClick={() => { setAsking(null); setShowAll((v) => !v); }}
               className="col-span-full rounded-xl border border-line py-2 text-xs text-muted transition-colors hover:text-txt"
             >
               {showAll ? t("collapse") : t("showAll", { count: sorted.length })}
@@ -283,11 +328,6 @@ export function ModelApiSettings() {
       </div>
     </div>
   );
-
-  function nextEnabledAfterRemoval(list: ModelConfig[], removedId: string): string {
-    const first = list.find((c) => c.id !== removedId && c.enabled);
-    return first?.id ?? "";
-  }
 
   async function onToggleSysProxy(next: boolean) {
     const prev = useSysProxy;

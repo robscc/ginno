@@ -89,6 +89,8 @@ import { AppReference } from "./mcpApps/SessionAppTabs";
 import { pageReference } from "./mcpApps/pageReference";
 import { useMcpAppPreview, useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
+import { createPortal } from "react-dom";
+import { SessionActions } from "./SessionActions";
 import { DistillMenu } from "./DistillMenu";
 import { DelegatedGuideDialog, type SessionGuidance } from "./delegated/DelegatedGuideDialog";
 import { DelegatedQuoteChips } from "./delegated/DelegatedQuoteChips";
@@ -99,6 +101,8 @@ const EMPTY_TRANSCRIPT: ChatMsg[] = [];
 export function ChatStream({
   session,
   sessionApps,
+  actionsHost,
+  sessionUsage,
   onUsageChange,
   onContextChange,
   onOpenGoal,
@@ -111,6 +115,8 @@ export function ChatStream({
 }: {
   session: SessionMeta | null;
   sessionApps?: boolean;
+  actionsHost?: HTMLDivElement | null;
+  sessionUsage?: SessionUsage | null;
   onUsageChange?: (u: SessionUsage) => void;
   onContextChange?: (c: ContextState) => void;
   onOpenGoal?: () => void;
@@ -694,6 +700,9 @@ export function ChatStream({
     />
   );
 
+  const canUseActions = !docked && !currentApp && !delegated?.surface.target
+    && session?.type !== "subagent" && !hideDel && !isChannel;
+
   // 渠道会话的模型 chip：Composer 被只读状态条替换后，chip 移入状态条
   // （热切语义不变——下一次 LLM 调用生效）。
   const channelModelChip = (
@@ -761,10 +770,12 @@ export function ChatStream({
       {session.type !== "subagent" && onOpenSessionWork && (
         <SessionProgress key={`progress-${session.id}`} session={session} onOpen={onOpenSessionWork} />
       )}
-      {/* V2 P1-2 「沉淀为…」: turn this session into a reusable skill / KB card
-          / workflow. Kept out of the subagent and delegation (read-only) views
-          ——渠道会话同属只读家族。 */}
-      {!docked && !currentApp && session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
+      {actionsHost && createPortal(
+        <SessionActions key={session.id} sessionId={session.id} usage={sessionUsage} busy={distillBusy}
+          access={!!(canUseActions && localRoot)} onDistill={canUseActions ? pickDistill : undefined} />, actionsHost,
+      )}
+      {/* Team streams have no workspace header. */}
+      {!sessionApps && canUseActions && (
         <div className={`${CHAT_COL} mb-1 flex shrink-0 flex-wrap justify-end`}>
           {localRoot && <ComputerAccessLink sid={session.id} />}
           {localRoot && <BrowserAccessLink sid={session.id} />}

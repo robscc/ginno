@@ -88,6 +88,8 @@ export function ModelConfigForm({
   initial,
   isNew,
   embedded = false,
+  writeDisabled,
+  onSaving,
   onCancel,
   onSaved,
 }: {
@@ -96,6 +98,8 @@ export function ModelConfigForm({
   // 卡片化（2026-10-17）：嵌入展开卡的编辑体不带自己的边框/内边距——外框由
   // ModelConfigCard 提供，避免卡中卡。
   embedded?: boolean;
+  writeDisabled?: boolean;
+  onSaving?: (saving: boolean) => void;
   onCancel: () => void;
   onSaved: (cfg: ModelConfig, latencyMs: number) => void;
 }) {
@@ -291,7 +295,7 @@ export function ModelConfigForm({
   // Q4: verify against the DRAFT (no save-then-verify dance); a pass is
   // already persisted server-side and the response carries the saved record.
   const submit = async () => {
-    if (checking || savedOk != null) return; // 防重复提交（按钮已禁用，双保险）
+    if (writeDisabled || checking || savedOk != null) return; // 防重复提交（按钮已禁用，双保险）
     setError(null);
     if (!validateExtraBody()) return; // 行内红框已提示，不进全局 bar
     const invalid = validate();
@@ -300,6 +304,8 @@ export function ModelConfigForm({
       return;
     }
     setChecking(true);
+    onSaving?.(true);
+    let persisted = false;
     try {
       const body = {
         ...draft,
@@ -312,13 +318,18 @@ export function ModelConfigForm({
         // 行内绿条先亮 ~0.9s 再交给父组件收起表单（父级还有自己的顶部
         // notice）；期间按钮保持禁用，防止绿条窗口内二次提交。
         setSavedOk(r.latency_ms ?? null);
-        window.setTimeout(() => onSaved(r.config, r.latency_ms), 900);
+        persisted = true;
+        window.setTimeout(() => {
+          onSaved(r.config, r.latency_ms);
+          onSaving?.(false);
+        }, 900);
         return;
       }
       setError(r.error || t("verifyUnknownError"));
     } catch {
       setError(t("connError"));
     } finally {
+      if (!persisted) onSaving?.(false);
       setChecking(false);
     }
   };
@@ -948,7 +959,7 @@ export function ModelConfigForm({
         </button>
         <button
           onClick={() => void submit()}
-          disabled={checking || savedOk != null}
+          disabled={writeDisabled || checking || savedOk != null}
           className="inline-flex items-center gap-1.5 rounded-lg bg-violet px-4 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
         >
           {checking && <Loader2 className="h-3.5 w-3.5 animate-spin" />}

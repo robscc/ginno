@@ -2,7 +2,8 @@
 
 import { useTranslations } from "next-intl";
 import { BotOff, Check, ChevronDown, CircleAlert, Hourglass, ListX, Square, SquareMinus, Trash2 } from "lucide-react";
-import { useId, useState } from "react";
+import { memo, useId, useState } from "react";
+import { splitSidebarTitle } from "./sidebarSessions";
 import styles from "./SidebarSessionRow.module.css";
 import { SessionActivityIndicator } from "./SessionActivityIndicator";
 import { RowFanMenu } from "@/components/shell/RowFanMenu";
@@ -115,10 +116,24 @@ export interface SidebarSessionRowProps {
   renderRunRow: (r: WorkflowRun, depth: number) => React.ReactNode;
 }
 
-/**
- * 侧栏会话行（含子会话递归树）。原先是 AppShell 里的 renderSessionRow 闭包，
- * 抽成组件只是为了收窄壳文件；DOM/类名/事件与闭包版逐字一致。
- */
+const SessionTitle = memo(function SessionTitle({ title, task }: { title: string; task: boolean }) {
+  const parts = splitSidebarTitle(title);
+  return (
+    <span className={`${styles.taskTitle} relative min-w-0 truncate ${task ? "block text-[13px] leading-5 text-txt" : ""}`} title={title}>
+      {parts ? (
+        <>
+          <span className="sr-only">{title}</span>
+          <span aria-hidden className={styles.splitTitle}>
+            <span className={styles.prefix}>{parts[0]}</span>
+            <span className={styles.suffix} data-sidebar-title-end>{parts[1]}</span>
+          </span>
+        </>
+      ) : title}
+    </span>
+  );
+});
+
+/** 侧栏会话行，含子会话递归树。 */
 export function SidebarSessionRow(props: SidebarSessionRowProps) {
   const {
     s,
@@ -356,7 +371,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
               )}
               {isTask ? (
                 <span className="min-w-0 flex-1">
-                  <span className={`${styles.taskTitle} block truncate text-[13px] leading-5 text-txt`} title={taskTitle}>{taskTitle}</span>
+                  <SessionTitle title={taskTitle} task />
                   <span className={`${styles.details} flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted`}>
                     {s.subagent?.mode === "fork" && (
                       <span className="truncate text-violet" title={subT("forkTitle")}>{subT("forkBadge")}</span>
@@ -372,7 +387,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                     <span className={`${styles.time} ml-auto shrink-0 tabular-nums`}>{time}</span>
                   </span>
                 </span>
-              ) : <span className={`${styles.taskTitle} min-w-0 truncate`}>{taskTitle}</span>}
+              ) : <SessionTitle title={taskTitle} task={false} />}
               {/* label chips：标题右、靠右收敛之前；最多 2 个 + "+N" 折叠，
                   hover title 展示全量；子会话行不渲染；无标签不占位。 */}
               {!isTask && (s.labels?.length ?? 0) > 0 && (

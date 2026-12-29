@@ -4,6 +4,7 @@ import { memo, useMemo } from "react";
 import { useTranslations } from "next-intl";
 import type { SessionMeta } from "@/lib/types";
 import { ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { sidebarEmptyState } from "./sidebarSessions";
 import { AgentIcon } from "@/components/icons";
 import { agentHex } from "@/lib/theme";
 import type { AgentConfig } from "@/lib/types";
@@ -46,10 +47,14 @@ export interface SidebarSessionListProps {
   ) => React.ReactNode;
   ready: boolean;
   sessionsCount: number;
-  sortedCount: number;
+  visibleCount: number;
+  hasQuery: boolean;
+  agentFilter: string | null;
+  onClearKeyword: () => void;
+  onClearAgent: () => void;
   sessionError: string | null;
   onOpenSessionError: () => void;
-  /** 已归档区插槽：DOM 上位于分组之后、空态之前（与原先一致）。 */
+  /** 已归档区插槽：DOM 上位于分组之后。 */
   children?: React.ReactNode;
 }
 
@@ -75,17 +80,34 @@ function SidebarSessionListImpl({
   renderSessionRow,
   ready,
   sessionsCount,
-  sortedCount,
+  visibleCount,
+  hasQuery,
+  agentFilter,
+  onClearKeyword,
+  onClearAgent,
   sessionError,
   onOpenSessionError,
   children,
 }: SidebarSessionListProps) {
   const t = useTranslations("shell");
+  const empty = sidebarEmptyState(sessionsCount, hasQuery, agentFilter);
   // 组头按 agentId 查角色（原为每组 agents.find 线性扫描）。agents 很少变，
   // 用 Map 把 O(组数×角色数) 降到 O(组数)。
   const agentById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   return (
     <>
+      {ready && !sessionError && visibleCount === 0 && (
+        <div className="px-2.5 py-2 text-body text-muted" data-sidebar-empty={empty}>
+          <div role="status">
+            {t(`empty.${empty}`)}
+            {empty === "noSessions" && <div>{t("empty.noSessionsHint")}</div>}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {hasQuery && <button className="ui-action text-violet hover:bg-card2" onClick={onClearKeyword}>{t("filter.clear")}</button>}
+            {agentFilter && <button className="ui-action text-violet hover:bg-card2" onClick={onClearAgent}>{t("filter.clearAgent")}</button>}
+          </div>
+        </div>
+      )}
       {/* sessions grouped by activity day（置顶组在最上） */}
       {pinnedSessions.length > 0 && (
         <div className="mb-1">
@@ -189,22 +211,6 @@ function SidebarSessionListImpl({
           ))}
         </div>
       )}
-      {ready && sessionsCount === 0 && (
-        <div className="px-2.5 py-2 text-xs leading-relaxed text-faint">
-          {t("empty.noSessions")}
-          <br />
-          {t("empty.noSessionsHint")}
-        </div>
-      )}
-      {/* C+ 方案③：有会话但当前筛选下为空——独立兜底文案，避免误以为没有会话 */}
-      {ready && sessionsCount > 0 && sortedCount === 0 && (
-        <div className="px-2.5 py-2 text-xs leading-relaxed text-faint">
-          {t("empty.filtered")}
-          <br />
-          {t("empty.filteredHint")}
-        </div>
-      )}
-
       {sessionError && (
         <button
           onClick={onOpenSessionError}

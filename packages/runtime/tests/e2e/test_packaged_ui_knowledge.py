@@ -221,6 +221,7 @@ def test_distill_reopens_the_same_reviewed_raw_draft(knowledge_app):
     wait_for_session_socket(page, sid, require_turn_state=True)
 
     def distill():
+        page.get_by_role("button", name="Session actions", exact=True).press("Enter")
         page.get_by_role('button', name='Distill to…', exact=True).click()
         with page.expect_response(lambda response: response.url.endswith('/distill')) as receipt:
             page.get_by_role('button', name=re.compile('^Save as a raw draft')).click()

@@ -89,8 +89,14 @@ def test_long_session_title_and_touch_targets(app, tmp_path):
     header = page.locator("[data-session-topbar]")
     expect(header.locator("h1")).to_have_text(title)
     trace = header.get_by_role("button", name=f"#{sid[:8]}", exact=True)
+    actions = header.get_by_role("button", name="Session actions")
+    expect(trace).to_have_count(0)
+    actions.press("Enter")
     expect(trace).to_be_visible()
     assert sid in trace.get_attribute("title")
+    trace.press("Escape")
+    expect(actions).to_be_focused()
+    expect(trace).to_have_count(0)
     expect(header.get_by_test_id("context-activity-button")).to_be_visible()
     box = header.bounding_box()
     assert box and box["width"] >= 560 and box["height"] <= 50, box
@@ -112,6 +118,11 @@ def test_long_session_title_and_touch_targets(app, tmp_path):
         sizes = buttons.evaluate_all("buttons => buttons.map(el => {const r=el.getBoundingClientRect(); return [r.width,r.height]})")
         assert sizes and all(min(size) >= 44 for size in sizes), sizes
         assert bar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        bar.get_by_role("button", name="Session actions", exact=True).tap()
+        for label in ("Computer use (experimental)", "Browser access", "Distill to…"):
+            action = bar.get_by_role("button", name=label, exact=True)
+            action.tap(trial=True)
+            assert min(action.bounding_box()[axis] for axis in ("width", "height")) >= 44
     finally:
         touch.close()
 
@@ -182,6 +193,29 @@ def test_resize_collapse_focus_and_expand_workspace(app):
     expect(toggle).to_be_focused()
 
 
+def test_keyboard_leaving_details_drawer_reveals_chat_target(app):
+    page, port, sid = app
+    _set_width(page, 900, 600)
+    open_session(page, port, sid)
+    draft = page.locator(f'[data-chat-session="{sid}"] [data-chat-composer] textarea')
+    draft.fill("Do not send this draft")
+    details = page.locator(_DETAILS)
+    page.get_by_role("button", name="Toggle details panel").click()
+    expect(details.get_by_role("button", name="Collapse panel")).to_be_focused()
+    for _ in range(18):
+        page.keyboard.press("Shift+Tab")
+        if page.locator(f"{_CHAT} :focus").count():
+            break
+    active = page.locator(f"{_CHAT} :focus")
+    expect(active).to_have_count(1)
+    expect(details).to_be_hidden(timeout=1500)
+    assert active.evaluate("""node => {
+      const r = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
+    }""")
+    expect(draft).to_have_value("Do not send this draft")
+
+
 def test_narrow_details_and_settings_use_the_full_content_width(app):
     page, port, sid = app
     _set_width(page, 390, 720)
@@ -229,3 +263,112 @@ def test_activity_counts_fit_in_the_compact_tab_strip(app):
     assert badge.evaluate("el => el.scrollWidth === el.clientWidth")
     expect(details.get_by_role("button", name="More panels")).to_be_visible()
     assert details.locator(":scope > div").first.evaluate("el => el.scrollWidth === el.clientWidth")
+
+
+def test_empty_chat_restores_tools_and_details_without_losing_draft(app):
+    page, port, sid = app
+    _set_width(page, 1280, 820)
+    open_session(page, port, sid)
+    header = page.locator("[data-session-topbar]")
+    # The home composer is also present during the route transition.
+    draft = page.locator(f'[data-chat-session="{sid}"] [data-chat-composer] textarea')
+    draft.fill("Keep this while opening tools")
+    expect(draft).to_have_value("Keep this while opening tools")
+    details = page.locator(_DETAILS)
+    expect(details).to_be_hidden()
+    assert page.evaluate("localStorage.getItem('ginno-right-panel')") is None
+    expect(page.get_by_role("navigation", name="Session tabs")).to_have_count(0)
+    header.get_by_role("button", name="Open app").press("Enter")
+    dialog = page.get_by_role("dialog", name="Open app")
+    expect(dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    actions = header.get_by_role("button", name="Session actions")
+    access = page.get_by_role("button", name="Browser access", exact=True)
+    expect(access).to_have_count(0)
+    actions.press("Enter")
+    expect(header.get_by_role("button", name="Computer use (experimental)")).to_be_visible()
+    expect(header.get_by_role("button", name="Distill to…")).to_be_visible()
+    access.press("Enter")
+    expect(actions).to_have_attribute("aria-expanded", "false")
+    heading = page.get_by_role("heading", name="Browser access", exact=True)
+    expect(heading).to_be_focused()
+    heading.press("Escape")
+    expect(actions).to_be_focused()
+    expect(draft).to_have_value("Keep this while opening tools")
+    toggle = page.get_by_role("button", name="Toggle details panel")
+    toggle.press("Enter")
+    expect(details).to_have_css("width", "380px")
+    for width in (1031, 1032, 1179):
+        _set_width(page, width)
+        expect(details).to_be_hidden()
+        assert page.locator(_CHAT).bounding_box()["width"] >= 560
+    toggle.press("Enter")
+    expect(details).to_be_visible()
+    details.get_by_role("button", name="Collapse panel").press("Escape")
+    expect(details).to_be_hidden()
+    for width in (1180, 1280):
+        _set_width(page, width)
+        expect(details).to_be_visible()
+        assert page.locator(_CHAT).bounding_box()["width"] >= 560
+    expect(draft).to_have_value("Keep this while opening tools")
+    page.reload()
+    expect(details).to_have_css("width", "380px")
+    toggle.click()
+    expect(details).to_be_hidden()
+    assert page.evaluate("JSON.parse(localStorage.getItem('ginno-right-panel')).open") is False
+
+
+def test_pending_permission_keeps_computer_stop_visible(app):
+    page, port, sid = app
+    commands = []
+
+    def computer(route):
+        command = route.request.post_data_json["command"]
+        commands.append(command)
+        if command == "status":
+            route.fulfill(json={"stage": "executing", "generation": "fake", "backend": "native"})
+        else:
+            route.fulfill(json={"stage": "off"})
+
+    page.route("**/api/sessions/*/computer-use", computer)
+    _set_width(page, 390, 844)
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    actions = page.get_by_role("button", name="Session actions", exact=True)
+    actions.click()
+    assert commands == []
+    page.get_by_role("button", name="Computer use (experimental)", exact=True).click()
+    stop = page.get_by_role("button", name="Stop and revoke", exact=True)
+    expect(stop).to_be_visible()
+    send_frame(page, sid, "turn.start", turn_id="permission-test", agent_id="dev")
+    send_frame(page, sid, "permission.request", tool="layout-permission", args={})
+    expect(page.get_by_text("layout-permission", exact=True)).to_be_visible()
+    expect(actions).to_have_attribute("aria-expanded", "false")
+    expect(stop).to_be_in_viewport()
+    stop.click()
+    expect(stop).to_have_count(0)
+    assert [command for command in commands if command != "status"] == ["stop"]
+    expect(page.get_by_text("layout-permission", exact=True)).to_be_visible()
+
+
+def test_artifacts_follow_content_until_explicit_collapse(app, tmp_path):
+    from ginno_runtime import artifacts
+
+    page, port, sid = app
+    _set_width(page, 1280, 820)
+    source = tmp_path / "layout.md"
+    source.write_text("# Layout fixture")
+    artifacts.add_artifact("default", "file", source.name, str(source), sid)
+    open_session(page, port, sid)
+    row = page.locator("[data-artifact-row]").filter(has_text=source.name)
+    expect(row).to_be_visible()
+    assert page.evaluate("localStorage.getItem('ginno-right-panel')") is None
+    page.get_by_role("button", name="Collapse panel", exact=True).click()
+    expect(row).to_be_hidden()
+    with page.expect_response(lambda response: f"/artifacts?project_slug=default&session_id={sid}" in response.url):
+        open_session(page, port, sid)
+    expect(page.get_by_role("button", name="Toggle details panel")).to_have_attribute("aria-expanded", "false")
+    page.get_by_role("button", name="Expand right panel", exact=True).press("Enter")
+    expect(row).to_be_visible()

@@ -190,6 +190,9 @@ def app(tmp_path):
 
 
 def _open_code_tab(page) -> None:
+    toggle = page.locator('button[aria-controls="workspace-details"][aria-expanded]')
+    if toggle.get_attribute("aria-expanded") == "false":
+        toggle.click()
     page.get_by_role("tab", name=CODE_TAB_LABEL, exact=False).first.click()
 
 

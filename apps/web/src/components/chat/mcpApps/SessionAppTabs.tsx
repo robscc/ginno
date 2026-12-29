@@ -11,10 +11,32 @@ import { appKey, isLocalDiagram, localDiagram, tabLabel } from "./workspace";
 import { pageReference, referenceLabels, targetPage } from "./pageReference";
 import { useMcpToolsWithUi } from "./useMcpToolsWithUi";
 
-const control = "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-xs text-muted hover:bg-card2 hover:text-txt aria-pressed:bg-violet/10 aria-pressed:text-violet";
+const control = "[@media(pointer:coarse)]:min-h-ui-touch [@media(pointer:coarse)]:min-w-ui-touch inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-xs text-muted hover:bg-card2 hover:text-txt aria-pressed:bg-violet/10 aria-pressed:text-violet";
 const item = "flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-card2";
 
+/** Empty workspaces use only the header launcher. Keep the picker outside
+ * the tab list so its dialog can finish opening the first tab. */
+export function SessionAppLauncher({ compact }: { compact: boolean }) {
+  const preview = useMcpAppPreview();
+  const t = useTranslations("chat.mcpApp");
+  const [picker, setPicker] = useState(false);
+  if (!preview?.sessionId || preview.workspace.tabs.length) return null;
+  return <>
+    <button type="button" aria-label={t("add")} aria-haspopup="dialog" title={t("add")}
+      className="ui-action-icon flex h-8 items-center justify-center gap-1 rounded-lg px-1.5 text-xs text-muted hover:bg-card hover:text-txt"
+      onClick={() => setPicker(true)}>
+      <Puzzle size={16} />{!compact && <span>{t("add")}</span>}
+    </button>
+    {picker && <AppPicker dismiss={() => setPicker(false)} />}
+  </>;
+}
+
 export function SessionAppTabs() {
+  const preview = useMcpAppPreview();
+  return preview?.workspace.tabs.length ? <OpenTabs /> : null;
+}
+
+function OpenTabs() {
   const preview = useMcpAppPreview();
   const t = useTranslations("chat.mcpApp");
   const catalog = useMcpToolsWithUi();
@@ -46,7 +68,7 @@ export function SessionAppTabs() {
               onDragStart={e => { drag.current = key; e.dataTransfer.setData("text/plain", title); }}
               onDragOver={e => { if (drag.current) e.preventDefault(); }} onDragEnd={() => { drag.current = undefined; }}
               onDrop={e => { e.preventDefault(); if (drag.current) arrange(drag.current, key); drag.current = undefined; }}>
-              <button type="button" className="flex h-7 items-center gap-1.5 pl-2 text-xs" title={hint} aria-pressed={active}
+              <button type="button" className="flex h-7 items-center gap-1.5 pl-2 text-xs [@media(pointer:coarse)]:min-h-ui-touch" title={hint} aria-pressed={active}
                 onKeyDown={e => {
                   if (!e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
                   e.preventDefault();
@@ -65,7 +87,7 @@ export function SessionAppTabs() {
           );
         })}
       </div>
-      <button type="button" aria-label={t("add")} title={t("add")} className={control} onClick={() => setPicker(true)}><Plus size={16} /></button>
+      <button type="button" aria-label={t("add")} aria-haspopup="dialog" title={t("add")} className={control} onClick={() => setPicker(true)}><Plus size={16} /></button>
       {picker && <AppPicker dismiss={() => setPicker(false)} />}
     </nav>
   );

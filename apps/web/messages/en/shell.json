@@ -77,15 +77,17 @@
       "showMore": "Show {count} more"
     },
     "filter": {
-      "clear": "Clear filter",
+      "clear": "Clear keyword",
+      "clearAgent": "Clear agent filter",
       "showOnly": "Show only {name}'s sessions",
       "filterSessions": "Filter sessions (title / initials)"
     },
     "empty": {
       "noSessions": "No sessions yet.",
       "noSessionsHint": "Click \"New session\" or press ⌘N to start your first conversation.",
-      "filtered": "No sessions for this Agent.",
-      "filteredHint": "Click the highlighted filter chip again to clear the filter."
+      "keyword": "No sessions match this keyword.",
+      "agent": "No sessions for this agent.",
+      "combined": "No sessions match this keyword for the selected agent."
     },
     "session": {
       "untitled": "Untitled",

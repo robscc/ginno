@@ -14,7 +14,7 @@ import type { SynthesisCaseSummary } from "./runtime";
 import { loadNotifyPrefs } from "./notifyPrefs";
 import { createScopedSkillsLoader, type ChatSkillScope } from "./chatSkillScope";
 import type { AgentConfig, Artifact, ArtifactPatch, Goal, GoalStatus, Plan, Providers, SessionMeta, SkillSummary, SubagentSpawnEvent, SubagentStatusEvent, Team, WorkflowDef, WorkflowRun } from "./types";
-import { useRightPanel, type RightTab } from "./store/useRightPanel";
+import { panelOpenForContent, useRightPanel, type RightTab } from "./store/useRightPanel";
 import {
   useCodePanel,
   type CodeOpenRequest,
@@ -314,7 +314,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     rightTab,
     artifactsFollow,
     flashArtifactIds,
-    rightPanelOpen,
+    openPreference,
     rightPanelOpenRequest,
     rightPanelWidth,
     rightPanelWidthByTab,
@@ -433,6 +433,9 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     removeArtifact,
     patchArtifact,
   } = artifactApi;
+
+  const rightPanelOpen = panelOpenForContent(openPreference, rightTab,
+    artifacts.some(item => !activeSessionId || !item.session_id || item.session_id === activeSessionId));
 
   const setRightTab = useCallback(
     (tab: RightTab, opts?: { manual?: boolean }) => {

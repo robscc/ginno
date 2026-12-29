@@ -31,3 +31,28 @@
     opacity: 1;
   }
 }
+
+.splitTitle {
+  display: flex;
+  white-space: pre;
+}
+
+.prefix {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.suffix {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.row button:focus-visible .splitTitle,
+.row button:focus-visible .prefix,
+.row button:focus-visible .suffix {
+  display: inline;
+  white-space: normal;
+}

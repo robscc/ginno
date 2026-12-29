@@ -13,10 +13,12 @@ export type DistillKind = "skill" | "kb" | "workflow";
 
 export function DistillMenu({
   busy,
+  inline = false,
   onPick,
 }: {
   /** A distill/create request is in flight (button + rows disabled). */
   busy: boolean;
+  inline?: boolean;
   onPick: (kind: DistillKind) => void;
 }) {
   const tc = useTranslations("chat");
@@ -28,8 +30,9 @@ export function DistillMenu({
   };
 
   return (
-    <div className="relative shrink-0">
+    <div className={inline ? "my-1 [&>button]:min-h-ui-control [@media(pointer:coarse)]:[&>button]:min-h-ui-touch" : "relative shrink-0"}>
       <button
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         disabled={busy}
         title={tc("distill.title")}
@@ -45,8 +48,8 @@ export function DistillMenu({
       </button>
       {open && (
         <>
-          <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 z-50 mt-1.5 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg border border-line bg-card py-1 shadow-xl">
+          {!inline && <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />}
+          <div className={inline ? "py-1 [@media(pointer:coarse)]:[&>button]:min-h-ui-touch" : "absolute right-0 z-50 mt-1.5 w-64 max-w-[min(16rem,calc(100vw-2rem))] rounded-lg border border-line bg-card py-1 shadow-xl"}>
             <button
               onClick={() => pick("skill")}
               className="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-card2"
