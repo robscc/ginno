@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Count working-tree files and LF bytes, including untracked sources."""
+
+import json
+import os
+import stat
+import sys
+import tempfile
+
+GROUPS = (
+    ("runtime src (py)", "packages/runtime/src", (".py",)),
+    ("runtime tests (py)", "packages/runtime/tests", (".py",)),
+    ("web src (ts/tsx)", "apps/web/src", (".ts", ".tsx")),
+    ("desktop (rs)", "apps/desktop/src", (".rs",)),
+    ("mod-broker (rs)", "crates/mod-broker/src", (".rs",)),
+    ("mod-runner", "packages/mod-runner", (".mjs", ".ts")),
+    ("extension", "packages/extension", (".js", ".py")),
+    ("scripts", "scripts", (".py", ".sh")),
+)
+SKIP = {"node_modules", ".venv", "__pycache__", "dist", "build", "out",
+        "target", ".next", "coverage", ".turbo", ".git"}
+CACHE = ".build-cache/loc-v1.json"
+
+
+def sources(folder, suffixes):
+    if os.path.islink(folder) or not os.path.isdir(folder):
+        return
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.name in SKIP:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                yield from sources(entry.path, suffixes)
+            elif entry.name.endswith(suffixes):
+                yield entry
+
+
+def count(entry, previous):
+    info = entry.stat(follow_symlinks=False)
+    if not stat.S_ISREG(info.st_mode):
+        return None
+    # ctime catches in-place edits that restore mtime. Inode catches replacements.
+    stamp = [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+    if (isinstance(previous, list) and previous[:-1] == stamp
+            and type(previous[-1]) is int and 0 <= previous[-1] <= info.st_size):
+        return previous
+    with open(entry.path, "rb") as src:
+        lines = sum(chunk.count(b"\n") for chunk in iter(lambda: src.read(262144), b""))
+    return stamp + [lines]
+
+
+def save_cache(rows):
+    folder = os.path.dirname(CACHE)
+    os.makedirs(folder, exist_ok=True)
+    # Concurrent invocations must never see a partially written index.
+    tmp = tempfile.NamedTemporaryFile(dir=folder, delete=False)
+    try:
+        with tmp:
+            tmp.write(json.dumps(rows, separators=(",", ":")).encode())
+        os.replace(tmp.name, CACHE)
+    finally:
+        if os.path.exists(tmp.name):
+            os.unlink(tmp.name)
+
+
+def main():
+    old = {}
+    if "--fresh" not in sys.argv:
+        try:
+            with open(CACHE, "rb") as src:
+                cached = json.load(src)
+            if isinstance(cached, dict):
+                old = cached
+        except (OSError, ValueError):
+            pass
+    rows = {}
+    total_files = total_lines = 0
+    fmt = "%-26s %8s %12s"
+    print(fmt % ("tree", "files", "lines"))
+    for label, folder, suffixes in GROUPS:
+        files = lines = 0
+        for entry in sources(folder, suffixes):
+            try:
+                row = count(entry, old.get(entry.path))
+            except FileNotFoundError:
+                continue  # removed between enumeration and read
+            if row is not None:
+                rows[entry.path] = row
+                files += 1
+                lines += row[-1]
+        print(fmt % (label, files, lines))
+        total_files += files
+        total_lines += lines
+    print("──────         ────── ────────")
+    print(fmt % ("total", total_files, total_lines))
+    if rows != old:
+        try:
+            save_cache(rows)
+        except OSError:
+            pass  # a read-only checkout can still print the full report
+
+
+if __name__ == "__main__":
+    main()
