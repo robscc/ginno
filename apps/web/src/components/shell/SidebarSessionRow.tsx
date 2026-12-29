@@ -121,13 +121,11 @@ const SessionTitle = memo(function SessionTitle({ title, task }: { title: string
   return (
     <span className={`${styles.taskTitle} relative min-w-0 truncate ${task ? "block text-[13px] leading-5 text-txt" : ""}`} title={title}>
       {parts ? (
-        <>
-          <span className="sr-only">{title}</span>
-          <span aria-hidden className={styles.splitTitle}>
-            <span className={styles.prefix}>{parts[0]}</span>
-            <span className={styles.suffix} data-sidebar-title-end>{parts[1]}</span>
-          </span>
-        </>
+        // Keep the accessible name contiguous without duplicating the DOM text.
+        <span role="group" aria-label={title} className={styles.splitTitle}>
+          <span aria-hidden className={styles.prefix}>{parts[0]}</span>
+          <span aria-hidden className={styles.suffix} data-sidebar-title-end>{parts[1]}</span>
+        </span>
       ) : title}
     </span>
   );
