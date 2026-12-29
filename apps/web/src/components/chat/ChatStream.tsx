@@ -574,7 +574,7 @@ export function ChatStream({
   }, [sessionId, sourceMessages]);
   const appInput = useAppComposer(currentApp, textareaRef, {
     draft: !!(input || attachments.length || fileAttachments.length),
-    reveal: !!(docked || g.composerInsert || g.composerDragOver || composerHint || imagesReading),
+    reveal: !!(g.composerInsert || g.composerDragOver || composerHint || imagesReading),
     parked: parked || !!compaction || !!proposeResult || goal?.status === "blocked" || !!(attachments.length || fileAttachments.length || steerItems.length),
     running, stop: stopTurn,
   });
@@ -921,13 +921,15 @@ export function ChatStream({
             <CompactionProgress key={`${session.id}:${compaction.startedAtMs ?? "active"}`}
               activity={compaction} connected={wsStatus === "live"} />
           )}
-          <div key="composer-session" hidden={appInput.hidden}>
-              {currentApp?.activityTurn && (
+          {/* An app can hide its normal input and activity row while an
+              interrupt stays actionable. Keep the same answer editor mounted. */}
+          <div key="composer-session" hidden={appInput.hidden && !docked}>
+              {currentApp?.activityTurn && !appInput.hidden && (
                 <AppTurnLine key={currentApp.activityTurn.turnId} {...currentApp.activityTurn}
                   rows={sourceMessages} liveId={liveId} parked={parked} offline={wsStatus !== "live"} />
               )}
-              {currentApp && !docked && <div className="flex min-w-0 items-center gap-1 px-1 pt-1">
-                {attachApp && <AppReference />}
+              {currentApp && !appInput.hidden && <div className="flex min-w-0 items-center gap-1 px-1 pt-1">
+                {attachApp && !docked && <AppReference />}
                 <HideAppInput state={appInput} />
               </div>}
               {/* 运行中侧问卡片（side-question-design.md §6）：独立于 transcript，
