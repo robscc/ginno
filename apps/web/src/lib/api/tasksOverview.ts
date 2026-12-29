@@ -26,6 +26,8 @@ export interface TaskHandle {
   /** 三态分类（服务端真源判定；normalizeTasksOverview 恒赋值；手写句柄
    * 字面量可省略——读取走 phaseOf()，缺省按 running 处理）。 */
   phase?: TaskPhase;
+  /** Supplied for parked turns only. Older runtimes only provide phase. */
+  waiting_kind?: "user_question" | "permission_request" | "version_propose" | "unknown";
   /** turn/goal = session id；schedule/plan/run/delegation = 各域自己的 id。 */
   id: string;
   title: string;
@@ -38,7 +40,7 @@ export interface TaskHandle {
   /** schedule 专用：下次触发的 epoch 秒（2026-11-21 契约修订：后端
    * next_run_at 本就是数字，前端格式化为本地语言/时区展示，不再收字符串）。 */
   next_fire_at?: number;
-  /** false = 按钮置灰 + tooltip 显示 stop_hint（如 parked ask_user 拒停）。 */
+  /** 不可停止的待处理会话只提供跳转操作。 */
   stoppable?: boolean;
   /** stoppable=false 时的原因说明。 */
   stop_hint?: string;

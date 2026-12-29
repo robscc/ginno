@@ -67,6 +67,10 @@ def test_question_parks_then_resumes_with_the_chosen_option(create_session, ws_c
         conv.respond_answer("本仓库 .claude/skills", option_index=1)
         rest = conv.recv_until("message.end", "error")
         assert not events_of(rest, "error")
+        # A history refresh can race the resumed stream. Its assistant row
+        # belongs to the original human turn, even across execution IDs.
+        assert q["turn_id"] == events_of(first, "turn.start")[0]["turn_id"]
+        assert events_of(rest, "message.end")[0]["turn_id"] == q["turn_id"]
 
     out = _result_of(rest)
     assert out["ok"] is True and out["skipped"] is False

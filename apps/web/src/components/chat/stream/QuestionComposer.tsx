@@ -111,7 +111,7 @@ export function QuestionComposer({ sid, block, drafts, live, onAnswer, original,
     : multi ? (last ? t("review") : t("next")) : redirect ? t("redirect") : t("answer");
   const badge = multi && !side && !confirmSkip && !showOriginal;
   return (
-    <div data-question-composer={multi ? "multi" : "single"} data-operation-state="waiting" className={styles.editor}>
+    <div data-question-composer={multi ? "multi" : "single"} data-waiting-turn tabIndex={-1} data-operation-state="waiting" className={styles.editor}>
       <div className="flex min-w-0 items-center gap-1" data-testid={side ? "composer-btw-badge" : undefined}>
         <strong className="min-w-0 flex-1 truncate font-medium text-violet" title={block.header}>
           {side ? btw("badge") : showOriginal ? t("original") : confirmSkip ? t("skipAll")

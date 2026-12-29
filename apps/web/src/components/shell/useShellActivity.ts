@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import type { useGinno } from "@/lib/store";
 import { notifyScheduleRunFinished } from "@/lib/store";
 import { pushNotice } from "@/lib/notice";
+import { notifyTaskActivity } from "@/lib/taskActivity";
 import { SESSION_ACTIVITY_CHANGED } from "@/lib/sessionActivity";
 import { openSocket, wsConnectorsUrl, wsScheduleUrl } from "@/lib/runtime";
 import * as api from "@/lib/runtime";
@@ -126,6 +127,7 @@ export function useShellActivity(
     let alive = true;
     let inFlight = false;
     let refreshQueued = false;
+    let taskSnapshot: string | undefined;
     const updateSet = (prev: ReadonlySet<string>, ids: string[]) => {
       const next = new Set(ids);
       return prev.size === next.size && ids.every(id => prev.has(id)) ? prev : next;
@@ -146,6 +148,15 @@ export function useShellActivity(
         setBlockedGoalIds(prev => updateSet(prev, r.blocked_goals ?? []));
         const waiting = Object.fromEntries((r.waiting ?? []).map(w => [w.id, w.kind ?? "unknown"]));
         setWaitingMap(prev => JSON.stringify(prev) === JSON.stringify(waiting) ? prev : waiting);
+        // React to the server's new set of running/waiting sessions, not to
+        // each token, heartbeat or repeated turn-state probe.
+        const snapshot = JSON.stringify([
+          r.sessions.map(s => s.id).sort(), Object.keys(waiting).sort().map(sid => [sid, waiting[sid]]),
+        ]);
+        if (snapshot !== taskSnapshot && (taskSnapshot !== undefined || r.sessions.length || r.waiting?.length)) {
+          notifyTaskActivity();
+        }
+        taskSnapshot = snapshot;
       } catch {
         if (alive) setActivityStatus("stale");
       } finally {

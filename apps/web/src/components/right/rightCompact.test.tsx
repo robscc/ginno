@@ -71,7 +71,7 @@ describe("任务列表：行无边框，停止直达且保留确认", () => {
     expect(row).not.toContain("onClick");
   });
 
-  it("停止按钮常态无边框、始终渲染、不可停止时置灰，点击前仍走 ConfirmModal", () => {
+  it("待处理会话提供跳转，其他行保留无边框停止按钮及 ConfirmModal", () => {
     const stop = SECTION(TASKS, "{/* stoppable=false", "</button>");
     expect(stop).not.toMatch(/\bborder(-[a-z0-9/]+)?\b/);
     expect(stop).not.toMatch(/opacity-0|invisible/);

@@ -131,6 +131,12 @@
       "nextFire": "next {at}",
       "external": "external session",
       "notStoppable": "Cannot stop right now",
+      "resolve": {
+        "user_question": "Answer",
+        "permission_request": "Review permission",
+        "version_propose": "Review proposal",
+        "unknown": "Review"
+      },
       "openTitle": "Open “{title}”",
       "stopFailed": "Failed to stop “{title}” — list restored",
       "phases": {

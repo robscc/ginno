@@ -427,8 +427,10 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
         **config,
         "configurable": {**config["configurable"], "agent_id": resume_agent},
     }
-    # An approval continues the same client-visible turn, with a fresh execution ID.
-    if has_approval_target(resume_value) and (ui_turn_id := shared._RUNNING_TURNS.get(session_id)):
+    # Every accepted interrupt continues its original visible turn. The
+    # execution ID remains separate, as for retries and code-mode approvals.
+    # After a runtime restart the handshake may only know an empty turn ID.
+    if ui_turn_id := shared._RUNNING_TURNS.get(session_id):
         resume_config["configurable"]["_ui_turn_id"] = ui_turn_id
     _TURN_STOP.setdefault(session_id, asyncio.Event())
     _resume_stop_evt = _TURN_STOP.get(session_id)
@@ -478,6 +480,9 @@ def _spawn_resume_task(session_id: str, resume_value: dict, base_config: dict | 
                     _PENDING_RESUME.add(session_id)
                     _PENDING_KIND[session_id] = _CODE_MODE_PENDING
                     return
+                # Resume has no fresh turn.start. Notify all windows once the
+                # interrupt has been accepted, even if the next reply takes minutes.
+                spawn_bg(shared.push_activity_hint(session_id, "session.resumed"))
                 with session_env.use_turn_env(private_env):
                     await _run_resume(None, session["graph"], _cfg, _val)
             _start_goal_driver(session_id)  # success path only

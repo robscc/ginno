@@ -157,6 +157,7 @@ def test_overview_enumerates_all_six_sources(client):
     assert turn["title"] == "ginno 开发区"
     assert turn["session_id"] == "s-turn" and turn["session_title"] == "ginno 开发区"
     assert turn["started_at"] == _NOW and turn["stoppable"] is True
+    assert "waiting_kind" not in turn
     assert "detail" in turn and "stop_hint" not in turn
 
     (sched,) = data["scheduled"]
@@ -214,6 +215,15 @@ def test_overview_skips_delegation_placeholder_slots(client):
 # ---- stoppable 判定 ------------------------------------------------------------
 
 
+@pytest.mark.parametrize(("kind", "expected"), [("version_propose", "version_propose"), ("future", "unknown")])
+def test_task_waiting_kind_is_safe_to_render(client, kind, expected):
+    _seed_session("waiting-turn")
+    _park_turn("waiting-turn", kind)
+    (turn,) = _get_overview(client)["turns"]
+    assert turn["waiting_kind"] == expected
+    assert turn["stoppable"] is False
+
+
 def test_parked_turn_is_not_stoppable(client):
     _seed_session("s-parked", title="SOPFlow 调研")
     _arm_turn("s-parked")
@@ -221,6 +231,7 @@ def test_parked_turn_is_not_stoppable(client):
     data = _get_overview(client)
     (turn,) = data["turns"]
     assert turn["stoppable"] is False
+    assert turn["waiting_kind"] == "user_question"
     assert turn["stop_hint"] == "等待你回答，请到会话中处理"
     # 三档分类：parked turn → waiting（等人），与 running turn 同组不同档
     assert turn["phase"] == "waiting"
@@ -240,6 +251,7 @@ def test_parked_turn_without_running_flag_still_listed(client):
     data = _get_overview(client)
     (turn,) = data["turns"]
     assert turn["id"] == "s-only-parked"
+    assert turn["waiting_kind"] == "permission_request"
     assert turn["stoppable"] is False
     assert turn["phase"] == "waiting"
 

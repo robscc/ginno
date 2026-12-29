@@ -8,9 +8,10 @@
  * 入口收敛到右栏 tab——不要再加回侧栏展示位。
  *
  * 轮询纪律（方案 §2.2）：首个订阅者出现 → 立即拉一次 + 起 30s interval；
- * 最后一个退订 → 停表（快照保留，重新订阅时再拉）。不做 WS（§2.3 明确出界）。
+ * 最后一个退订 → 停表并取消活动刷新。复用工作区活动快照，不另建连接。
  */
 
+import { createTaskRefresh } from "./taskActivity";
 import {
   emptyTasksOverview,
   getTasksOverview,
@@ -26,9 +27,8 @@ import {
 export type { TaskHandle, TaskHandleKind, TaskPhase, TasksOverview };
 export { TASK_PHASES };
 
-/** 三档分组的展示顺序（执行中 → 等你处理 → 已排期）：按「要用户动手的紧急
- * 度」递减——正在跑的最需要盯着，等人的需要处理，已排期的最不紧急。 */
-export const TASK_PHASE_ORDER: ReadonlyArray<TaskPhase> = ["running", "waiting", "scheduled"];
+/** 先呈现需要用户做决定的会话，各段内仍沿用原分组。 */
+export const TASK_PHASE_ORDER: ReadonlyArray<TaskPhase> = ["waiting", "running", "scheduled"];
 
 /** 轮询间隔（方案 §2.2：30s；进 tab 即拉由首个订阅/手动 refresh 负责）。 */
 export const TASKS_OVERVIEW_POLL_MS = 30_000;
@@ -125,6 +125,8 @@ function asHandleArray(v: unknown, kind: TaskHandleKind): TaskHandle[] {
           ? h.next_fire_at
           : undefined,
       stoppable,
+      waiting_kind: kind === "turn" && (h.waiting_kind === "user_question" || h.waiting_kind === "permission_request" ||
+        h.waiting_kind === "version_propose" || h.waiting_kind === "unknown") ? h.waiting_kind : undefined,
       stop_hint: typeof h.stop_hint === "string" ? h.stop_hint : undefined,
     });
   }
@@ -194,7 +196,7 @@ export function phaseOf(h: TaskHandle): TaskPhase {
 
 /**
  * 三档分组视图（2026-11-21 分类修订）：把六组句柄按真源 phase 归并成
- * 「执行中 / 等你处理 / 已排期」三个顶层段，段内保留原六类分组。同一 kind
+ * 「等你处理 / 执行中 / 已排期」三个顶层段，段内保留原六类分组。同一 kind
  * 可跨段（turns 的 parked 行在 waiting、running 行在 running）。空段不占位。
  */
 export function overviewPhaseGroups(data: TasksOverview): OverviewPhaseGroup[] {
@@ -258,6 +260,7 @@ let state: TasksOverviewState = {
   loading: false,
 };
 let listeners: Array<(s: TasksOverviewState) => void> = [];
+const activity = createTaskRefresh(refreshTasksOverview);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<boolean> | null = null;
 /**
@@ -290,6 +293,7 @@ function sameOverview(a: TasksOverview, b: TasksOverview): boolean {
       if (
         p.id !== q.id ||
         p.phase !== q.phase ||
+        p.waiting_kind !== q.waiting_kind ||
         p.title !== q.title ||
         p.detail !== q.detail ||
         p.session_id !== q.session_id ||
@@ -342,6 +346,7 @@ function setState(next: TasksOverviewState, stale?: Set<string>) {
  * 旧快照保留）。 */
 export function refreshTasksOverview(): Promise<boolean> {
   if (inFlight) return inFlight;
+  const current = activity.begin();
   const stale = new Set<string>();
   stoppedDuringFetch = stale;
   inFlight = (async () => {
@@ -349,10 +354,12 @@ export function refreshTasksOverview(): Promise<boolean> {
       // 仅首拉/从未成功后的重试置 loading（常规 30s 轮询不打扰已加载视图）。
       if (!state.loaded) setState({ ...state, loading: true });
       const raw = await getTasksOverview();
+      if (!current()) return false;
       const data = normalizeTasksOverview(raw);
       setState({ data, ok: true, loaded: true, loading: false }, stale);
       return true;
     } catch {
+      if (!current()) return false;
       // sidecar 未起 / it_1 未合入：保旧快照，只降 ok 标记。
       setState({ data: state.data, ok: false, loaded: state.loaded, loading: false });
       return false;
@@ -366,11 +373,13 @@ export function refreshTasksOverview(): Promise<boolean> {
 
 function startPolling() {
   if (pollTimer) return;
+  activity.start();
   void refreshTasksOverview();
   pollTimer = setInterval(() => void refreshTasksOverview(), TASKS_OVERVIEW_POLL_MS);
 }
 
 function stopPolling() {
+  activity.stop();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
