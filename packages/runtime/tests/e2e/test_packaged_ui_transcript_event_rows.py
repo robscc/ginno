@@ -1675,11 +1675,25 @@ def test_sidebar_opens_at_latest_after_cold_load_and_return(app, tmp_path):
     request_count = len(requests)
     page.get_by_text("Other sidebar session", exact=True).first.click()
     expect(scroll.get_by_text("Other sidebar message", exact=True)).to_be_in_viewport()
-    page.get_by_text("Transcript event rows", exact=True).first.click()
+    # A warm return renders from cache while the 120 ms visibility check
+    # refreshes the tail. Observe that check explicitly, even on fast runners.
+    page.route(f"**{path}?*", lambda route: held.append(route), times=1)
+    with page.expect_request(lambda req: urlsplit(req.url).path == path):
+        page.get_by_text("Transcript event rows", exact=True).first.click()
     expect_transcript_bottom(page, latest)
     expect(anchor).to_have_count(0)
     expect(scroll.locator("[data-find-row]")).to_have_count(80)
-    assert len(requests) == request_count
+    with page.expect_response(lambda res: urlsplit(res.url).path == path) as check:
+        held[1].continue_()
+    assert check.value.ok
+    query = parse_qs(urlsplit(check.value.url).query)
+    assert query["turns"] == ["40"] and query["coverage"] == ["reading-user-70"]
+    assert query["refresh"][0].startswith("reading-user-600:") and query["revision"][0]
+    assert check.value.json()["page"]["mode"] == "refresh"
+    expect_transcript_bottom(page, latest)
+    expect(anchor).to_have_count(0)
+    expect(scroll.locator("[data-find-row]")).to_have_count(80)
+    assert requests[request_count:] == [check.value.url]
 
     jump_to_old_message(page, scroll)
     page.get_by_text("Transcript event rows", exact=True).first.click()
