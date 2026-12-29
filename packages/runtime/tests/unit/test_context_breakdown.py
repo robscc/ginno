@@ -124,3 +124,52 @@ def test_endpoint_wiring(monkeypatch):
     assert out["used"] == 500
     assert out["tools"][0]["server"] == "srv-a"
     assert out["window"] >= 1
+
+
+def test_breakdown_reports_image_estimation_basis(monkeypatch):
+    """上下文面板图片口径（2026-12-29）：按分辨率估算 + 解析失败固定常数。"""
+    import base64
+    import struct
+
+    from langchain_core.messages import HumanMessage
+
+    from ginno_runtime import context_breakdown
+    from ginno_runtime.tokens import IMAGE_FALLBACK_TOKENS, VISUAL_PIXELS_PER_TOKEN, estimate_image_tokens
+
+    def png_url(w: int, h: int) -> str:
+        raw = (
+            b"\x89PNG\r\n\x1a\n"
+            + struct.pack(">I", 13)
+            + b"IHDR"
+            + struct.pack(">II", w, h)
+            + b"\x08\x06\x00\x00\x00"
+        )
+        return "data:image/png;base64," + base64.b64encode(raw).decode()
+
+    monkeypatch.setattr(server_shared, "_mcp", None, raising=False)
+    monkeypatch.setattr("ginno_runtime.usage.last_chat_input_tokens", lambda _sid: 500)
+    monkeypatch.setattr("ginno_runtime.graph_prompts.build_stable_system", lambda *a, **k: "sys")
+    from ginno_runtime.world_state import SkillsSection
+
+    monkeypatch.setattr(SkillsSection, "snapshot", lambda self, ctx: {"index": "", "names": []})
+    msgs = [
+        HumanMessage(content=[
+            {"type": "text", "text": "看图"},
+            {"type": "image_url", "image_url": {"url": png_url(100, 100)}},
+            {"type": "image_url", "image_url": {"url": "https://example.com/x.png"}},
+        ])
+    ]
+    monkeypatch.setattr(context_breakdown, "_messages_for_images", lambda sid, info: msgs)
+    out = build("sid-images", {"project_slug": "default"})
+    images = out["images"]
+    assert images["count"] == 2
+    assert images["byResolution"] == 1 and images["fallback"] == 1
+    assert images["tokens"] == estimate_image_tokens(100, 100) + IMAGE_FALLBACK_TOKENS
+    assert images["pixelsPerToken"] == VISUAL_PIXELS_PER_TOKEN
+    assert images["fallbackTokens"] == IMAGE_FALLBACK_TOKENS
+
+    # 没有历史消息 → 零值 + 口径常量仍在
+    monkeypatch.setattr(context_breakdown, "_messages_for_images", lambda sid, info: [])
+    empty = build("sid-images-empty", {"project_slug": "default"})["images"]
+    assert empty["count"] == 0 and empty["tokens"] == 0
+    assert empty["pixelsPerToken"] == VISUAL_PIXELS_PER_TOKEN

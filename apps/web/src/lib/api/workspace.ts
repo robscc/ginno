@@ -710,6 +710,17 @@ export type ContextBreakdown = {
   system: number;
   history: number;
   fixed: number;
+  /** 图片估算口径（2026-12-29）：按分辨率 ceil(w*h / pixelsPerToken) 计，
+   * 解析失败按 fallbackTokens 固定常数；count/tokens 只统计模型实际收到
+   * 的保留窗口内图片（最近 2 轮）。老 sidecar 无此字段 → 不展示该行。 */
+  images?: {
+    count: number;
+    tokens: number;
+    byResolution: number;
+    fallback: number;
+    fallbackTokens: number;
+    pixelsPerToken: number;
+  };
   policy: {
     mode: string;
     mcp_disabled: string[];
