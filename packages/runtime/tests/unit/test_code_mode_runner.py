@@ -105,6 +105,18 @@ async def test_thread_pool_import_reports_the_restriction_before_calling_any_too
     assert details(result)["innerCount"] == 0
 
 
+@pytest.mark.parametrize("module", ["difflib", "subprocess", "shutil", "glob", "urllib.request"])
+async def test_rejected_import_identifies_module_without_thread_pool_advice(module):
+    result = await cell(f'import {module}\ntool("read_file", {{"path": "unused.txt"}})', authorize=unexpected)
+    receipt = json.loads(result["content"])
+    assert receipt["error"] == "python_error"
+    assert receipt["message"].startswith("ImportError:")
+    assert repr(module.split(".")[0]) in receipt["message"]
+    assert "ThreadPoolExecutor" not in receipt["message"]
+    assert "concurrent.futures" not in receipt["message"]
+    assert details(result)["innerCount"] == 0
+
+
 async def test_globals_reports_the_restriction_after_one_read():
     calls = []
 

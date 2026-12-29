@@ -113,6 +113,8 @@ async def test_real_graph_one_parent_three_native_steps_one_provider_result(tmp_
     assert "secret-to-vm-only" not in repr(provider.requests[1])
     repl = next(tool for tool in provider.bindings[0] if tool.name == "repl")
     assert "concurrent.futures" in repl.description and "globals()" in repl.description
+    for module in ("concurrent.futures", "difflib", "subprocess", "shutil", "glob", "urllib"):
+        assert module in repl.description and module in contract.system_route_text()
     assert "16 KiB" in repl.description and "samples" in repl.description
 
 

@@ -98,6 +98,17 @@ def native_call_ids(message) -> tuple[str, ...]:
     return tuple(metadata.get("callIds") or ())
 
 
+# Keep system routing and the tool description aligned with the pinned Monty worker.
+_IMPORT_HINT_EN = (
+    "Only a subset of the standard library is available. Do not import difflib, subprocess, "
+    "shutil, glob or urllib in repl. Use the listed tools for host operations. "
+)
+_IMPORT_HINT_ZH = (
+    "解释器仅支持部分标准库。不要在 repl 中导入 difflib、subprocess、shutil、glob 或 urllib。"
+    "访问宿主请使用列出的工具。"
+)
+
+
 def system_route_text() -> str:
     return t(
         "When a task has dependent steps that can be expressed as code, submit one Python cell "
@@ -105,12 +116,14 @@ def system_route_text() -> str:
         "call when it provides the evidence in one step. If the next step needs a fresh judgment, "
         "finish the cell and return the evidence needed for that decision. "
         "Code Mode does not support thread pools. Do not import or use concurrent.futures "
-        "or ThreadPoolExecutor in repl. Use a for loop to call built-in tools sequentially.",
+        "or ThreadPoolExecutor in repl. Use a for loop to call built-in tools sequentially. "
+        + _IMPORT_HINT_EN,
         "当任务包含可以用代码表达的连续步骤时，把它们写成一段 Python，通过一次 repl 工具调用提交。"
         "用前一步的结果驱动后续读取、循环或筛选。若一次普通工具调用就能得到所需证据，直接使用它。"
         "若下一步需要重新判断，结束当前单元，返回作出该判断所需的证据。"
         "Code Mode 不支持线程池。不要在 repl 中导入或使用 concurrent.futures 或 ThreadPoolExecutor。"
-        "批量调用内置工具时，用 for 循环逐个执行。",
+        "批量调用内置工具时，用 for 循环逐个执行。"
+        + _IMPORT_HINT_ZH,
     )
 
 
@@ -141,7 +154,8 @@ def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
             "interpreter remains valid. Reload needed data when the host reports an interpreter reset. "
             "Thread pools (concurrent.futures) and globals() are unavailable in the interpreter. "
             "Use a loop for built-in calls and regular dictionaries to keep data. "
-            f"The last expression returns JSON with a {result_limit} UTF-8 limit. "
+            + _IMPORT_HINT_EN
+            + f"The last expression returns JSON with a {result_limit} UTF-8 limit. "
             "Keep raw data in variables and return only counts, paths, line numbers, record IDs or a few short samples. "
             "An oversized result is compacted on the host, not rejected: the `_ginno_truncated` envelope names "
             "the methods used and what was omitted, while the full values stay in the interpreter for the next cell. "
@@ -152,7 +166,8 @@ def bind_contract(repl: NativeRepl, inner: Mapping[str, dict]) -> NativeRepl:
             "执行一个 Python 单元。用 tool(name, args) 调用下列内置工具。结果直接交给 Python。"
             "在同一有效解释器中可以复用前一单元的变量；宿主报告解释器重置后，重新载入数据。"
             "解释器不支持线程池（concurrent.futures）和 globals()。用循环调用内置工具，用普通字典保存数据。"
-            f"末行表达式返回的 JSON 按 UTF-8 计，上限为 {result_limit}。"
+            + _IMPORT_HINT_ZH
+            + f"末行表达式返回的 JSON 按 UTF-8 计，上限为 {result_limit}。"
             "将原始数据留在变量里，末行只返回计数、路径、行号、记录 ID 或少量短样例。"
             "结果超限时由宿主压缩而非拒绝：`_ginno_truncated` 信封列出所用方法与省略量，完整值仍留在解释器里供下一单元使用。"
             "同构的行列表可能以 TOON 表格返回：首行 `[行数]{列,列}:`，其后每行一条、以逗号分隔；`#` 开头的行标出省略的行数。"

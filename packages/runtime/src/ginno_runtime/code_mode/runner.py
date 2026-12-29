@@ -487,13 +487,19 @@ def _request_args(progress):
 
 def _unsupported_request(progress):
     if progress.is_os_function and progress.function_name == "import":
-        return {
-            "exc_type": "ImportError",
-            "message": (
-                "Code Mode cannot use this import. Thread pools (concurrent.futures.ThreadPoolExecutor) "
+        # Monty reports the first unresolved module, e.g. "urllib" for urllib.request.
+        # Do not echo the remaining arguments (the interpreter's search paths).
+        module = progress.args[0] if progress.args else None
+        if module == "concurrent" or module == "concurrent.futures":
+            message = (
+                "Code Mode cannot import 'concurrent'. Thread pools (concurrent.futures.ThreadPoolExecutor) "
                 "are unavailable. Use a loop for built-in calls."
-            ),
-        }
+            )
+        elif isinstance(module, str) and len(module) <= 128 and all(part.isidentifier() for part in module.split(".")):
+            message = f"Code Mode cannot import {module!r}. Use supported modules or the listed built-in tools."
+        else:
+            message = "Code Mode cannot use this import. Use supported modules or the listed built-in tools."
+        return {"exc_type": "ImportError", "message": message}
     if progress.function_name == "globals" and not progress.is_os_function and progress.object_id is None:
         return {"exc_type": "NameError", "message": "Code Mode does not support globals(). Use a regular dictionary."}
     if progress.function_name == "tool":
