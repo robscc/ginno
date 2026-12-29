@@ -16,7 +16,7 @@ import time
 import pytest
 import test_packaged_ui_tasks_overview as smoke
 from test_packaged_ui_compaction import held_summary  # noqa: F401
-from test_packaged_ui_transcript_event_rows import capture_socket, wait_for_session_socket
+from test_packaged_ui_transcript_event_rows import capture_socket, reconnect_session_socket, wait_for_session_socket
 
 pytestmark = pytest.mark.e2e
 
@@ -49,7 +49,8 @@ def _seed_usage(home, sid: str) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
-def test_compaction_finish_clears_pressure_card_and_ring_hint(tmp_path, monkeypatch, held_summary):  # noqa: F811
+@pytest.mark.parametrize("reconnects", [0, 3])
+def test_compaction_finish_clears_pressure_card_and_ring_hint(tmp_path, monkeypatch, held_summary, reconnects):  # noqa: F811
     smoke._require_runtime()
     from playwright.sync_api import expect, sync_playwright
 
@@ -103,11 +104,18 @@ def test_compaction_finish_clears_pressure_card_and_ring_hint(tmp_path, monkeypa
                 while not summary_requests and time.time() < deadline:
                     page.wait_for_timeout(100)
                 assert summary_requests, "compaction summarizer request never reached the gateway"
+                for _ in range(reconnects):
+                    reconnect_session_socket(page, sid)
+                    expect(page.get_by_text("The second answer.", exact=True)).to_have_count(1)
                 release.set()
 
                 # 压缩完成：圆环与建议卡立刻回到压后水位（不等下一轮模型调用）
                 expect(page.locator('span[title*="approaching the compaction threshold"]')).to_have_count(0, timeout=15_000)
                 expect(page.get_by_role("button", name="Compact now")).to_have_count(0, timeout=15_000)
+                if reconnects:
+                    reconnect_session_socket(page, sid)
+                    expect(page.get_by_text("The second answer.", exact=True)).to_have_count(1)
+                    expect(page.get_by_text("Second question", exact=True)).to_have_count(1)
                 assert len(summary_requests) == 1
             finally:
                 release.set()

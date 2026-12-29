@@ -529,6 +529,27 @@ def test_retry_resumes_from_checkpoint_and_keeps_completed_tool_work(
     assert not server_shared._RUNNING_TURNS
 
 
+@pytest.mark.parametrize("terminal", ["recover", "exhaust", "permanent"])
+def test_mixed_model_failures_after_tool_keep_one_turn(retry_harness, terminal):
+    stall = RuntimeError("model/stream stall: no chunk for 180s")
+    eof = ValueError("ResponseError(code='server_error', message='unexpected EOF')")
+    scripts = [script(tool_calls=[script_tool_call("bash", {"command": "echo checkpoint"})]),
+               script_raise(stall)]
+    if terminal == "permanent":
+        scripts.append(script_raise(_non_transient()))
+    else:
+        scripts.extend([script_raise(eof), script(text="done") if terminal == "recover" else script_raise(_transient())])
+    h = retry_harness(scripts)
+    success = terminal == "recover"
+    assert h.run() == (TurnOutcome.COMPLETED if success else TurnOutcome.FAILED)
+    assert h.calls == len(scripts)
+    assert len(h.socket.events("tool.start")) == len(h.socket.events("tool.end")) == 1
+    assert len(h.socket.events("notice")) == len(scripts) - 2
+    assert [f["event"] for f in h.socket.events("error", "message.end")] == ["message.end" if success else "error"]
+    assert {f["turn_id"] for f in h.socket.frames if "turn_id" in f} == {"retry-turn-1"}
+    assert not server_shared._RUNNING_TURNS
+
+
 def test_non_transient_failure_propagates_immediately_without_retry(
     retry_harness,
 ):

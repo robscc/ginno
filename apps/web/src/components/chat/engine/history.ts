@@ -203,7 +203,29 @@ export function mergeLiveTurn(saved: ChatMsg, live: ChatMsg): ChatMsg {
     const key = liveBlockKey(block);
     if (key) positions.set(key, index);
   });
-  for (const block of live.blocks) {
+  // Match occurrences, since a single task can fire the same watch more than once.
+  const savedReceipts = new Map<string, number>();
+  const receiptKey = (b: Extract<Block, { kind: "task_event" }>) => `${b.taskId}:${b.ev}`;
+  for (const b of saved.blocks) {
+    if (b.kind === "task_event") {
+      const key = receiptKey(b);
+      savedReceipts.set(key, (savedReceipts.get(key) ?? 0) + 1);
+    }
+  }
+  for (const [offset, block] of live.blocks.entries()) {
+    // Re-adopted history includes checkpoint text without request IDs. Only
+    // skip a matching slot, so a later identical live sentence still survives.
+    const savedBlock = saved.blocks[offset];
+    if (live.history && block.kind === "text" && !block.requestId &&
+        savedBlock?.kind === "text" && !savedBlock.requestId && savedBlock.text === block.text) continue;
+    if (block.kind === "task_event") {
+      const key = receiptKey(block);
+      const remaining = savedReceipts.get(key) ?? 0;
+      if (remaining) {
+        savedReceipts.set(key, remaining - 1);
+        continue;
+      }
+    }
     const key = liveBlockKey(block);
     const index = key === undefined ? undefined : positions.get(key);
     const prior = index === undefined ? undefined : blocks[index];

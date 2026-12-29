@@ -197,8 +197,8 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                         command=None,
                         prior_stats=(ctx._mods_t0, ctx._turn_usage),
                     )
-    eng._log.exception(
-        "turn_error session=%s turn=%s", ctx.session_id, ctx.turn_id
+    eng._log.error(
+        "turn_error session=%s turn=%s", ctx.session_id, ctx.turn_id, exc_info=e
     )
     # Event contract (i18n-design.md §3): the raw exception dump (+ remedy
     # hint for known failures) stays the English fallback; the key lets the

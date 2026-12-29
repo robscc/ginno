@@ -110,7 +110,7 @@ def _human_starts_ui_turn(message: HumanMessage) -> bool:
     if kwargs.get("ginno_subagent_result") and _return_envelope_blocks(content_raw):
         return True
     if _task_event_blocks(kwargs):
-        return True
+        return not kwargs.get("ginno_steer")
     if kwargs.get("ginno_steer"):
         return False
     if isinstance(content_raw, str) and (
@@ -415,11 +415,13 @@ def _messages_to_ui(
             # 路径注入的消息同时带 ginno_steer 戳）。
             task_blocks = _task_event_blocks(kwargs)
             if task_blocks:
-                # 回执是**新 turn 的触发器**（bg 完成→新 turn），live 视图里
-                # 下一段流式在新气泡里跑——回放必须先 flush 上一泡，否则把
-                # 新 turn 的内容焊进旧气泡（2026-11-18 实锤：[task finished]
-                # 后的 PR 合并 turn 焊进上一 turn，111 块巨无霸）。flush 后
-                # pending_bands 让回执挂到新气泡头部。
+                # 运行中吸收的回执与普通 steer 一样留在原回合。仅空闲唤醒另起一轮。
+                if steer_kw:
+                    if acc is not None:
+                        acc.extend(task_blocks)
+                    else:
+                        pending_bands.append(task_blocks)
+                    continue
                 start_turn()
                 # A notification-only receipt has no resume turn. Older compacted
                 # snapshots may only retain a keep_ ID and the recovery marker.

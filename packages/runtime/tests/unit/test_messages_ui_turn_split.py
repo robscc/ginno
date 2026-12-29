@@ -42,6 +42,51 @@ def test_task_event_receipt_starts_new_bubble():
     assert all(b.get("kind") != "task_event" for b in bubbles[0]["blocks"])
 
 
+def test_mid_turn_task_receipt_preserves_order_and_index_boundary():
+    from ginno_runtime.api.messages_ui import starts_ui_turn
+    from ginno_runtime.server_shared import steer_messages
+
+    receipt, = steer_messages([{
+        "steer_id": "task-ready", "turn_id": "u1", "text": "ready",
+        "extra_kwargs": {"ginno_task_event": {"task": "t_1", "kind": "healthy"}},
+    }])
+    messages = [HumanMessage(content="start", id="u1"), AIMessage(content="before", id="a1"), receipt]
+    for tail in ([], [AIMessage(content="after", id="a2")]):
+        starts = set()
+        ui = _messages_to_ui(messages + tail, None, turn_starts=starts)
+        assert [row["id"] for row in ui] == ["u1", "a1"]
+        assert starts == {0}
+        assert [b["kind"] for b in ui[1]["blocks"]] == ["text", "task_event"] + ["text"] * len(tail)
+    assert not starts_ui_turn(receipt)
+
+
+def test_repeated_compaction_keeps_background_card_and_task_receipts():
+    from langchain_core.messages import ToolMessage
+
+    from ginno_runtime.compaction import _copy_with_new_id
+    from ginno_runtime.server_shared import steer_messages
+
+    messages = [
+        HumanMessage(id="u", content="run"),
+        AIMessage(id="a", content="", tool_calls=[{"name": "bash", "args": {}, "id": "call"}]),
+        ToolMessage(id="result", tool_call_id="call", name="bash", content="running",
+                    additional_kwargs={"ginno_background_task": "t1", "unrelated": True}),
+        *steer_messages([{
+            "steer_id": f"task-{kind}", "turn_id": "u", "text": kind,
+            "extra_kwargs": {"ginno_task_event": {"task": "t1", "kind": kind}},
+        } for kind in ("healthy", "finished")]),
+        AIMessage(id="done", content="completed"),
+    ]
+    for _ in range(5):
+        messages = [_copy_with_new_id(m) for m in messages]
+        assert "unrelated" not in messages[2].additional_kwargs
+        user, reply = _messages_to_ui(messages, None)
+        assert user["turnId"] == "u"
+        tool, ready, finished, text = reply["blocks"]
+        assert tool["backgroundTaskId"] == ready["taskId"] == finished["taskId"] == "t1"
+        assert (ready["ev"], finished["ev"], text["text"]) == ("healthy", "finished", "completed")
+
+
 def test_subagent_result_starts_new_bubble():
     """子代理结果回传后的 ai 内容必须是新气泡（同 task_event 契约）。"""
     h1 = HumanMessage(content="开工", id="u1")

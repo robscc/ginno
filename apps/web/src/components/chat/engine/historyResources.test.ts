@@ -138,6 +138,31 @@ describe("history reads under resource generations", () => {
     expect(commit).not.toHaveBeenCalled();
   });
 
+  it("keeps one copy of each receipt across ten reconnects and rewritten checkpoint IDs", async () => {
+    const c = ctx();
+    const ops = createSessionHistoryOps({
+      ctx: c, getCurrentCtx: () => c, resources: { isPurged: () => false }, resourcesRef: { current: null },
+      missingSessionsRef: { current: new Set() }, appendDevSwapResult: vi.fn(), dropAbsorbedSteers: vi.fn(),
+    });
+    c.orphanStreamRef.current.s1 = true;
+    c.liveBySessionRef.current.s1 = "live";
+    const receipts = ["healthy", "watch", "watch", "finished"].map(ev => ({ kind: "task_event" as const, taskId: "t1", ev }));
+    const prefix = [{ kind: "text" as const, text: "before" }, ...receipts];
+    // The last line deliberately repeats an earlier sentence in a different slot.
+    const tail = [{ kind: "text" as const, text: "still streaming", requestId: "r2" },
+      { kind: "text" as const, text: "before" }];
+    c.storeRef.current.s1 = [{ id: "live", role: "assistant", turnId: "t", blocks: [...receipts, ...tail] }];
+    for (let i = 0; i < 10; i++) {
+      const id = `keep_${i}`;
+      const user = { id: `u${i}`, turnId: "t", role: "user" as const, blocks: [] };
+      getSessionHistoryPage.mockResolvedValueOnce(response([user, { id, role: "assistant", blocks: prefix }]));
+      ops.refreshSessionHistory("s1");
+      await c.historyRef.current.get("s1")?.pending;
+      expect(c.liveBySessionRef.current.s1).toBe(id);
+      expect(c.storeRef.current.s1).toMatchObject([user, { id, turnId: "t", blocks: [...prefix, ...tail] }]);
+    }
+  });
+
   it.each(["persisted", "temporary"])("a late passive refresh keeps one %s live bubble and the unsent row", async id => {
     const c = ctx();
     const request = deferred<ReturnType<typeof response>>();

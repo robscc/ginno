@@ -517,8 +517,15 @@ async def stream_graph_staged(
         except eng.TurnStopped:
             ctx.outcome = TurnOutcome.STOPPED
             await closeout.handle_turn_stopped(ctx)
-        except Exception as e:
-            ctx.outcome = await closeout.handle_turn_error(ctx, e)
-            if ctx.outcome == TurnOutcome.AWAITING_INPUT:
-                ctx.saw_interrupt = True
+            return ctx.outcome
+        except Exception as exc:
+            failure = exc
+        else:
+            return ctx.outcome
+
+        # A recursive retry inside except would attach this attempt as __context__
+        # to the next failure, making a permanent error look transient.
+        ctx.outcome = await closeout.handle_turn_error(ctx, failure)
+        if ctx.outcome == TurnOutcome.AWAITING_INPUT:
+            ctx.saw_interrupt = True
         return ctx.outcome
