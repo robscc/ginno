@@ -88,7 +88,7 @@ export function TopBar({
           {/* ⭕ 上下文占用圆环：最近一次调用的 prompt / 模型窗口。 */}
           <ContextActivityButton key={session.id} sessionId={session.id} context={context} />
 
-          {showApps && <SessionAppLauncher key={session.id} compact={compact} />}
+          {showApps && <SessionAppLauncher key={`apps:${session.id}`} compact={compact} />}
           <div className="empty:hidden" ref={actionsRef} />
         </div>
       )}

@@ -39,6 +39,8 @@ def test_sidebar_filter_recovery_and_title_ends(app, width, tmp_path):
         title = prefix + ending
         button = pane.get_by_role("button", name=re.compile(re.escape(title)))
         expect(button).to_have_attribute("title", re.compile(re.escape(title)))
+        expect(button.get_by_text(title, exact=True)).to_have_count(1)
+        assert button.text_content().count(title) == 1
         tail = button.locator("[data-sidebar-title-end]")
         expect(tail).to_have_text(ending)
         expect(tail).to_be_visible()
