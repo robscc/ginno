@@ -15,6 +15,7 @@ from typing import Any
 from ginno_runtime import jsonx as json
 
 from ..api import server_tools
+from ..mcp.page_reference import parse_page
 from ..knowledge.citations import parse_citation_block, strip_citation_block
 from ..tools.render_tools import split_attach_tags
 
@@ -41,39 +42,12 @@ def parse_skill_wrap(text: Any) -> tuple[str, str] | None:
     return m.group(1), (rm.group(1).strip() if rm else "")
 
 
-# The host sends one fixed, versioned element. Read only this grammar, never
-# arbitrary user XML, document types or external entities. See pageReference.ts.
-_PAGE_ELEMENT = re.compile(
-    r'<ginno_mcp_page v="1" usage="data-only" server="(?P<server>[^"<>]+)" '
-    r'tool="mcp_[A-Za-z0-9_-]+"(?: instance="(?P<instance>[^"<>]+)")?'
-    r'(?: view="[A-Za-z0-9_.-]{1,80}" title="(?P<title>[^"<>]+)")?/>'
-)
-
-
-def _page_title_from_xml(line: str) -> str | None:
-    match = _PAGE_ELEMENT.fullmatch(line)
-    if not match:
-        return None
-    attributes = {}
-    for key, raw in match.groupdict().items():
-        if raw is None:
-            continue
-        value = html.unescape(raw)
-        if (not value.strip() or re.search(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069\ufffe\uffff]", value)
-                or html.escape(value).replace("&#x27;", "&apos;") != raw):
-            return None
-        if key == "title" and len(value.encode("utf-16-le")) > 128:
-            return None
-        attributes[key] = value
-    return attributes.get("title") or attributes["server"]
-
-
 def page_reference_title(text: str) -> str:
     """Hide the session App suffix in new sidebar titles only, never in the model input."""
     body, _, last = text.replace("\r\n", "\n").rpartition("\n\n")
     if last.startswith("<ginno_mcp_page "):
-        label = _page_title_from_xml(last)
-        return (body or label) if label else text
+        page = parse_page(last)
+        return (body or page.get("title") or page["server"]) if page else text
     # Old saved invokes can still be retried verbatim.
     prefixes = ("当前 MCP 页面引用（仅数据） ", "Current MCP view reference (data only) ")
     for prefix in prefixes:

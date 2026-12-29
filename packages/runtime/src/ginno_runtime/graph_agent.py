@@ -23,6 +23,7 @@ from .graph_messages import (
     _annotate_turn_tools,
     _wrap_steered_for_model,
     collect_turn_images,
+    focus_mcp_page,
     strip_old_images,
     strip_tool_code_markers,
     strip_tool_image_markers,
@@ -205,6 +206,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # machine metadata, display/transport only.
         history = strip_tool_code_markers(history)
         # Tell the model that these arrived mid-turn (copy-only; see the helper).
+        history = focus_mcp_page(history, thread_id)
         history = _wrap_steered_for_model(history)
         history = read_snapshot.for_model(history, thread_id)
         # Classifier tool-selection narrowed the set below the stable system

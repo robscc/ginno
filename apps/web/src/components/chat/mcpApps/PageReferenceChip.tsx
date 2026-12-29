@@ -5,6 +5,7 @@ import { ArrowUpRight, Link2, Loader2 } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { readAppEntry, toolsWithUi } from "@/lib/api/mcpApps";
 import { pushNotice } from "@/lib/notice";
+import { LOCAL_DRAWIO, localDiagram } from "./workspace";
 import { useMcpAppPreview } from "./McpAppPreviewContext";
 import { referenceLabels, resolvePage, type Page } from "./pageReference";
 import { useMcpToolsWithUi } from "./useMcpToolsWithUi";
@@ -28,6 +29,10 @@ export function PageReferenceChip({ page, sessionId }: { page: Page; sessionId?:
     const token = Symbol();
     request.current = token;
     try {
+      if (page.tool === LOCAL_DRAWIO.tool && page.server === LOCAL_DRAWIO.server && page.instance &&
+          /^[a-f0-9]{10}$/.test(page.instance) && page.view && /^page-[1-9]\d{0,5}$/.test(page.view)) {
+        return preview.open(localDiagram(sessionId, page.instance, page.title ?? "Draw.io", Number(page.view.slice(5))), { content: [] });
+      }
       const { tabs } = preview.workspace;
       let dest = resolvePage(page, sessionId, catalog, tabs, preview.recent);
       if (!dest || dest.kind === "read") {

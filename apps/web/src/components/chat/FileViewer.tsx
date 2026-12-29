@@ -89,13 +89,17 @@ function splitDrawioPages(xml: string): { name: string; shell: string }[] {
 
 /** .drawio preview: fetch the raw XML via the download URL and render it
  *  with the embedded GraphViewer inside a sandboxed srcdoc iframe. */
-function DrawioFrame({ file, onError }: { file: PreviewFile; onError: () => void }) {
+export function DrawioFrame({ file, onError, selectedPage, onSelect }: {
+  file: PreviewFile; onError: () => void; selectedPage?: number; onSelect?: (index: number) => void;
+}) {
   const t = useTranslations("composer");
   const [doc, setDoc] = useState<string | null>(null);
   // 多页 drawio：每页一个 shell + 页签切换（单页文件 pages.length === 1
   // 且 name 为空 → 不渲染页签，行为与之前完全一致）。
   const [pages, setPages] = useState<{ name: string; shell: string }[]>([]);
-  const [page, setPage] = useState(0);
+  const [internalPage, setPage] = useState(0);
+  const page = selectedPage ?? internalPage;
+  const select = onSelect ?? setPage;
   useLayoutEffect(() => {
     let alive = true;
     setDoc(null);
@@ -107,6 +111,7 @@ function DrawioFrame({ file, onError }: { file: PreviewFile; onError: () => void
       .then((xml) => {
         if (!alive) return;
         const ps = splitDrawioPages(xml);
+        if (selectedPage !== undefined && selectedPage >= ps.length) return onError();
         if (ps.length > 1) setPages(ps);
         else setDoc(ps[0].shell);
       })
@@ -123,8 +128,8 @@ function DrawioFrame({ file, onError }: { file: PreviewFile; onError: () => void
     // 页签名剥常见编号前缀（"2-模块级关系"→"模块级关系"），title 全名。
     const short = (n: string) => n.replace(/^\d+[-._、]\s*/, "");
     const onKeyDown = (e: React.KeyboardEvent) => {
-      if (e.key === "ArrowLeft") setPage((p) => Math.max(0, p - 1));
-      else if (e.key === "ArrowRight") setPage((p) => Math.min(pages.length - 1, p + 1));
+      if (e.key === "ArrowLeft") select(Math.max(0, page - 1));
+      else if (e.key === "ArrowRight") select(Math.min(pages.length - 1, page + 1));
     };
     return (
       <div className="flex h-full min-h-[60vh] flex-col" onKeyDown={onKeyDown} tabIndex={0}>
@@ -138,7 +143,7 @@ function DrawioFrame({ file, onError }: { file: PreviewFile; onError: () => void
             {pages.map((p, i) => (
               <button
                 key={i}
-                onClick={() => setPage(i)}
+                onClick={() => select(i)}
                 title={p.name}
                 className={
                   "shrink-0 rounded-full px-3 py-1 text-xs transition-colors " +

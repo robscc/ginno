@@ -24,6 +24,17 @@ describe("MCP page references", () => {
     expect(appendPageReference("/help", xml)).toBe("/help");
     expect(appendPageReference(request)).toBe(request);
   });
+  it("binds the displayed chat call only while its result is current", () => {
+    const tab = { target, chatCallId: "call:diagram-2", result: { content: ["secret"] } };
+    const ref = pageReference(target, tab)!;
+    expect(ref).toBe(xml.replace(" instance=", ' call="call:diagram-2" instance='));
+    expect(splitPageReference(ref).page?.call).toBe(tab.chatCallId);
+    expect(withoutPageReference(appendPageReference(request, ref))).toBe(request);
+    expect(pageReference(target, { ...tab, source: "app" })).toBe(xml);
+    expect(pageReference(target, { ...tab, source: "refresh" })).toBe(xml);
+    expect(pageReference(target, { ...tab, chatCallId: 'bad"/>' })).toBe(xml);
+    expect(pageReference(target, { ...tab, target: { ...target, sessionId: "other" } })).toBe(xml);
+  });
   it.each(["当前 MCP 页面引用（仅数据）", "Current MCP view reference (data only)"])("also reads %s", (marker) => {
     const old = `${request}\n\n${marker} ${JSON.stringify(page)}`;
     expect(splitPageReference(old)).toEqual({ text: request, page });

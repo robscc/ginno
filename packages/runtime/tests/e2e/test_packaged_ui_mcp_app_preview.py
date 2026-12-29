@@ -172,14 +172,14 @@ def test_mcp_app_preview_shares_server_state_and_keeps_the_iframe(tmp_path, monk
                 expect(line.get_by_test_id("copy-message-content")).to_be_visible()
                 line.get_by_role("button", name="Collapse reply").click()
                 reference = next(m for m in sent if m.startswith("Move LB-28"))
-                assert reference == (
-                    'Move LB-28 to doing.\n\n<ginno_mcp_page v="1" usage="data-only" server="launchboard" '
-                    'tool="mcp_launchboard_show_board" instance="release-demo"/>'
+                assert re.fullmatch(
+                    r'Move LB-28 to doing\.\n\n<ginno_mcp_page v="1" usage="data-only" server="launchboard" '
+                    r'tool="mcp_launchboard_show_board" call="[A-Za-z0-9_.:-]+" instance="release-demo"/>', reference
                 )
                 expect(board.locator('[data-status="doing"] [data-id="LB-28"]')).to_be_visible()
                 expect(panel.get_by_role("status")).to_have_text("Updated from chat")
                 bubble = page.locator('[data-message-bubble="user"]').filter(has_text="Move LB-28 to doing.")
-                assert any(reference in msg["content"] for record in model_log.read_text().splitlines()
+                assert any(reference in msg["content"] and "[Current MCP page]" in msg["content"] for record in model_log.read_text().splitlines()
                            for msg in json.loads(record)["messages"] if msg["type"] == "human")
                 # The wire still has the instance, the visible transcript only has a label.
                 chip = bubble.locator("[data-mcp-page-reference]")
@@ -287,6 +287,10 @@ def test_mcp_app_preview_shares_server_state_and_keeps_the_iframe(tmp_path, monk
                 expect(bubble).not_to_contain_text("ginno_mcp_page")
                 plain = page.locator('[data-message-bubble="user"]').filter(has_text="Read the updated board.")
                 expect(plain.locator("[data-mcp-page-reference]")).to_have_count(0)
+                detached = [msg["content"] for record in model_log.read_text().splitlines()
+                            for msg in json.loads(record)["messages"] if msg["type"] == "human"
+                            and "Read the updated board." in msg["content"]]
+                assert detached and all("[Current MCP page]" not in text for text in detached)
                 page.evaluate("navigator.clipboard.writeText = async t => { window.__copiedText = t; }")
                 bubble.locator('xpath=ancestor::*[@data-find-row][1]').get_by_test_id("copy-message-content").click()
                 assert page.evaluate("window.__copiedText") == "Move LB-28 to doing."
@@ -398,6 +402,59 @@ def test_mcp_app_preview_shares_server_state_and_keeps_the_iframe(tmp_path, monk
                 confirm.get_by_role("button", name="Cancel").click()
                 expect(board.locator("#notice")).to_contain_text("已取消")
                 assert len(requests) == 8
+            finally:
+                browser.close()
+    finally:
+        harness._stop(proc, log)
+
+
+def test_local_drawio_page_is_bound_to_the_session_copy(tmp_path, monkeypatch):
+    harness._require_runtime()
+    model_log = tmp_path / "model-requests.jsonl"
+    monkeypatch.setenv("GINNO_FAKE_LLM_LOG", str(model_log))
+    monkeypatch.setenv("GINNO_FAKE_LLM_SCRIPTS", json.dumps([{"content": "Review complete."}]))
+    port = harness._free_port()
+    proc, log = harness._spawn(tmp_path, port)
+    try:
+        harness._wait_health(port)
+        sid = harness._api(port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": str(tmp_path), "title": "Diagram test",
+        })["id"]
+        xml = '<mxfile>' + ''.join(
+            f'<diagram name="Sheet {i}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+            f'<mxCell id="2" parent="1" vertex="1" value="node-{i}">'
+            '<mxGeometry x="20" y="20" width="80" height="30" as="geometry"/></mxCell>'
+            '</root></mxGraphModel></diagram>' for i in (1, 2)) + '</mxfile>'
+        with sync_playwright() as pw:
+            browser, page = harness._new_page(pw)
+            try:
+                page.set_default_timeout(7000)
+                open_session(page, port, sid)
+                panel = page.locator('[data-app-surface="session"]')
+                for _ in range(2):
+                    page.get_by_role("button", name="Open app", exact=True).click()
+                    page.locator('dialog input[type="file"]').set_input_files({
+                        "name": "test.drawio", "mimeType": "application/xml", "buffer": xml.encode(),
+                    })
+                    expect(page.locator("dialog[open]")).to_have_count(0)
+                    expect(panel.get_by_text("Sheet 1", exact=True)).to_be_visible()
+                entries = harness._api(port, "GET", f"/api/files?session_id={sid}")
+                first, second = sorted(entries, key=lambda f: f["created"])
+                assert first["id"] != second["id"]
+                panel.get_by_text("Sheet 2", exact=True).click()
+                expect(panel.locator("iframe")).to_have_attribute("title", "test.drawio — Sheet 2")
+                page.set_viewport_size({"width": 760, "height": 820})
+                composer = page.locator("textarea:visible").first
+                composer.fill("Explain the nodes")
+                composer.press("Enter")
+                expect(page.locator("[data-app-turn]")).to_contain_text("Review complete.", timeout=15000)
+                sent = [msg["content"] for row in model_log.read_text().splitlines()
+                        for msg in json.loads(row)["messages"] if msg["type"] == "human" and "Explain the nodes" in msg["content"]]
+                assert sent and second["id"] in sent[-1] and second["path"] in sent[-1]
+                assert first["id"] not in sent[-1] and 'view="page-2"' in sent[-1] and "diagram 2" in sent[-1]
+                assert "<mxfile>" not in sent[-1]
+                page.reload()
+                expect(panel.locator("iframe")).to_have_attribute("title", "test.drawio — Sheet 2")
             finally:
                 browser.close()
     finally:

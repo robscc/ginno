@@ -23,8 +23,19 @@ export function matchesMcpApp(target: McpAppTarget, app: Pick<McpAppResult, "ser
     && target.instanceId === app.instanceId;
 }
 
+export const LOCAL_DRAWIO = { server: "Draw.io", tool: "mcp_ginno_local_drawio", resourceUri: "ui://ginno/local-drawio" };
+export function localDiagram(sessionId: string, id: string, name: string, page = 1): McpAppTarget {
+  const title = name.replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, "").slice(0, 64).replace(/[\ud800-\udbff]$/, "").trim();
+  return { sessionId, app: LOCAL_DRAWIO, instanceId: id, view: { id: `page-${page}`, title: title || "Draw.io" } };
+}
+export function isLocalDiagram(t: McpAppTarget) {
+  return t.app.tool === LOCAL_DRAWIO.tool && t.app.server === LOCAL_DRAWIO.server &&
+    t.app.resourceUri === LOCAL_DRAWIO.resourceUri && /^[a-f0-9]{10}$/.test(t.instanceId ?? "") &&
+    /^page-[1-9]\d{0,5}$/.test(t.view?.id ?? "");
+}
+
 export function appKey(t: McpAppTarget) {
-  return JSON.stringify([t.sessionId, t.app.server, t.app.resourceUri, t.instanceId, t.view?.id]);
+  return JSON.stringify([t.sessionId, t.app.server, t.app.resourceUri, t.instanceId, isLocalDiagram(t) ? undefined : t.view?.id]);
 }
 
 export function tabLabel(t: McpAppTarget) {
@@ -40,6 +51,9 @@ export function selectTab(ws: Workspace, tab: Tab, fresh = false): Workspace {
   if (!fresh && !old && sibling) tab = { ...sibling, pinned: false, activityTurn: undefined, target: tab.target };
   // Opening a historical card must not undo more recent app callbacks.
   let tabs = old ? ws.tabs : [...ws.tabs, tab];
+  if (isLocalDiagram(tab.target)) {
+    return { ...ws, selected, tabs: tabs.map(it => it === old ? { ...it, target: tab.target } : it) };
+  }
   if (fresh || !old?.result) {
     tabs = tabs.map((it) => {
       if (!matchesMcpApp(it.target, { ...tab.target.app, instanceId: tab.target.instanceId })) return it;
