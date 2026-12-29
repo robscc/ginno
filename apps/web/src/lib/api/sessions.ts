@@ -407,7 +407,7 @@ export function getSessionHistoryPage(
   for (const [name, value] of Object.entries(options)) if (value) query.set(name, value);
   return jsonStrict<HistoryResult & { page: HistoryPage }>(
     `${BASE}/sessions/${encodeURIComponent(id)}/history?${query}`,
-    signal ? { signal } : undefined,
+    { signal, cache: "no-store" },
   );
 }
 

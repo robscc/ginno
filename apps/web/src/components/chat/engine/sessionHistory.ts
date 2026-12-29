@@ -99,8 +99,21 @@ export function createSessionHistoryOps({
     }
   }
 
+  function idle(sid: string) {
+    return !liveBySessionRef.current[sid] && !busyBySessionRef.current[sid] &&
+      !serverRunningRef.current[sid] && !ctx.compactionRef.current[sid];
+  }
+
+  /** A cached tab may be stale even if the session list timestamp is unchanged.
+   * Leave failed cold loads and streaming turns to their own recovery paths. */
+  function revalidateVisibleHistory(sid: string) {
+    const state = historyRef.current.get(sid);
+    if (curSessionIdRef.current !== sid || !state?.page || !idle(sid)) return;
+    refreshSessionHistory(sid);
+  }
+
   /** Refresh the cached tail after missed activity without replaying sends. */
-  function refreshSessionHistory(sid: string) {
+  function refreshSessionHistory(sid: string, attempt = 0) {
     if (missingSessionsRef.current.has(sid) || resources.isPurged(sid)) return;
     const state = historyRef.current.get(sid);
     if (!state?.page) {
@@ -115,10 +128,39 @@ export function createSessionHistoryOps({
       }
       return;
     }
-    void readHistory(getCurrentCtx(), sid, "latest", (mapped, live) => {
+    if (state.refresh) {
+      state.refresh.again = true;
+      return;
+    }
+    const refresh = { again: false };
+    state.refresh = refresh;
+    const epoch = resourceEpochRef.current[sid];
+    const current = () => historyRef.current.get(sid) === state && epoch === resourceEpochRef.current[sid];
+    const work = readHistory(getCurrentCtx(), sid, "latest", (mapped, live) => {
       commitHistory(sid, mapped, live, false);
       syncDisplay(sid);
-    }).catch(() => { /* next activity hint / poll retries */ });
+    });
+    const pending = state.pending;
+    const finish = (retryable: boolean) => {
+      if (state.refresh !== refresh) return;
+      delete state.refresh;
+      if (!current()) return;
+      if (refresh.again) {
+        refreshSessionHistory(sid);
+      } else if (retryable && attempt < 2 && curSessionIdRef.current === sid) {
+        // A settled, fully connected tab may never get another event. Retry
+        // only this read, never an invoke, and yield to a newer read or turn.
+        setTimeout(() => {
+          if (current() && state.pending === pending && curSessionIdRef.current === sid && idle(sid)) {
+            refreshSessionHistory(sid, attempt + 1);
+          }
+        }, attempt ? 1800 : 450);
+      }
+    };
+    void work.then(() => finish(false), (error: unknown) => {
+      const reason = historyFailure(error);
+      finish(reason.kind === "connection" || (reason.kind === "http" && reason.status >= 500));
+    });
   }
 
   /** Background warm-up for a cold session (manager concurrency-limited). */
@@ -136,5 +178,5 @@ export function createSessionHistoryOps({
     }
   }
 
-  return { loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, warmSessionHistory, retryInitialHistory };
+  return { loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, revalidateVisibleHistory, warmSessionHistory, retryInitialHistory };
 }

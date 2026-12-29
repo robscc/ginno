@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getReadingAnchor, saveReadingAnchor, clearReadingAnchor } from "@/lib/sessionReading";
 import { readingMessageId, readingRowKey } from "../stream/transcriptReading";
+import type { HistoryPage } from "@/lib/api/sessions";
 import type { EngineCtx } from "./ctx";
 import { mergeSettledHistory, readHistory } from "./history";
 import { createSessionHistoryOps } from "./sessionHistory";
@@ -31,6 +32,10 @@ function ctx(): EngineCtx {
     g: { sessions: [], markSessionUnread: () => {} },
     historyRef: { current: new Map() },
     storeRef: { current: {} },
+    curSessionIdRef: { current: "s1" },
+    busyBySessionRef: { current: {} },
+    serverRunningRef: { current: {} },
+    compactionRef: { current: {} },
     liveBySessionRef: { current: {} },
     orphanStreamRef: { current: {} },
     syncDisplay: vi.fn(),
@@ -49,6 +54,73 @@ function abortAll(c: EngineCtx, sid: string) {
 
 describe("history reads under resource generations", () => {
   beforeEach(() => { getSessionHistoryPage.mockReset(); });
+
+  function warmSession() {
+    const c = ctx();
+    c.historyRef.current.set("s1", { page: response([]).page as HistoryPage });
+    const ops = createSessionHistoryOps({
+      ctx: c, getCurrentCtx: () => c, resources: { isPurged: () => false }, resourcesRef: { current: null },
+      missingSessionsRef: { current: new Set() }, appendDevSwapResult: vi.fn(), dropAbsorbedSteers: vi.fn(),
+    });
+    return { c, ...ops };
+  }
+
+  it("combines overlapping completion hints into one trailing read", async () => {
+    const { c, refreshSessionHistory } = warmSession();
+    const first = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(first.promise).mockResolvedValueOnce(
+      response([{ id: "final", role: "assistant", blocks: [] }]),
+    );
+    refreshSessionHistory("s1");
+    await Promise.resolve();
+    for (let i = 0; i < 8; ++i) refreshSessionHistory("s1");
+    expect(getSessionHistoryPage).toHaveBeenCalledTimes(1);
+    first.resolve(response([]));
+    await c.historyRef.current.get("s1")!.pending;
+    await c.historyRef.current.get("s1")!.pending;
+    expect(getSessionHistoryPage).toHaveBeenCalledTimes(2);
+    expect(c.storeRef.current.s1.map(row => row.id)).toEqual(["final"]);
+  });
+
+  it("does not revalidate another tab or a streaming, waiting or compacting session", () => {
+    const { c, revalidateVisibleHistory } = warmSession();
+    c.curSessionIdRef.current = "s2";
+    revalidateVisibleHistory("s1");
+    c.curSessionIdRef.current = "s1";
+    c.liveBySessionRef.current.s1 = "live";
+    revalidateVisibleHistory("s1");
+    c.liveBySessionRef.current.s1 = null;
+    c.busyBySessionRef.current.s1 = true;
+    revalidateVisibleHistory("s1");
+    c.busyBySessionRef.current.s1 = false;
+    c.serverRunningRef.current.s1 = true;
+    revalidateVisibleHistory("s1");
+    c.serverRunningRef.current.s1 = false;
+    c.compactionRef.current.s1 = { stage: "writing" } as NonNullable<typeof c.compactionRef.current.s1>;
+    revalidateVisibleHistory("s1");
+    expect(c.historyRef.current.get("s1")?.pending).toBeUndefined();
+  });
+
+  it.each(["active", "switched", "evicted", "new turn", "not found", "server failure"])("bounds failed refresh attempts when %s", async mode => {
+    vi.useFakeTimers();
+    try {
+      const { c, revalidateVisibleHistory } = warmSession();
+      c.storeRef.current.s1 = [{ id: "keep", role: "user", blocks: [] }];
+      const status = mode === "not found" ? 404 : mode === "server failure" ? 503 : 0;
+      getSessionHistoryPage.mockRejectedValue(status
+        ? Object.assign(new Error("HTTP"), { ginnoStatus: status }) : new TypeError("connection"));
+      revalidateVisibleHistory("s1");
+      await c.historyRef.current.get("s1")!.pending;
+      if (mode === "switched") c.curSessionIdRef.current = "s2";
+      if (mode === "evicted") abortAll(c, "s1");
+      if (mode === "new turn") c.liveBySessionRef.current.s1 = "new";
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(getSessionHistoryPage).toHaveBeenCalledTimes(mode === "active" || mode === "server failure" ? 3 : 1);
+      expect(c.storeRef.current.s1[0].id).toBe("keep");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("reconciles the human relay envelope with a live copy on reconnect and keeps stale pages closed", async () => {
     const c = ctx();
