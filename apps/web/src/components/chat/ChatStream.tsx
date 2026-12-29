@@ -82,7 +82,8 @@ import { SessionAppPanel } from "./mcpApps/SessionAppPanel";
 import { HideAppInput, useAppComposer } from "./mcpApps/AppComposer";
 import appStyles from "./mcpApps/AppComposer.module.css";
 import { AppTurnLine } from "./mcpApps/AppTurnLine";
-import { AskUserCard } from "./AskUserCard";
+import { DockedQuestionId } from "./AskUserCard";
+import type { QuestionDrafts } from "./stream/questionDraft";
 import type { QuestionBlock as PendingQuestion } from "./blocks/types";
 import { AppReference } from "./mcpApps/SessionAppTabs";
 import { pageReference } from "./mcpApps/pageReference";
@@ -453,9 +454,8 @@ export function ChatStream({
       reloadKey: contextReload,
     });
 
-  // A pending ask_user card parks the turn on an interrupt exactly like a
-  // permission prompt: while parked, a stray Escape must not cancel it and
-  // the composer waits — the card's 跳过 is the deliberate exit.
+  // Keep the interrupt in the transcript for replay. Its only live editor
+  // sits in the composer, including when an app covers the transcript.
   const question = useMemo(() => {
     for (const message of messages) {
       const pending = message.blocks.find((b): b is PendingQuestion => b.kind === "question" && b.status === "pending");
@@ -487,7 +487,7 @@ export function ChatStream({
     onSubmit: () => { if (!currentApp) jumpToLatest(); },
     trackAppTurn: currentApp ? preview?.trackTurn : undefined,
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
-    answerQuestion, homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
+    homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
     uploadOneDoc, attachOne, waitForSocketOpen,
     compactionRef, draftCacheRef,
@@ -561,15 +561,40 @@ export function ChatStream({
   const isChannel = session?.type === "channel";
   const localRoot = session && (!session.type || session.type === "main" || session.type === "quick")
     && !session.channel && !session.parent_session_id && !session.workflow_id && !isRemoteSession(session) && !isSyncReadonly(session);
+  const questionDrafts = useRef<QuestionDrafts>(new Map());
+  const docked = session && !isChannel && session.type !== "delegation" && !permission && !propose
+    && question?.id && (liveId !== null || serverRunning) ? question : undefined;
+  useEffect(() => {
+    if (!sessionId) return;
+    const saved = questionDrafts.current.get(sessionId);
+    if (saved && sourceMessages.some(m => m.blocks.some(b => b.kind === "question" && b.id === saved.id
+      && (!b.qid || !saved.qid || b.qid === saved.qid) && b.status !== "pending"))) {
+      questionDrafts.current.delete(sessionId);
+    }
+  }, [sessionId, sourceMessages]);
   const appInput = useAppComposer(currentApp, textareaRef, {
     draft: !!(input || attachments.length || fileAttachments.length),
-    reveal: !!(g.composerInsert || g.composerDragOver || composerHint || imagesReading),
+    reveal: !!(docked || g.composerInsert || g.composerDragOver || composerHint || imagesReading),
     parked: parked || !!compaction || !!proposeResult || goal?.status === "blocked" || !!(attachments.length || fileAttachments.length || steerItems.length),
     running, stop: stopTurn,
   });
   const composerBoxEl = (
     <Composer
       appMode={!!currentApp}
+      question={docked && session ? {
+        sid: session.id, block: docked, drafts: questionDrafts.current,
+        live: !compacting && !replacingSessions.current.has(session.id),
+        onAnswer: (id, text, option, skip, qid) => {
+          if (curSessionIdRef.current !== session.id || replacingSessions.current.has(session.id)) return false;
+          // Only a fixed-choice single question can redirect the current turn.
+          const redirect = !docked.multi && !docked.allowFreeText && !skip && option === null;
+          const sent = redirect
+            ? answerQuestion(id, "", null, true, qid, { text, agentId: session.agent_id ?? null })
+            : answerQuestion(id, text, option, skip, qid);
+          if (sent && !currentApp) jumpToLatest();
+          return sent;
+        },
+      } : undefined}
       inputLockedReason={inputLockedReason}
       compacting={compacting}
       g={g}
@@ -739,7 +764,7 @@ export function ChatStream({
       {/* V2 P1-2 「沉淀为…」: turn this session into a reusable skill / KB card
           / workflow. Kept out of the subagent and delegation (read-only) views
           ——渠道会话同属只读家族。 */}
-      {!currentApp && session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
+      {!docked && !currentApp && session.type !== "subagent" && session.type !== "delegation" && !isChannel && (
         <div className={`${CHAT_COL} mb-1 flex shrink-0 flex-wrap justify-end`}>
           {localRoot && <ComputerAccessLink sid={session.id} />}
           {localRoot && <BrowserAccessLink sid={session.id} />}
@@ -770,6 +795,7 @@ export function ChatStream({
       )}
       {sessionApps && preview?.sessionId === sessionId && <SessionAppPanel input={appInput} />}
       <div className={`relative flex-1 flex-col ${currentApp ? "hidden" : "flex"} ${plazaTeam ? "min-h-32" : "min-h-0"}`}>
+      <DockedQuestionId.Provider value={docked?.id}>
       <ChatTranscriptPanel
         sessionFind={sessionFind} scrollRef={scrollRef} innerRef={innerRef} stickRef={stickRef}
         resetTranscriptWindowRef={resetTranscriptWindowRef} transcriptScrollInputRef={transcriptScrollInputRef}
@@ -788,6 +814,7 @@ export function ChatStream({
         cancelRun={cancelRun} pauseRun={pauseRun} continueRun={continueRun} retryRun={retryRun}
         retryRunFromCheckpoint={retryRunFromCheckpoint} setConfirmDelRun={setConfirmDelRun}
       />
+      </DockedQuestionId.Provider>
       </div>
 
       {confirmDelRun && (
@@ -810,13 +837,6 @@ export function ChatStream({
           setInput(current => current.trim() ? current : text);
           requestAnimationFrame(() => textareaRef.current?.focus());
         }} />}
-      {currentApp && question && (
-        <div className="max-h-[34vh] shrink-0 overflow-y-auto px-6">
-          <div className={CHAT_COL}>
-            <AskUserCard key={question.id} block={question} live={liveId !== null || serverRunning} onAnswer={answerQuestion} />
-          </div>
-        </div>
-      )}
       {permission && !permission.cuaWaitId && (
         <PermissionPromptCard permission={permission} onRespond={respond} />
       )}
@@ -860,7 +880,7 @@ export function ChatStream({
 
       {/* Keep decisions in normal flow and the same composer mounted across layout changes. */}
       <div data-app-composer={currentApp ? (appInput.hidden ? "hidden" : appInput.floating ? "floating" : "docked") : undefined}
-        className={!currentApp ? "px-6 pb-5 pt-2" : appInput.hidden ? "" : appInput.floating ? appStyles.floating : appStyles.docked}>
+        className={docked ? "shrink-0 px-3 pb-2 pt-1 sm:px-6" : !currentApp ? "px-6 pb-5 pt-2" : appInput.hidden ? "" : appInput.floating ? appStyles.floating : appStyles.docked}>
         <div className={CHAT_COL}>
           {!hideDel && goal?.status === "blocked" && (
             <GoalBlockedCard
@@ -893,7 +913,7 @@ export function ChatStream({
               onDismiss={dismissSuggestion}
             />
           )}
-          {!currentApp && session.type !== "delegation" && (
+          {!docked && !currentApp && session.type !== "delegation" && (
             <div className="mb-2 flex flex-wrap gap-2 empty:hidden">{agentChipsEl}</div>
           )}
 
@@ -906,7 +926,7 @@ export function ChatStream({
                 <AppTurnLine key={currentApp.activityTurn.turnId} {...currentApp.activityTurn}
                   rows={sourceMessages} liveId={liveId} parked={parked} offline={wsStatus !== "live"} />
               )}
-              {currentApp && <div className="flex min-w-0 items-center gap-1 px-1 pt-1">
+              {currentApp && !docked && <div className="flex min-w-0 items-center gap-1 px-1 pt-1">
                 {attachApp && <AppReference />}
                 <HideAppInput state={appInput} />
               </div>}

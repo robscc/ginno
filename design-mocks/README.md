@@ -5,6 +5,7 @@
 
 | 文件 | 说明 | 关联文档 / 代码 |
 |---|---|---|
+| [question-composer.html](question-composer.html) | 单题与多题输入框。单题直答，多题可逐题填写、回看修改、核对后提交 | [走查与设计建议](../docs/design/ui-ux-review-2026-12-29.html#s1) · [答复语义](../docs/steering-design.md) |
 | [dingdocs.html](dingdocs.html) | 钉钉文档工作台、纯正文、版本对比、关注和顺丰网页试载 | [方案 A](../docs/design/dingdocs-dws-mcp-app.md) · [内嵌验证](dingdocs-probe/README.md) · [正式应用](../integrations/mcp/dingdocs/README.md) |
 | `agent-studio.html` | 智能体设置 / 智能体工作室（V6 终稿，v1–v5 迭代稿已删） | — |
 | `agent-team-design.html` | AgentTeam 模式原型（实体化 Agent + 团队协作，三视图） | `docs/agent-team-design.md` |

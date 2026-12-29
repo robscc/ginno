@@ -10,7 +10,6 @@ import { useTranslations } from "next-intl";
 import type { useGinno } from "@/lib/store";
 import type { SessionMeta } from "@/lib/types";
 import { createKeyConflict, forgetCreateKey, takeCreateKey } from "@/lib/createKey";
-import type { QuestionBlock } from "@/components/chat/blocks";
 import { HOME_SLOT, draftSlotOf, type useChatStreamEngine } from "../useChatStreamEngine";
 import type { useModelPick } from "../useModelPick";
 import type { useComposerFiles } from "../useComposerFiles";
@@ -67,7 +66,6 @@ export function useComposerSend({
   enqueueSteer,
   respond,
   respondPropose,
-  answerQuestion,
   homeCreatingRef,
   homeModel,
   pendingMounts,
@@ -112,7 +110,6 @@ export function useComposerSend({
   enqueueSteer: ReturnType<typeof useChatStreamEngine>["enqueueSteer"];
   respond: ReturnType<typeof useChatStreamEngine>["respond"];
   respondPropose: ReturnType<typeof useChatStreamEngine>["respondPropose"];
-  answerQuestion: ReturnType<typeof useChatStreamEngine>["answerQuestion"];
   homeCreatingRef: { current: boolean };
   homeModel: ReturnType<typeof useModelPick>["homeModel"];
   pendingMounts: ReturnType<typeof useModelPick>["pendingMounts"];
@@ -142,18 +139,8 @@ export function useComposerSend({
   latestDraft.current = { sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, send };
   useEffect(() => () => { queuedSave.current = null; }, [session?.id]);
 
-  /** The pending ask_user card of the displayed session, if any. */
-  function pendingQuestionBlock(): QuestionBlock | null {
-    for (const m of storeRef.current[curSessionIdRef.current ?? ""] ?? []) {
-      for (const b of m.blocks) {
-        if (b.kind === "question" && b.status === "pending") return b;
-      }
-    }
-    return null;
-  }
-
-  /** Typing at a parked card means "answer" or "change of mind" (design §3.4):
-   *  the turn is waiting on the user, not working, so this never queues. */
+  // Questions have a separate editor. Permissions and proposals retain the
+  // original change-of-mind path (steering design §3.4).
   function handleParkedSend(sid: string, text: string, agentId: string | null) {
     if (permission) {
       // Change of mind: don't run this tool, do what I just said instead. The
@@ -169,18 +156,6 @@ export function useComposerSend({
       respondPropose("deny");
       return;
     }
-    const q = pendingQuestionBlock();
-    if (!q) return;
-    if (q.allowFreeText) {
-      // Answer: the typed text IS the answer. Never ALSO steer it — the model
-      // would see it twice.
-      answerQuestion(q.id ?? "", text, null, false);
-      return;
-    }
-    // Fixed choices only: skip the question and steer the text instead, as the
-    // instruction the user would rather give.
-    enqueueSteer(sid, text, agentId);
-    answerQuestion(q.id ?? "", "", null, true);
   }
 
   // ---- composer ↑/↓ input history (inputHistory.ts) ----------------------
@@ -247,6 +222,9 @@ export function useComposerSend({
       return;
     }
     if (parked) {
+      // Never consume an ordinary draft as an answer while the editor is
+      // mounting, reconnecting or waiting for an in-flight model switch.
+      if (!permission && !propose) return;
       if (!text) return;
       onSubmit();
       inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);

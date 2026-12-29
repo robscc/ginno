@@ -1,0 +1,64 @@
+.editor {
+  container: question / inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(56dvh, 520px);
+  color: rgb(var(--txt));
+  font-size: var(--ui-font);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.editor button {
+  min-height: var(--ui-action-h);
+  padding: 3px 8px;
+  border-radius: 7px;
+}
+.editor button:disabled { opacity: .48; cursor: not-allowed; }
+.editor button:focus-visible { outline: 2px solid rgb(var(--accent)); outline-offset: -2px; }
+.editor button:not(:disabled):hover, .steps [aria-current], .choices [aria-pressed=true] {
+  background: rgb(var(--accent) / .12);
+  color: rgb(var(--accent));
+}
+.body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.body:empty, .choices:empty, .controls:empty { display: none; }
+.choices, .steps, .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.steps { margin-bottom: 6px; }
+.steps button, .choices button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  background: rgb(var(--panel));
+  border: 1px solid rgb(var(--line2));
+  max-width: 100%;
+  min-width: 0;
+}
+.steps button { flex: 1 1 0; justify-content: center; white-space: nowrap; }
+.steps button span:empty { display: none; }
+.steps [aria-current], .choices [aria-pressed=true] { border-color: rgb(var(--accent) / .65); }
+.choices button { text-align: left; justify-content: space-between; min-height: var(--ui-control-h); padding: 6px 10px; }
+.editor textarea {
+  width: 100%; min-height: 42px; max-height: 14dvh; resize: none;
+  padding: 7px 2px 0; background: transparent; color: inherit;
+  border-top: 1px solid rgb(var(--line)); outline: none; font-size: max(14px, 1em);
+}
+.hint { font-size: .75rem; color: rgb(var(--muted)); }
+.controls { gap: 3px; }
+.controls .primary, .controls .primary:not(:disabled):hover {
+  background: rgb(var(--accent)); color: white; padding-inline: 12px;
+}
+.body:focus { outline: none; }
+@container question (max-width: 510px) { .hint { display: none; } }
+@container question (max-width: 340px) {
+  .steps button { padding-inline: 4px; flex: 1 0 44px; }
+  .controls button { padding-inline: 5px; }
+}
+@media (pointer: coarse) {
+  .editor button { min-height: 44px; min-width: 44px; }
+  .hint { display: none; }
+  .editor textarea { font-size: 16px; min-height: 44px; }
+}
+@media (max-height: 640px) {
+  .editor { gap: 3px; max-height: min(58dvh, 340px); }
+  .editor textarea { height: 42px; }
+}

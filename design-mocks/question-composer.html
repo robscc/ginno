@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Ginno · 单题与多题输入框</title>
+<style>
+*{box-sizing:border-box} :root{--base:#f5f5f8;--panel:#fff;--card:#f7f7fa;--line:#dfdfe8;--txt:#191923;--muted:#61616e;--accent:#6741c6;--tint:#f2edff;--wait:#855100;--ok:#006c51;--target:32px}
+@media(prefers-color-scheme:dark){:root{--base:#0a0a0f;--panel:#101017;--card:#191923;--line:#363642;--txt:#efeff4;--muted:#b1b1c1;--accent:#bea7ff;--tint:#2b2048;--wait:#efbf6b;--ok:#69d0af}}
+body{margin:0;background:var(--base);color:var(--txt);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+button,textarea{font:inherit;color:inherit}button{display:inline-flex;align-items:center;justify-content:center;min-height:var(--target);padding:4px 11px;gap:6px;border:1px solid transparent;border-radius:7px;background:none;font-size:13px;font-weight:500;cursor:pointer}button:hover:not(:disabled){background:var(--tint);color:var(--accent)}button:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}button:disabled{cursor:default}button[aria-pressed=true]{color:var(--accent);background:var(--tint)}[hidden]{display:none!important}p,h1,h2{margin:0}svg{height:16px;width:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+main{width:min(820px,100%);margin:auto;padding:clamp(14px,5vh,60px) 24px 24px}.line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.grow{min-width:0;flex:1}.small{font-size:12px;color:var(--muted)}.intro{margin-bottom:16px}.intro b{letter-spacing:.02em}.intro .label{border-left:1px solid var(--line);padding-left:10px}h1{margin:8px 0 14px;font-size:22px;font-weight:600;letter-spacing:-.03em}.scene{gap:5px}.scene button{color:var(--muted)}.scene button[aria-pressed=true]{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 24%,transparent)}
+.work{background:var(--panel);border:1px solid var(--line);border-radius:15px;box-shadow:0 10px 32px #20204409;overflow:hidden}.bar{min-height:52px;border-bottom:1px solid var(--line);padding:10px 20px}.bar b{font-size:15px}.state{font-size:12px;color:var(--wait);white-space:nowrap}.state::before{content:'';display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;margin-right:6px}.state.done{color:var(--ok)}.content{padding:24px;display:flex;flex-direction:column;gap:24px}.thread{min-height:clamp(145px,24vh,240px);display:flex;flex-direction:column;gap:18px}.mine{align-self:flex-end;background:var(--tint);max-width:86%;padding:10px 14px;border-radius:12px 12px 3px 12px}.identity{font-weight:600;font-size:13px;margin-bottom:5px;gap:7px}.identity svg{color:var(--accent)}.reply{font-size:14px;line-height:1.7}#receipt{color:var(--ok);white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;margin-top:10px}#follow{display:flex;flex-direction:column;gap:8px;white-space:pre-wrap;overflow-wrap:anywhere}#follow:empty{display:none}
+.box{border:1px solid var(--line);border-radius:13px;padding:12px 14px;box-shadow:0 2px 6px #11112608}.box.asking{border-color:color-mix(in srgb,var(--accent) 50%,var(--line))}.box:focus-within{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 10%,transparent)}.prompt{padding-bottom:12px;border-bottom:1px solid var(--line);margin-bottom:9px}.prompt strong{color:var(--accent);font-size:13px}.prompt h2{font-size:15px;font-weight:600;line-height:1.5;margin:6px 0 10px}.options{display:flex;flex-wrap:wrap;gap:8px}.options button{border-color:var(--line);min-height:max(var(--target),36px);background:var(--card);justify-content:space-between;gap:16px}.options svg{height:14px;width:14px;color:var(--muted)}.prompt .quiet,.foot .quiet{color:var(--muted);font-size:13px;padding:4px 7px}.foot{gap:5px;margin-top:5px}.primary{color:white;background:#6941ca;padding-inline:14px;min-width:75px}.primary:disabled{color:var(--muted);background:var(--card);border-color:var(--line)}button.primary:hover:not(:disabled){background:#5130a8;color:white}textarea{display:block;width:100%;padding:6px 3px;border:none;outline:none;resize:vertical;min-height:56px;max-height:160px;background:transparent;line-height:1.55}textarea::placeholder{color:var(--muted)}textarea:focus-visible{outline:none}.draftline{font-size:13px;color:var(--muted);line-height:1.6;padding-bottom:5px}.hint{font-size:12px;color:var(--muted);align-self:center}.note{font-size:13px;color:var(--muted);margin-top:14px;line-height:1.7}.summary{font-size:13px;margin-top:8px}.qhistory{color:var(--muted);margin-top:8px;font-size:13px}
+@media(pointer:coarse){:root{--target:44px}button{min-width:44px}textarea{font-size:16px}.hint{display:none}}
+@media(max-width:560px){main{padding:12px 10px 16px}.intro{margin-bottom:9px}h1{font-size:18px;margin:6px 0 9px}.line{gap:6px}.content{padding:13px 11px;gap:16px}.bar{padding:8px 12px;min-height:44px}.bar b{font-size:14px}.scene{gap:3px}.scene button{font-size:13px;padding-inline:8px}.box{padding:8px 10px}.thread{min-height:0;gap:12px}.hint{display:none}.options button{flex:1;gap:6px;white-space:nowrap;padding-inline:9px}.mine{padding:8px 11px}.prompt h2{font-size:14px;margin:2px 0 8px}.primary{padding-inline:10px}.foot{gap:3px}.prompt{padding-bottom:8px;margin-bottom:4px}.note{font-size:12px}.intro .label{font-size:11px}}
+@media(max-height:620px){main{padding-block:8px}.thread{min-height:0;gap:6px}.mine:not(#follow .mine),h1,.identity,.summary{display:none}.content{gap:10px;padding-block:10px}.bar{min-height:36px;padding-block:4px}.intro{margin-bottom:6px}.prompt h2{margin-block:3px}.prompt{padding-bottom:6px}.box{padding-block:6px}.foot{margin-top:0}textarea{min-height:42px;height:42px}.scene{margin-top:4px}}
+
+/* Multiple questions use the same text area as a single answer. */
+#multi .mq-steps{display:flex;gap:6px;margin:4px 0 14px;overflow-x:auto;scrollbar-width:thin}
+.mq-steps button{flex:1;min-width:max-content;gap:7px;color:var(--muted);background:var(--card);padding:6px 12px}
+.mq-steps button[aria-current=step]{color:var(--accent);background:var(--tint);border-color:color-mix(in srgb,var(--accent) 42%,transparent)}
+.mq-steps i{border-radius:50%;font:600 12px/19px system-ui;width:19px;background:var(--panel);box-shadow:inset 0 0 0 1px var(--line)}
+.mq-steps button[data-ready=yes] i{color:var(--ok)}
+.mq-steps button[aria-current=step] i{color:#fff;background:#6941ca;box-shadow:none}
+#multi h2{font-size:15px;font-weight:600;line-height:1.5;margin:0 0 9px;outline:none}
+#multi .options button{white-space:normal;text-align:left}
+#multi .options button[aria-pressed=true]{color:var(--accent);background:var(--tint);border-color:var(--accent)}
+#multi .options button::after{content:'→';font-size:15px;color:var(--muted)}
+#multi .options button[aria-pressed=true]::after{content:'✓';color:var(--accent)}
+#multi .options{padding-bottom:9px}#multi .options:empty{display:none}
+#box.multi-open textarea{border-top:1px solid var(--line);border-radius:0;min-height:48px;padding-top:9px}
+#multi .review{display:grid;max-height:42vh;overflow-y:auto;overscroll-behavior:contain}
+.review button{display:grid;grid-template-columns:auto 1fr auto;gap:12px;min-height:46px;text-align:left;border-radius:0;border-top:1px solid var(--line);padding:8px 2px}
+.review span{white-space:pre-wrap;overflow-wrap:anywhere}.review em{font-style:normal;color:var(--accent)}.review b{color:var(--muted);font-weight:500;font-size:12px}
+#multi-foot{padding-top:6px}.mq-danger{color:#b13122;background:#fff1ec}.mq-danger:hover:not(:disabled){color:#9a2116;background:#ffe4de}
+#multi .line strong{color:var(--accent);font-size:13px}#multi .line{min-height:var(--target);margin-bottom:4px}
+#multiStatus{font-size:12px;color:var(--muted)}#multi .quiet{padding-inline:6px;color:var(--muted)}
+#multiConfirm{color:var(--muted);font-size:13px;margin:6px 0 12px}
+@media(max-width:560px){.scene button{padding-inline:7px}.mq-steps button{padding:4px 7px;gap:4px}#multi .mq-steps{gap:4px;margin:1px 0 10px}.mq-steps i{width:17px;line-height:17px}#multi .options button{padding-inline:8px;gap:4px}#multi h2{font-size:14px}#multi-foot button{padding-inline:9px}.review button{gap:8px}.review b{max-width:5em}}
+@media(max-width:360px){.scene{display:grid;grid-template-columns:repeat(4,1fr)}.scene button{padding:3px 1px;font-size:12px}.mq-steps button{padding:4px}.mq-steps i{display:none}#multi .options button{min-width:106px}}
+@media(max-height:620px){.work:has(.multi-open) .thread{display:none}#multi .options{padding-bottom:4px}#multi .mq-steps{margin-bottom:6px}#multi h2{margin-bottom:6px}#multi .review{max-height:36vh}#box.multi-open textarea{min-height:42px}#multi-foot{padding-top:2px}}
+</style>
+</head>
+<body>
+<main>
+<div class="intro">
+ <div class="line"><b>Ginno</b><span class="small label">交互原型 · 仅本地演示</span><span class="grow"></span><button id="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v6h6M4 11a8 8 0 1 1 2 7"/></svg>重试本题</button></div>
+ <h1>在输入框回答问题</h1>
+ <div class="line scene" role="group" aria-label="演示情景"><button data-scene="multi" aria-pressed="true">多题</button><button data-scene="options" aria-pressed="false">单题选填</button><button data-scene="text" aria-pressed="false">纯文本</button><button data-scene="draft" aria-pressed="false">已有草稿</button></div>
+</div>
+<section class="work" aria-label="问答会话">
+ <header class="bar line"><b class="grow">12 月订单核对</b><span id="state" role="status" class="state">等你回答</span></header>
+ <div class="content">
+  <div class="thread">
+   <p class="mine">核对本月订单和退款，列出跨月差异。</p>
+   <div><div class="identity line"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 6 6 6-6 6m9 0h7"/></svg>开发助手</div>
+    <p class="reply" id="lead"></p><p id="history" class="qhistory" hidden></p><p id="receipt" role="status" hidden></p>
+   </div><div id="follow"></div>
+  </div>
+  <div class="box asking" id="box">
+   <div id="multi" hidden>
+    <div class="line"><strong id="multiMode">回答问题</strong><span class="grow" id="multiStatus" role="status"></span><button class="quiet" id="skipGroup">全部跳过</button></div>
+    <div class="mq-steps" id="mqSteps" role="group" aria-label="切换问题"></div>
+    <h2 id="mqTitle" tabindex="-1"></h2>
+    <div class="options" id="mqChoices" role="group" aria-label="选择答案并继续"></div>
+    <div class="review" id="mqReview" hidden></div>
+    <p id="multiConfirm" hidden>已填写的答案不会发出，三项都交给助手判断。</p>
+   </div>
+   <div id="prompt" class="prompt">
+    <div class="line"><strong class="grow" id="mode">回答问题</strong><button class="quiet" id="skip" title="跳过本题，让助手自行判断">跳过本题</button></div>
+    <h2 id="question"></h2>
+    <div class="options" id="options" role="group" aria-label="点选直接回答">
+     <button>按下单月<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+     <button>按退款月<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg></button>
+    </div>
+   </div>
+   <div class="draftline" id="draftline" hidden></div>
+   <textarea id="entry" rows="2" aria-label="回答问题" aria-describedby="question" placeholder="也可以直接输入答案…"></textarea>
+   <div class="line foot" id="multi-foot" hidden>
+    <button id="previous">上一题</button><span class="grow"></span>
+    <span class="hint" id="multiHint"></span><button class="primary" id="next">下一题</button>
+   </div>
+   <div class="line foot" id="single-foot"><button id="draft" class="quiet" hidden>查看原草稿</button><span class="grow"></span><span class="hint" id="hint">Enter 回答 · Shift + Enter 换行</span><button class="primary" id="submit" disabled>回答</button></div>
+  </div>
+ </div>
+</section>
+<p class="note" id="note"></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const entry=$('entry'), submit=$('submit');
+let scene='multi', answered=false, reviewing=false, original='', answer='', composing=false;
+// Questions are independent until the entire group is confirmed.
+const questions=[
+  {name:'口径',title:'这 12 笔跨月退款应当计入哪个月份？',options:['按下单月','按退款月'],placeholder:'或输入其他统计口径…'},
+  {name:'内容',title:'明细表需要包含哪些订单？',options:['仅跨月退款','全部退款']},
+  {name:'文件名',title:'导出的明细表叫什么名字？',options:[],placeholder:'输入文件名，例如 12 月退款明细…'}
+];
+let group=null;
+function newGroup(){
+  return {index:0,phase:'edit',returnToReview:false,answers:questions.map(()=>({choice:null,text:''}))};
+}
+function groupActive(){return scene==='multi'&&!answered}
+function valueAt(i){const a=group.answers[i];return a.choice===null?a.text.trim():questions[i].options[a.choice]}
+function countDone(){return questions.filter((_,i)=>valueAt(i)).length}
+function refreshSteps(){
+  $('multiStatus').textContent=`已填 ${countDone()} / ${questions.length}`;
+  Array.from($('mqSteps').children).forEach((b,i)=>{
+    const done=Boolean(valueAt(i));b.dataset.ready=done?'yes':'no';
+    b.firstChild.textContent=done?'✓':String(i+1);
+    b.setAttribute('aria-label',`第 ${i+1} 题，${questions[i].name}，${done?'已填':'待填'}`);
+  });
+  Array.from($('mqChoices').children).forEach((b,i)=>b.setAttribute('aria-pressed',String(group.answers[group.index].choice===i)));
+  $('next').disabled=composing||(group.phase==='edit'?!valueAt(group.index):group.phase==='review'&&countDone()!==questions.length);
+}
+function goToQuestion(index,fromReview=false){
+  group.index=index;group.phase='edit';group.returnToReview=fromReview;renderGroup(true);
+}
+function renderGroup(moveFocus=false){
+  const {index,phase,answers,returnToReview}=group,q=questions[index];
+  const edit=phase==='edit',review=phase==='review',skipping=phase==='skip';
+  $('prompt').hidden=$('draftline').hidden=$('single-foot').hidden=true;
+  $('multi').hidden=$('multi-foot').hidden=false;
+  $('box').classList.add('asking','multi-open');
+  $('multiMode').textContent=edit?'回答问题':review?'核对答案':'全部跳过';
+  $('skipGroup').hidden=skipping;$('multiConfirm').hidden=!skipping;
+  $('mqSteps').hidden=!edit;$('mqReview').hidden=!review;$('mqChoices').hidden=!edit||!q.options.length;
+  $('mqSteps').replaceChildren();$('mqReview').replaceChildren();$('mqChoices').replaceChildren();
+  $('mqTitle').textContent=edit?q.title:review?'确认这三项后，助手将继续处理。':'确定跳过全部问题？';
+  if(edit)questions.forEach((item,i)=>{
+    const b=document.createElement('button');b.append(document.createElement('i'),item.name);
+    if(i===index)b.setAttribute('aria-current','step');
+    b.onclick=()=>goToQuestion(i);$('mqSteps').append(b);
+  });
+  if(edit)q.options.forEach((label,i)=>{
+    const b=document.createElement('button');b.textContent=label;
+    b.onclick=()=>{if(!groupActive()||composing||group.phase!=='edit'||group.index!==index)return;
+      answers[index]={choice:i,text:''};advance();};$('mqChoices').append(b);
+  });
+  if(review)questions.forEach((item,i)=>{
+    const b=document.createElement('button'),name=document.createElement('b'),text=document.createElement('span'),change=document.createElement('em');
+    name.textContent=`${i+1} · ${item.name}`;text.textContent=valueAt(i);change.textContent='修改';
+    b.append(name,text,change);b.onclick=()=>goToQuestion(i,true);$('mqReview').append(b);
+  });
+  entry.hidden=!edit||!q.placeholder;entry.readOnly=false;entry.value=edit?answers[index].text:'';
+  entry.placeholder=q.placeholder||'';entry.setAttribute('aria-describedby','mqTitle');entry.setAttribute('aria-label',`第 ${index+1} 题，${q.name}`);
+  $('previous').textContent=skipping?'取消':review?'返回修改':'上一题';
+  $('previous').hidden=edit&&(returnToReview||index===0);
+  const lastOpen=questions.every((_,i)=>i===index||valueAt(i));
+  $('next').textContent=skipping?'确认全部跳过':review?'提交全部（3）':lastOpen?'核对答案':index===questions.length-1?'补填前面的问题':'下一题';
+  $('next').className=skipping?'mq-danger':'primary';
+  $('multiHint').textContent=edit?(entry.hidden?'点选后继续':`Enter ${$('next').textContent} · Shift + Enter 换行`):'';
+  $('note').textContent=edit?'点选或回车只保存到本组，随时可以点题号修改。核对后一次提交。':review?'点任意一行修改。确认后，三项答案会一起交给助手。':'取消跳过可以回到刚才的步骤，已填内容仍保留。';
+  refreshSteps();
+  if(moveFocus){
+    const focus=skipping?$('previous'):edit&&!q.options.length?entry:$('mqTitle');
+    focus.focus({preventScroll:true});$('box').scrollIntoView({block:'nearest'});
+  }
+}
+function advance(){
+  if(!groupActive()||composing||group.phase!=='edit'||!valueAt(group.index))return;
+  for(let step=1;step<questions.length;step++){
+    const i=(group.index+step)%questions.length;
+    if(!valueAt(i)){goToQuestion(i);return}
+  }
+  group.phase='review';renderGroup(true);
+}
+function finishGroup(skip){
+  if(!groupActive()||composing||group.phase!==(skip?'skip':'review')||(!skip&&countDone()!==questions.length))return;
+  const results=questions.map((q,i)=>`${q.name} · ${valueAt(i)}`);
+  answered=true;$('history').hidden=true;$('receipt').hidden=false;
+  $('receipt').textContent=skip?'已跳过全部 3 个问题，交给助手判断。':results.join('\n');
+  $('state').textContent=skip?'已全部跳过':'已提交 3 项回答';$('state').classList.add('done');
+  group=null;render();$('note').textContent='已恢复提问前的草稿。原型仅在本地演示，没有发送任何消息。';
+}
+$('skipGroup').onclick=()=>{group.resume=group.phase;group.phase='skip';renderGroup(true)};
+$('previous').onclick=()=>{
+  if(group.phase==='skip'){group.phase=group.resume;renderGroup(true)}
+  else if(group.phase==='review')goToQuestion(group.index,true);
+  else if(group.index)goToQuestion(group.index-1);
+};
+$('next').onclick=()=>{if(!groupActive())return;if(group.phase==='edit')advance();else finishGroup(group.phase==='skip')};
+function loadExample(key,reset=false){
+  if(key===scene&&!reset)return;
+  if(groupActive()&&group?.phase==='skip')group.phase=group.resume;
+  if(key==='multi'&&(reset||!group))group=newGroup();
+  $('reset').lastChild.textContent=key==='multi'?'重试本组':'重试本题';
+  $('receipt').textContent='';$('history').textContent='';
+  scene=key;answered=reviewing=composing=false;answer='';original=key==='draft'||key==='multi'?'等结果出来后，给明细表补一列备注。':'';
+  for(const button of document.querySelectorAll('[data-scene]')) button.setAttribute('aria-pressed',String(button.dataset.scene===key));
+  $('lead').textContent=key==='multi'?'发现 12 笔跨月退款。请确认统计口径、导出内容和文件名。':key==='text'?'我已经整理好 12 笔跨月退款，准备导出明细表。':'我找到了 12 笔跨月退款，需要先确认统计口径。';
+  $('question').textContent=key==='text'?'这份明细表用什么文件名？':'这 12 笔跨月退款应当计入哪个月份？';
+  $('receipt').hidden=$('history').hidden=true;$('follow').replaceChildren();
+  $('state').classList.remove('done');$('state').textContent='等你回答';render();
+}
+function render(){
+  if(groupActive()){renderGroup();return}
+  $('multi').hidden=$('multi-foot').hidden=true;$('single-foot').hidden=entry.hidden=false;
+  $('box').classList.remove('multi-open');
+  $('prompt').hidden=answered;$('box').classList.toggle('asking',!answered);
+  $('options').hidden=scene==='text'||reviewing;
+  $('mode').textContent=reviewing?'待回答 · 正在查看原草稿':'回答问题';
+  $('draft').hidden=answered||scene!=='draft';$('draft').textContent=reviewing?'返回回答':'查看原草稿';
+  $('draftline').hidden=!['draft','multi'].includes(scene)||(answered&&!original);
+  $('draftline').textContent=answered?'已恢复提问前的草稿，尚未发送。':reviewing?'原草稿仅供查看，按回车不会提交。':'原草稿已暂存，回答后自动恢复。';
+  entry.readOnly=reviewing;entry.value=answered||reviewing?original:answer;
+  entry.setAttribute('aria-label',answered?'发送消息':reviewing?'原草稿':'回答问题');
+  if(answered||reviewing)entry.removeAttribute('aria-describedby');else entry.setAttribute('aria-describedby','question');
+  entry.placeholder=answered?'说点什么……':scene==='text'?'输入文件名…':'也可以直接输入答案…';
+  submit.textContent=answered?'发送':'回答';submit.hidden=$('hint').hidden=reviewing;
+  $('hint').textContent=answered?'Enter 发送 · Shift + Enter 换行':'Enter 回答 · Shift + Enter 换行';
+  $('note').textContent=answered?'回答已折叠为回执，输入框回到普通对话。可以重试本题或切换上方情景。':reviewing?'返回回答时，已经输入的答案仍会保留。':scene==='text'?'输入文字后按 Enter 或点“回答”，两者提交同一份答案。':'点选直接回答，也可以输入自己的答案后按 Enter。跳过会让助手自行判断。';
+  update();
+}
+function update(){if(groupActive()){refreshSteps();return}submit.disabled=reviewing||composing||!entry.value.trim()}
+function finish(value,skipped=false){
+  if(answered||composing||(!skipped&&!value.trim()))return;
+  answered=true;reviewing=false;answer='';$('history').textContent=$('question').textContent;
+  $('receipt').textContent=skipped?'已跳过 · 交给助手判断':'已回答 · '+value.trim();
+  $('receipt').hidden=$('history').hidden=false;
+  $('state').textContent=skipped?'已跳过':'已回答';$('state').classList.add('done');render();
+}
+function send(){
+  if(groupActive()){advance();return}
+  if(composing||reviewing||!entry.value.trim())return;
+  if(!answered){finish(entry.value);return}
+  const msg=document.createElement('p');msg.className='mine';msg.textContent=entry.value.trim();$('follow').append(msg);
+  original='';render();entry.focus();
+}
+entry.addEventListener('input',()=>{
+  if(groupActive()){
+    group.answers[group.index]={choice:null,text:entry.value};
+    update();return;
+  }
+  if(answered) original=entry.value;else if(!reviewing)answer=entry.value;update()});
+entry.addEventListener('compositionstart',()=>{composing=true;update()});entry.addEventListener('compositionend',()=>{composing=false;update()});
+entry.addEventListener('keydown',e=>{
+  if(e.isComposing||composing||e.keyCode===229||e.key!=='Enter'||e.shiftKey)return;
+  e.preventDefault();if(!e.repeat)send();
+});
+for(const button of document.querySelectorAll('[data-scene]'))button.onclick=()=>loadExample(button.dataset.scene);
+for(const button of document.querySelectorAll('#options button'))button.onclick=()=>finish(button.textContent);
+$('draft').onclick=()=>{reviewing=!reviewing;render();if(!reviewing)entry.focus()};
+$('skip').onclick=()=>finish('',true);$('reset').onclick=()=>loadExample(scene,true);submit.onclick=send;
+loadExample(location.hash==='#single'?'options':scene,true);
+</script>
+</body>
+</html>

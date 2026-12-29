@@ -284,7 +284,7 @@ def test_original_retires_live_relay_and_history(tmp_path, action, receipt):
             ws.send(json.dumps({"type": "invoke", "message": "请求迁移"}))
             question = until(ws, "user.question")
             envelope = page.get_by_text("Relay needed", exact=True).first
-            skip = page.get_by_text("let the agent use its best judgment").first
+            skip = page.locator("[data-question-composer]").get_by_role("button", name="Skip", exact=True)
             expect(envelope).to_be_visible(timeout=15000)
             expect(skip).to_be_visible(timeout=15000)
             payload = {"type": "user_answer", "qid": question["qid"], "question_id": question["id"]}

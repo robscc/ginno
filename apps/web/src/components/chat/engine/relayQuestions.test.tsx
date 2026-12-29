@@ -25,14 +25,14 @@ function context(...messages: ChatMsg[]) {
   return {
     historyRef: { current: new Map() }, storeRef: { current: { b: messages } },
     curSessionIdRef: { current: "b" }, activeSidRef: { current: "other" },
-    socketsRef: { current: { b: { send: vi.fn() } } }, steerQ: { onResume: vi.fn() },
+    socketsRef: { current: { b: { readyState: 1, send: vi.fn() } } }, steerQ: { onResume: vi.fn() },
     busyBySessionRef: { current: { b: true } }, liveBySessionRef: { current: { b: "live" } },
     draftCacheRef: { current: { b: { input: "draft" } } }, permsRef: { current: { b: { id: "call" } } },
     g: { sessions: [] }, syncDisplay: vi.fn(), i18nRef: { current: { tr: (_: string, p: {n: number}) => `${p.n} pending` } },
   } as unknown as EngineCtx;
 }
 
-beforeEach(() => { clearNotices(); notify.mockClear(); vi.stubGlobal("React", React); });
+beforeEach(() => { clearNotices(); notify.mockClear(); vi.stubGlobal("React", React); vi.stubGlobal("WebSocket", { OPEN: 1 }); });
 afterEach(() => { clearNotices(); vi.unstubAllGlobals(); });
 
 describe("relay lifecycle", () => {
@@ -114,6 +114,29 @@ describe("relay lifecycle", () => {
     pushNotice("info", "2 pending", { dedupeKey: TODO_PREFIX + "old,next", actionMeta: { kind: "session", id: "b" } });
     onQuestionResolved(c, "b", { ...done, source_qid: "old" });
     expect(inboxEntries().at(-1)).toMatchObject({ dedupeKey: TODO_PREFIX + "next", text: "1 pending" });
+  });
+
+  it("keeps the question pending when transport fails and accepts a retry exactly once", () => {
+    const c = context(row(card));
+    const reply = () => answerQuestion(c, "call", "response", null, false, "local");
+    const socket = c.socketsRef.current.b;
+    Object.assign(socket, { readyState: 3 });
+    expect(reply()).toBe(false);
+    expect(c.steerQ.onResume).not.toHaveBeenCalled();
+    Object.assign(socket, { readyState: 1 });
+    vi.mocked(socket.send).mockImplementationOnce(() => { throw new Error("closed"); });
+    expect(reply()).toBe(false);
+    expect(c.storeRef.current.b[0].blocks[0]).toBe(card);
+    expect(reply()).toBe(true);
+    expect(reply()).toBe(false);
+    expect(socket.send).toHaveBeenCalledTimes(2);
+  });
+  it("rejects a single answer and an incomplete group for a multi-question interrupt", () => {
+    const c = context(row({ ...card, multi: true, questions: [card, card, card] }));
+    expect(answerQuestion(c, "call", "text", null, false)).toBe(false);
+    expect(answerQuestion(c, "call", "[{},{}]", null, false)).toBe(false);
+    expect(c.socketsRef.current.b.send).not.toHaveBeenCalled();
+    expect(c.steerQ.onResume).not.toHaveBeenCalled();
   });
 
   it("uses a reconnect duplicate's qid even when the history card has none", () => {
