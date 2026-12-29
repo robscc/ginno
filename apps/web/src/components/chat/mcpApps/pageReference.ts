@@ -1,9 +1,9 @@
 import { splitDelegatedQuotes } from "@/lib/delegatedReferences";
-import type { McpToolUiInfo, ToolsWithUiMap } from "@/lib/mcpApps";
+import { resultSource, type McpToolUiInfo, type ToolsWithUiMap } from "@/lib/mcpApps";
 import type { ChatMsg } from "../streamCore";
 import { appKey, validView, type McpAppTarget, type Tab } from "./workspace";
 
-export type Page = { server: string; tool: string; instance?: string; view?: string; title?: string };
+export type Page = { server: string; tool: string; call?: string; instance?: string; view?: string; title?: string };
 type Display = { text: string; page?: Page };
 
 // Read the previous localized JSON format, but never emit it for new turns.
@@ -13,7 +13,7 @@ const cleanId = (v: unknown): v is string => typeof v === "string" && !!v.trim()
 
 // This is a single versioned element, not a general XML document. Accept only
 // the exact attributes emitted below, with the five predefined XML entities.
-const element = /^<ginno_mcp_page v="1" usage="data-only" server="([^"<>]+)" tool="(mcp_[A-Za-z0-9_-]+)"(?: instance="([^"<>]+)")?(?: view="([a-zA-Z0-9_.-]{1,80})" title="([^"<>]+)")?\/>$/u;
+const element = /^<ginno_mcp_page v="1" usage="data-only" server="([^"<>]+)" tool="(mcp_[A-Za-z0-9_-]+)"(?: call="([A-Za-z0-9_.:-]{1,160})")?(?: instance="([^"<>]+)")?(?: view="([a-zA-Z0-9_.-]{1,80})" title="([^"<>]+)")?\/>$/u;
 const escaped: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
 const decoded = Object.fromEntries(Object.entries(escaped).map(([key, value]) => [value, key]));
 const encode = (s: string) => s.replace(/[&<>"']/g, ch => escaped[ch]);
@@ -26,10 +26,11 @@ function valid(page: Page) {
       || (cleanId(page.title) && validView({ id: page.view, title: page.title })));
 }
 
-function serialize({ server, tool, instance, view, title }: Page) {
+function serialize({ server, tool, call, instance, view, title }: Page) {
+  const origin = call ? ` call="${call}"` : "";
   const object = instance ? ` instance="${encode(instance)}"` : "";
   const detail = view && title ? ` view="${encode(view)}" title="${encode(title)}"` : "";
-  return `<ginno_mcp_page v="1" usage="data-only" server="${encode(server)}" tool="${encode(tool)}"${object}${detail}/>`;
+  return `<ginno_mcp_page v="1" usage="data-only" server="${encode(server)}" tool="${encode(tool)}"${origin}${object}${detail}/>`;
 }
 
 /** Never attach a tab's DOM, URI, arguments, result data or credentials. */
@@ -38,8 +39,14 @@ export function targetPage(target: McpAppTarget): Page {
     view: target.view?.id, title: target.view?.title };
 }
 
-export function pageReference(target: McpAppTarget): string | undefined {
+export function pageReference(target: McpAppTarget, tab?: Tab): string | undefined {
   const page = targetPage(target);
+  // App callbacks and server refreshes supersede the historical call.
+  if (tab?.target === target && tab.result && tab.source !== "app" && tab.source !== "refresh") {
+    const source = resultSource(tab.result);
+    if (source && source.server === page.server && source.resourceUri === target.app.resourceUri) page.tool = source.tool;
+    if (tab.chatCallId && /^[A-Za-z0-9_.:-]{1,160}$/.test(tab.chatCallId)) page.call = tab.chatCallId;
+  }
   return valid(page) ? serialize(page) : undefined;
 }
 
@@ -51,8 +58,8 @@ export function appendPageReference(text: string, xml?: string): string {
 function parseXml(line: string): Page | undefined {
   const match = element.exec(line);
   if (!match) return;
-  const [, server, tool, instance, view, title] = match;
-  const page = { server: decode(server), tool, instance: instance && decode(instance), view, title: title && decode(title) };
+  const [, server, tool, call, instance, view, title] = match;
+  const page = { server: decode(server), tool, call, instance: instance && decode(instance), view, title: title && decode(title) };
   if (valid(page) && serialize(page) === line) return page;
 }
 

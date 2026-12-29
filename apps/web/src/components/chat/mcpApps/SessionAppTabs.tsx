@@ -6,7 +6,8 @@ import { useTranslations } from "next-intl";
 import { readAppEntry, toolsWithUi } from "@/lib/api/mcpApps";
 import type { McpToolUiInfo } from "@/lib/mcpApps";
 import { useMcpAppPreview } from "./McpAppPreviewContext";
-import { appKey, tabLabel } from "./workspace";
+import { uploadFile } from "@/lib/api/workspace";
+import { appKey, isLocalDiagram, localDiagram, tabLabel } from "./workspace";
 import { pageReference, referenceLabels, targetPage } from "./pageReference";
 import { useMcpToolsWithUi } from "./useMcpToolsWithUi";
 
@@ -74,6 +75,7 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
   const preview = useMcpAppPreview()!;
   const t = useTranslations("chat.mcpApp");
   const ref = useRef<HTMLDialogElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [apps, setApps] = useState<Record<string, McpToolUiInfo>>();
   const [server, setServer] = useState("");
@@ -129,6 +131,29 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
       <div className="space-y-2 p-4">
         <div className="flex items-center justify-between"><h2 className="text-sm font-semibold">{t("add")}</h2>
           <button type="button" className={control} aria-label={t("cancel")} onClick={dismiss}><X size={16} /></button></div>
+        <input ref={filePicker} hidden type="file" accept=".drawio,.dio" onChange={async e => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          const sid = preview.sessionId;
+          if (!sid || !file || pending) return;
+          setPending(file.name);
+          try {
+            if (!/\.(drawio|dio)$/i.test(file.name)) throw new Error();
+            if (file.size > 100 * 1024 * 1024) throw new Error();
+            const root = new DOMParser().parseFromString(await file.text(), "application/xml").documentElement;
+            if (root.nodeName !== "mxGraphModel" && !(root.nodeName === "mxfile" && root.querySelector("diagram"))) throw new Error();
+            const entry = (await uploadFile(sid, file)).file;
+            if (!entry) throw new Error();
+            if (!ref.current?.open) return;
+            preview.open(localDiagram(sid, entry.id, entry.name), { content: [] });
+            dismiss();
+          } catch {
+            setError(t("diagramFailed"));
+            setPending(undefined);
+          }
+        }} />
+        <button type="button" className={item} disabled={!!pending} onClick={() => filePicker.current?.click()}>
+          <Plus size={15} />{t("localDiagram")}</button>
         <label className="flex items-center gap-2 rounded-md border border-line2 bg-base px-2"><Search size={14} />
           <input type="search" className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none" placeholder={t("search")} value={search}
             onChange={e => setSearch(e.target.value)} /></label>
@@ -163,7 +188,7 @@ export function AppReference() {
   const attached = !preview.workspace.detached;
   const { label, source, hint } = referenceLabels(targetPage(preview.active.target), catalog);
   return <button type="button" onClick={preview.toggleReference} aria-pressed={attached}
-    title={`${t("referenceHint")} · ${hint}`} className={`${control} ui-action min-w-0 shrink`}>
+    title={`${t(isLocalDiagram(preview.active.target) ? "localDiagramHint" : "referenceHint")} · ${hint}`} className={`${control} ui-action min-w-0 shrink`}>
     <Link2 size={13} aria-hidden /><span>{t(attached ? "attached" : "attach")}</span>
     <span className="truncate">· {source && `${source} › `}<bdi>{label}</bdi></span>
     {attached && <X size={13} />}

@@ -10,7 +10,8 @@ import { readAppEntry, toolsWithUi } from "@/lib/api/mcpApps";
 import { DingDocsView } from "./DingDocsView";
 import { changesDocument, documentTarget, type DocumentTarget } from "./dingdocs";
 import { McpAppFrame } from "./McpAppFrame";
-import { appKey, matchesMcpApp, type Tab } from "./workspace";
+import { LocalDiagram } from "./LocalDiagram";
+import { appKey, isLocalDiagram, matchesMcpApp, type Tab } from "./workspace";
 import { launcher, referenceLabels, targetPage } from "./pageReference";
 import { useMcpAppPreview } from "./McpAppPreviewContext";
 import { useMcpToolsWithUi } from "./useMcpToolsWithUi";
@@ -27,6 +28,7 @@ function AppContent({ active, input }: { active: Tab; input: AppComposerState })
   const { insertToComposer } = useGinno();
   const { target, result, source } = active;
   const catalog = useMcpToolsWithUi();
+  const local = isLocalDiagram(target);
   const page = targetPage(target);
   const { label, hint, source: appName } = referenceLabels(page, catalog);
   const [busy, setBusy] = useState(false);
@@ -83,7 +85,7 @@ function AppContent({ active, input }: { active: Tab; input: AppComposerState })
       }
       preview.receiveApp(target, update);
     }} />;
-  const canRefresh = !!launcher(page, catalog);
+  const canRefresh = !local && !!launcher(page, catalog);
   const refreshButton = <button type="button" className="ui-action shrink-0 gap-1 p-2 text-muted hover:bg-card2 hover:text-txt disabled:opacity-50"
     aria-label={t("refreshData")} title={t("refreshData")} onClick={refresh} disabled={busy}>
     <RefreshCw size={14} className={busy ? "animate-spin" : ""} aria-hidden />
@@ -97,11 +99,11 @@ function AppContent({ active, input }: { active: Tab; input: AppComposerState })
           {appName && <span className="font-normal text-muted">{appName} › </span>}<bdi>{label}</bdi>
         </span>
         <span role="status" className={`${styles.status} flex min-w-0 items-center gap-1 text-xs text-muted`} title={target.app.server}>
-          <Link2 size={14} aria-hidden /><span className="truncate">{t(busy ? "refreshing" : source === "refresh" ? "refreshed" : source === "chat" ? "syncedByChat" : source === "app" ? "syncedByApp" : "linked")}</span>
+          <Link2 size={14} aria-hidden /><span className="truncate">{t(local ? "diagramCopy" : busy ? "refreshing" : source === "refresh" ? "refreshed" : source === "chat" ? "syncedByChat" : source === "app" ? "syncedByApp" : "linked")}</span>
         </span>
         {result && canRefresh && refreshButton}
         <div ref={setToolbar} className="flex empty:hidden" />
-        <button type="button" disabled={!result} title={t("discuss")} aria-label={t("discuss")} className="ui-action shrink-0 gap-1 px-2 text-xs text-violet hover:bg-violet/10 disabled:opacity-50"
+        <button type="button" disabled={!local && !result} title={t("discuss")} aria-label={t("discuss")} className="ui-action shrink-0 gap-1 px-2 text-xs text-violet hover:bg-violet/10 disabled:opacity-50"
           onClick={() => {
             if (input.hidden) input.show();
             if (preview.workspace.detached) preview.toggleReference();
@@ -110,7 +112,7 @@ function AppContent({ active, input }: { active: Tab; input: AppComposerState })
         <AppInputControls state={input} />
       </header>
       {error && <p role="alert" className="px-3 py-1 text-xs text-red">{error}</p>}
-      {result ? (target.app.server === "dingdocs" ? <DingDocsView target={doc}>{frame}</DingDocsView> : frame) : (
+      {local ? <LocalDiagram target={target} /> : result ? (target.app.server === "dingdocs" ? <DingDocsView target={doc}>{frame}</DingDocsView> : frame) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-sm text-muted">
           {t(canRefresh ? "restoreRead" : "restoreHint")}{refreshButton}
         </div>

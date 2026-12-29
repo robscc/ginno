@@ -478,7 +478,7 @@ export function ChatStream({
 
   // Composer 发送管线（输入历史 / parked 分派 / steering 排队 / 首页懒建）。
   const { send, historyFor, inputHistoryRef, creating: homeCreating } = useComposerSend({
-    pageRef: attachApp && !preview?.workspace.detached ? pageReference(currentApp.target) : undefined,
+    pageRef: attachApp && !preview?.workspace.detached ? pageReference(currentApp.target, currentApp) : undefined,
     g, session, delegatedQuotes: delegated?.quotes, clearDelegatedQuotes: delegated?.clearQuotes, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
