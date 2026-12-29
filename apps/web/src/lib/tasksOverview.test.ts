@@ -261,17 +261,17 @@ describe("overviewGroups / overviewTotal", () => {
 });
 
 describe("overviewPhaseGroups / phaseTotals（2026-11-21 三档分类）", () => {
-  it("三段顺序固定：执行中 → 等你处理 → 已排期；turns 跨段拆分", () => {
+  it("三段顺序固定：等你处理 → 执行中 → 已排期；turns 跨段拆分", () => {
     const d = normalizeTasksOverview(REAL_BACKEND_SAMPLE);
     const ph = overviewPhaseGroups(d);
-    expect(ph.map((p) => p.phase)).toEqual(["running", "waiting", "scheduled"]);
+    expect(ph.map((p) => p.phase)).toEqual(["waiting", "running", "scheduled"]);
     // running 段：turn(sid-1) + plan + run + goal + delegation，组序仍按六类
-    const running = ph[0]!;
+    const running = ph[1]!;
     expect(running.groups.map((g) => g.kind)).toEqual(["turn", "plan", "run", "goal", "delegation"]);
     expect(running.total).toBe(5);
     // waiting 段：只有 parked turn
-    expect(ph[1]!.groups.map((g) => g.kind)).toEqual(["turn"]);
-    expect(ph[1]!.total).toBe(1);
+    expect(ph[0]!.groups.map((g) => g.kind)).toEqual(["turn"]);
+    expect(ph[0]!.total).toBe(1);
     // scheduled 段：只有 schedule
     expect(ph[2]!.groups.map((g) => g.kind)).toEqual(["schedule"]);
     expect(ph[2]!.total).toBe(1);
@@ -286,9 +286,9 @@ describe("overviewPhaseGroups / phaseTotals（2026-11-21 三档分类）", () =>
   it("段内保留六类明细句柄（对象同一性，动作/跳转字段不丢）", () => {
     const d = normalizeTasksOverview(REAL_BACKEND_SAMPLE);
     const ph = overviewPhaseGroups(d);
-    const runningTurn = ph[0]!.groups[0]!.items[0]!;
+    const runningTurn = ph[1]!.groups[0]!.items[0]!;
     expect(runningTurn).toBe(d.turns[0]);
-    const waitingTurn = ph[1]!.groups[0]!.items[0]!;
+    const waitingTurn = ph[0]!.groups[0]!.items[0]!;
     expect(waitingTurn).toBe(d.turns[1]);
     expect(waitingTurn.stoppable).toBe(false);
   });

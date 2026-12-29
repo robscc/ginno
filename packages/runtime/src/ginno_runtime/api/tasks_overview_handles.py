@@ -100,6 +100,8 @@ def _turn_handle(sid: str, parked_kind: str | None, started_at: float | None) ->
     }
     if parked_kind is not None:
         handle["stoppable"] = False
+        # Clients choose the action label by kind, never by localized hints.
+        handle["waiting_kind"] = parked_kind if parked_kind in _PARKED_HINTS else "unknown"
         handle["stop_hint"] = _PARKED_HINTS.get(parked_kind, _PARKED_FALLBACK_HINT)
         handle["detail"] = handle["stop_hint"]
         return handle

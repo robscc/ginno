@@ -271,18 +271,27 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const narrowChatRef = useRef<HTMLButtonElement>(null);
   const [sessionWorkTarget, setSessionWorkTarget] = useState<SessionWorkTarget | null>(null);
   const sessionWorkOrigin = useRef<{ sessionId: string; trigger: HTMLButtonElement } | null>(null);
-  const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string; resumeReading: boolean } | null>(null);
-  const openSession = useCallback((sid: string, messageId?: string, resumeReading = false) => {
+  const [pendingOpen, setPendingOpen] = useState<{ sid: string; messageId?: string; resumeReading: boolean; waiting?: boolean } | null>(null);
+  const openSession = useCallback((sid: string, messageId?: string, resumeReading = false, waiting = false) => {
     if (!sid) return;
     setNarrowPane("chat");
-    setPendingOpen({ sid, messageId, resumeReading });
+    setPendingOpen({ sid, messageId, resumeReading, waiting });
     setActiveSessionForNav(sid);
     if (window.location.pathname !== "/") router.push("/");
   }, [setActiveSessionForNav, router]);
   useEffect(() => {
     function onOpenSession(event: Event) {
-      const { id, messageId } = (event as CustomEvent<{ id: string; messageId?: string }>).detail;
-      openSession(id, messageId);
+      const { id, messageId, fromTasks, waiting } = (event as CustomEvent<{
+        id: string; messageId?: string; fromTasks?: boolean; waiting?: boolean;
+      }>).detail;
+      if (fromTasks) {
+        // Only dismiss an overlay. Keep the desktop split and the user's tab preference.
+        setDrawerOpen(false);
+        setDetailsExpanded(false);
+        sessionWorkOrigin.current = null;
+        setSessionWorkTarget(null);
+      }
+      openSession(id, messageId, false, !!waiting);
     }
     window.addEventListener("ginno:open-session", onOpenSession);
     return () => window.removeEventListener("ginno:open-session", onOpenSession);

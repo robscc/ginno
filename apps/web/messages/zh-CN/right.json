@@ -131,6 +131,12 @@
       "nextFire": "下次 {at}",
       "external": "外部会话",
       "notStoppable": "当前不可停止",
+      "resolve": {
+        "user_question": "去回答",
+        "permission_request": "去确认",
+        "version_propose": "查看提案",
+        "unknown": "去处理"
+      },
       "openTitle": "打开「{title}」",
       "stopFailed": "「{title}」停止失败，已恢复列表",
       "phases": {

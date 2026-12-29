@@ -56,6 +56,10 @@ export function useActivityChannel({
       const sid = msg.frame_session;
       const kind = msg.activity_event ?? "";
       if (!sid || resources.isPurged(sid)) return;
+      if (kind === "session.resumed") {
+        window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
+        return;
+      }
       if (!resources.hasSession(sid)) {
         // A session created by another client can precede its list entry.
         void getCurrentCtx().g.reloadSessions();
@@ -70,6 +74,7 @@ export function useActivityChannel({
         coldActivity.current.delete(sid);
         refreshSessionHistory(sid);
         announceSettled(sid, msg.turn_id ?? msg.hint_id ?? kind);
+        window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));
       } else if (["permission.request", "user.question", "version.propose", "worker.pending_questions"].includes(kind)) {
         ctx.g.markSessionUnread(sid);
         window.dispatchEvent(new Event(SESSION_ACTIVITY_CHANGED));

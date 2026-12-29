@@ -17,7 +17,7 @@ export function PermissionPromptCard({
   const resources = permission.browserResources;
   return (
     <div className="mx-auto w-full max-w-3xl px-6">
-      <div data-operation-state="waiting" data-code-mode-approval={permission.target?.approvalId} className="mb-2 rounded-xl border border-yellow/40 bg-yellow/10 p-3">
+      <div data-waiting-turn tabIndex={-1} data-operation-state="waiting" data-code-mode-approval={permission.target?.approvalId} className="mb-2 rounded-xl border border-yellow/40 bg-yellow/10 p-3">
         <div className="mb-1 text-sm font-medium text-yellow">{tc("permission.title")}</div>
         <div className="mb-2 text-xs text-muted">
           {permission.target ? tc("codeMode.approvalTool") : tc("permission.toolLabel")} <code className="font-mono text-txt">{permission.tool}</code>

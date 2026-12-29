@@ -3,7 +3,7 @@
 // appShellSessionOps — AppShell 的会话打开/Fork/待打开投递（自 AppShell.tsx
 // 机械拆出，行为逐字一致）。
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
 import * as api from "@/lib/runtime";
 import { pushNotice } from "@/lib/notice";
@@ -88,8 +88,8 @@ export function usePendingOpen({
   reloadSessions,
   setActiveSessionForNav,
 }: {
-  pendingOpen: { sid: string; messageId?: string; resumeReading: boolean } | null;
-  setPendingOpen: (v: { sid: string; messageId?: string; resumeReading: boolean } | null) => void;
+  pendingOpen: { sid: string; messageId?: string; resumeReading: boolean; waiting?: boolean } | null;
+  setPendingOpen: (v: { sid: string; messageId?: string; resumeReading: boolean; waiting?: boolean } | null) => void;
   visibleSessionId: string | undefined;
   activeSessionId: string | null;
   ready: boolean;
@@ -99,10 +99,43 @@ export function usePendingOpen({
   setActiveSessionForNav: (sid: string | null) => void;
 }) {
   const tc = useTranslations("chat");
+  const [waitingTarget, setWaitingTarget] = useState<{ sid: string } | null>(null);
+  useEffect(() => {
+    if (!waitingTarget) return;
+    if (waitingTarget.sid !== visibleSessionId) {
+      setWaitingTarget(null);
+      return;
+    }
+    // History and the socket handshake can arrive in either order. Wait for
+    // the decision surface, never put focus on an approval or skip button.
+    const chat = document.querySelector<HTMLElement>(`[data-chat-session="${CSS.escape(waitingTarget.sid)}"]`);
+    if (!chat) { setWaitingTarget(null); return; }
+    const cancel = () => setWaitingTarget(current => current === waitingTarget ? null : current);
+    const reveal = () => {
+      const target = chat.querySelector<HTMLElement>('[data-waiting-turn]');
+      if (!target?.getClientRects().length) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: "nearest" });
+      cancel();
+    };
+    const observer = new MutationObserver(reveal);
+    observer.observe(chat, { childList: true, subtree: true });
+    const expiry = window.setTimeout(cancel, 5000);
+    window.addEventListener("pointerdown", cancel, true);
+    window.addEventListener("keydown", cancel, true);
+    reveal();
+    return () => {
+      observer.disconnect();
+      clearTimeout(expiry);
+      window.removeEventListener("pointerdown", cancel, true);
+      window.removeEventListener("keydown", cancel, true);
+    };
+  }, [waitingTarget, visibleSessionId]);
   // The chat stays mounted off-route. Deliver a pick once its own transcript
   // is visible and its listeners have committed, including same-session picks.
   useEffect(() => {
     if (!pendingOpen) return;
+    setWaitingTarget(null);
     if (pendingOpen.sid === activeSessionId) {
       if (visibleSessionId !== pendingOpen.sid) {
         if (!ready || session || !onWorkspace) return;
@@ -117,6 +150,7 @@ export function usePendingOpen({
         });
         return () => { current = false; };
       }
+      if (pendingOpen.waiting) setWaitingTarget({ sid: pendingOpen.sid });
       if (pendingOpen.messageId) {
         window.dispatchEvent(new CustomEvent("ginno:scroll-to-message", { detail: pendingOpen.messageId }));
       } else if (!pendingOpen.resumeReading) {

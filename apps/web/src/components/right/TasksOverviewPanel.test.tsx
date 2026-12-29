@@ -130,11 +130,13 @@ describe("TasksOverviewPanel 渲染结构", () => {
     expect(SRC).toContain('data-testid="tasks-overview-stop-error"');
   });
 
-  it("标题导航 → openHandle：run→workflow 面板、schedule→/scheduled、其余→open_session 三步", () => {
+  it("标题导航 → openHandle：run→workflow 面板、schedule→/scheduled、其余通过工作区会话入口", () => {
     expect(SRC).toContain('g.setRightTab("workflow")');
     expect(SRC).toContain('router.push("/scheduled")');
-    expect(SRC).toContain("g.setActiveSession(target.sid)");
-    expect(SRC).toContain('new CustomEvent("ginno:focus-latest", { detail: target.sid })');
+    expect(SRC).toContain('new CustomEvent("ginno:open-session", { detail: { id, fromTasks: true, waiting } })');
+    expect(SRC).toContain('openTaskSession(target.sid, h.kind === "turn" && h.phase === "waiting")');
+    expect(SRC).toContain('data-testid="tasks-overview-resolve-turn"');
+    expect(SRC).not.toContain('g.setActiveSession(');
   });
 
   it("数据源：hub 订阅（进 tab 即拉）+ 手动刷新；不做 WS", () => {

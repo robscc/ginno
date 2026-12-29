@@ -550,6 +550,10 @@ export function SubagentHistorySection({ state, actions, formatAt }: {
   );
 }
 
+function openTaskSession(id: string, waiting = false) {
+  window.dispatchEvent(new CustomEvent("ginno:open-session", { detail: { id, fromTasks: true, waiting } }));
+}
+
 const EMPTY = emptyTasksOverview();
 
 /**
@@ -610,19 +614,10 @@ export function TasksOverviewPanel() {
       if (window.location.pathname !== "/scheduled") router.push("/scheduled");
       return;
     }
-    // open_session 意图：setActiveSession + 回工作区 + focus-latest（AppShell
-    // 通知点击/deep link 同款三步，ChatStream 据此吸底滚动）。
-    g.setActiveSession(target.sid);
-    if (window.location.pathname !== "/") router.push("/");
-    window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: target.sid }));
+    openTaskSession(target.sid, h.kind === "turn" && h.phase === "waiting");
   };
 
-  /** 历史项 → 所属会话（与标题导航同款三步）。 */
-  const openHistorySession = useCallback((sid: string) => {
-    g.setActiveSession(sid);
-    if (window.location.pathname !== "/") router.push("/");
-    window.dispatchEvent(new CustomEvent("ginno:focus-latest", { detail: sid }));
-  }, [g, router]);
+  const openHistorySession = useCallback((sid: string) => openTaskSession(sid), []);
   const { state: history, actions: historyActions, cleanup: runCleanup } = useHistoryState(visible, openHistorySession, setHistoryConfirm);
 
   /** 确认后的停止：乐观移除（hub 内完成）→ 失败回滚重拉 + 错误条。 */
@@ -752,6 +747,8 @@ export function TasksOverviewPanel() {
                       {grp.items.map((h) => {
                         const jump = handleJumpTarget(h);
                         const stopping = stoppingIds.has(handleKey(h));
+                        const waitingAction = h.kind === "turn" && h.phase === "waiting" && jump?.type === "session"
+                          ? h.waiting_kind ?? "unknown" : null;
                         const stopDisabled = h.stoppable === false;
                         const stopHint = h.stop_hint || t("notStoppable");
                         // schedule 行：下次触发（epoch 秒 → 本地语言/时区）+ 周期
@@ -814,23 +811,32 @@ export function TasksOverviewPanel() {
                                 )}
                               </div>
                             </div>
-                            {/* stoppable=false：置灰 + title 显示 stop_hint（方案 §2.1 安全边界）。
-                                行容器不带点击层，按钮事件无需拦截冒泡。 */}
-                            <button
-                              onClick={() => {
-                                if (!stopDisabled) setConfirmTarget(h);
-                              }}
-                              disabled={stopDisabled}
-                              title={stopDisabled ? stopHint : t(`stopBtn.${grp.kind}`)}
-                              className={`[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] [@media(pointer:coarse)]:min-w-[var(--ui-touch-target,44px)] flex min-h-[var(--ui-action-h,28px)] shrink-0 items-center rounded-md px-2 text-[11px] transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet ${
-                                stopDisabled
-                                  ? "cursor-not-allowed text-faint"
-                                  : "text-muted hover:bg-red/10 hover:text-red"
-                              }`}
-                              data-testid={`tasks-overview-stop-${h.kind}`}
-                            >
-                              {t(`stopBtn.${grp.kind}`)}
-                            </button>
+                            {waitingAction ? (
+                              <button type="button" data-testid="tasks-overview-resolve-turn"
+                                className="ui-action shrink-0 rounded-md bg-violet/10 px-2 text-xs font-medium text-violet hover:bg-violet/20 focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
+                                onClick={() => openHandle(h)}>
+                                {t(`resolve.${waitingAction}`)}
+                              </button>
+                            ) : (
+                              <>
+                                {/* stoppable=false without a conversation target stays disabled. */}
+                                <button
+                                  onClick={() => {
+                                    if (!stopDisabled) setConfirmTarget(h);
+                                  }}
+                                  disabled={stopDisabled}
+                                  title={stopDisabled ? stopHint : t(`stopBtn.${grp.kind}`)}
+                                  className={`[@media(pointer:coarse)]:min-h-[var(--ui-touch-target,44px)] [@media(pointer:coarse)]:min-w-[var(--ui-touch-target,44px)] flex min-h-[var(--ui-action-h,28px)] shrink-0 items-center rounded-md px-2 text-[11px] transition-colors focus-visible:outline focus-visible:outline-1 focus-visible:outline-violet ${
+                                    stopDisabled
+                                      ? "cursor-not-allowed text-faint"
+                                      : "text-muted hover:bg-red/10 hover:text-red"
+                                  }`}
+                                  data-testid={`tasks-overview-stop-${h.kind}`}
+                                >
+                                  {t(`stopBtn.${grp.kind}`)}
+                                </button>
+                              </>
+                            )}
                           </div>
                         );
                       })}

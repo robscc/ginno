@@ -12,6 +12,7 @@
  * 引用 bailout；首订阅起轮询、末退订停表；并发刷新共享同一 promise。
  */
 
+import { createTaskRefresh } from "./taskActivity";
 import { emptyTasksCounts, getTasksCounts, type TasksCounts } from "./api/tasksCounts";
 
 export const TASKS_COUNTS_POLL_MS = 30_000;
@@ -29,6 +30,7 @@ export interface TasksCountsState {
 
 let state: TasksCountsState = { counts: emptyTasksCounts(), ok: false, loaded: false };
 let listeners: Array<(s: TasksCountsState) => void> = [];
+const activity = createTaskRefresh(refreshTasksCounts);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 let inFlight: Promise<void> | null = null;
 let pollMs = TASKS_COUNTS_POLL_MS;
@@ -52,7 +54,7 @@ function setState(next: TasksCountsState) {
     state.loaded === next.loaded &&
     samePhases &&
     (Object.keys(state.counts) as Array<keyof TasksCounts>).every(
-      (k) => k !== "phases" && state.counts[k] === next.counts[k],
+      (k) => k === "phases" || state.counts[k] === next.counts[k],
     );
   if (unchanged) {
     // 数值不变：保引用 bailout，订阅组件的浅比较不触发重渲染。
@@ -66,11 +68,14 @@ function setState(next: TasksCountsState) {
 /** 立即重拉。并发调用共享同一 promise（不叠加请求）。 */
 export function refreshTasksCounts(): Promise<void> {
   if (inFlight) return inFlight;
+  const current = activity.begin();
   inFlight = (async () => {
     try {
       const counts = await getTasksCounts();
+      if (!current()) return;
       setState({ counts, ok: true, loaded: true });
     } catch {
+      if (!current()) return;
       // sidecar 未起 / 旧版无端点：保旧快照，只降 ok 标记。
       setState({ counts: state.counts, ok: false, loaded: state.loaded });
     } finally {
@@ -82,11 +87,13 @@ export function refreshTasksCounts(): Promise<void> {
 
 function startPolling() {
   if (pollTimer) return;
+  activity.start();
   void refreshTasksCounts();
   pollTimer = setInterval(() => void refreshTasksCounts(), pollMs);
 }
 
 function stopPolling() {
+  activity.stop();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
