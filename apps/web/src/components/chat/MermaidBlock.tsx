@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type MouseEvent } from "react";
 import { useTranslations } from "next-intl";
 import { salvageMermaid, type SalvageFix } from "@/lib/mermaidSalvage";
 import {
@@ -13,6 +13,9 @@ import {
   Maximize2,
 } from "lucide-react";
 import { readMermaidPref, subscribeMermaidPref } from "@/lib/mermaidPrefs";
+import { isDesktop } from "@/lib/desktop";
+import { pushNotice } from "@/lib/notice";
+import { ImageSaveDialog } from "./blocks/ImageSaveDialog";
 import { MermaidPanZoom } from "./MermaidPanZoom";
 
 /**
@@ -302,44 +305,36 @@ function sizeOf(el: SVGSVGElement): { w: number; h: number } {
   return { w, h };
 }
 
-function svgSize(svgText: string): { w: number; h: number } {
+/** Serialize as standalone XML, including namespaces and self-closing SVG elements. */
+function exportSvg(svgText: string) {
   const holder = document.createElement("div");
   holder.innerHTML = svgText;
   const el = holder.querySelector("svg");
-  return el ? sizeOf(el) : { w: 800, h: 600 };
-}
-
-/** svg → png blob。背景取 --card，避免"透明底粘到白文档里全白看不见"。 */
-async function svgToPng(svgText: string, scale = 2): Promise<Blob> {
-  const { w, h } = svgSize(svgText);
-  const holder = document.createElement("div");
-  holder.innerHTML = svgText;
-  const el = holder.querySelector("svg")!;
+  if (!el) throw new Error("Missing diagram");
+  const { w, h } = sizeOf(el);
   el.setAttribute("width", String(w));
   el.setAttribute("height", String(h));
-  el.removeAttribute("style"); // 去掉 max-width，避免导出被裁
-  const data = new XMLSerializer().serializeToString(el);
-  const url = URL.createObjectURL(new Blob([data], { type: "image/svg+xml;charset=utf-8" }));
-  try {
-    const img = new Image();
-    img.src = url;
-    // decode() 比 onload 更稳：确保像素已可绘制
-    await img.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("canvas unavailable");
-    ctx.scale(scale, scale);
-    ctx.fillStyle = cssColor("--card", "#15151d");
-    ctx.fillRect(0, 0, w, h);
-    ctx.drawImage(img, 0, 0, w, h);
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/png");
-    });
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  return { w, h, xml: new XMLSerializer().serializeToString(el) };
+}
+
+async function svgToPng(svgText: string): Promise<Blob> {
+  const { w, h, xml } = exportSvg(svgText);
+  // Keep large diagrams within WebKit's canvas budget.
+  const scale = Math.min(2, 8192 / w, 8192 / h, Math.sqrt(16_000_000 / (w * h)));
+  const img = new Image();
+  img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.ceil(w * scale));
+  canvas.height = Math.max(1, Math.ceil(h * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas unavailable");
+  ctx.fillStyle = cssColor("--card", "#15151d");
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(b => b ? resolve(b) : reject(new Error("toBlob failed")), "image/png");
+  });
 }
 
 function downloadBlob(blob: Blob, name: string): void {
@@ -421,6 +416,8 @@ export function MermaidBlock({ source, streaming }: { source: string; streaming?
   // 成功后以琥珀徽标逐条标注。
   const [fixes, setFixes] = useState<SalvageFix[] | null>(null);
   const [showSource, setShowSource] = useState(false);
+  const imageT = useTranslations("chat.imageSave");
+  const [save, setSave] = useState<{ trigger: HTMLButtonElement; source: { name: string; url: string } } | null>(null);
   const [zoomOpen, setZoomOpen] = useState(false);
   const [flash, setFlash] = useState<"src" | "png" | null>(null);
   const boxRef = useRef<HTMLDivElement | null>(null);
@@ -528,23 +525,26 @@ export function MermaidBlock({ source, streaming }: { source: string; streaming?
   const copyPng = useCallback(async () => {
     if (!svg) return;
     try {
-      const blob = await svgToPng(svg);
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      // WebKit requires write() in the click handler, before image decoding yields.
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": svgToPng(svg) })]);
       setFlash("png");
       setTimeout(() => setFlash(null), 1400);
     } catch {
-      // WKWebView 少数场景拿不到 ClipboardItem：退化成下载，用户仍能拿到图
-      try {
-        downloadBlob(await svgToPng(svg), "diagram.png");
-      } catch {
-        /* ignore */
-      }
+      setFlash(null);
+      pushNotice("error", imageT("copyFailed"), { inbox: false });
     }
-  }, [svg]);
+  }, [svg, imageT]);
 
-  const downloadSvg = useCallback(() => {
+  const downloadSvg = useCallback((event: MouseEvent<HTMLButtonElement>) => {
     if (!svg) return;
-    downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), "diagram.svg");
+    const { xml } = exportSvg(svg);
+    if (isDesktop()) {
+      setSave({ trigger: event.currentTarget, source: {
+        name: "diagram.svg", url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(xml)}`,
+      } });
+    } else {
+      downloadBlob(new Blob([xml], { type: "image/svg+xml;charset=utf-8" }), "diagram.svg");
+    }
   }, [svg]);
 
   // next-intl 的 key 是字面量联合类型，动态拼接必须显式断言（key 集合由
@@ -669,6 +669,7 @@ export function MermaidBlock({ source, streaming }: { source: string; streaming?
 
       {(failed || showSource) && <SourceBox code={code} dense />}
 
+      {save && <ImageSaveDialog {...save} onClose={() => setSave(null)} />}
       {zoomOpen && svg && (
         <MermaidPanZoom
           svg={svg}
@@ -693,7 +694,7 @@ function ToolButton({
   active,
 }: {
   label: string;
-  onClick: () => void;
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void;
   children: React.ReactNode;
   active?: boolean;
 }) {
