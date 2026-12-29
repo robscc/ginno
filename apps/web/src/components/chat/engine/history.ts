@@ -30,6 +30,8 @@ export interface HistoryState {
   relay?: RelayIndex;
   page?: HistoryPage;
   pending?: Promise<unknown>;
+  /** Bursts of completion hints during a read need only one trailing refresh. */
+  refresh?: { again: boolean };
   initial?: InitialHistoryStatus;
 }
 

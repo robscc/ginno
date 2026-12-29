@@ -195,7 +195,7 @@ export function createOpenSessionSocketNow({
         if (ev.event === "session.activity.changed") {
           // This arrives after the server releases the turn lock. If the socket
           // missed the whole turn, the running poll sees idle both before and after.
-          if (!sawTerminal && historyRef.current.get(sid)?.page && !liveBySessionRef.current[sid] &&
+          if (!sawTerminal && historyRef.current.has(sid) && !liveBySessionRef.current[sid] &&
               !busyBySessionRef.current[sid] && !serverRunningRef.current[sid]) {
             refreshSessionHistory(sid);
           }
@@ -226,7 +226,18 @@ export function createOpenSessionSocketNow({
           if (ev.event === "message.end" && ev.turn_id && ev.text) {
             const live = liveBySessionRef.current[sid];
             const row = live && storeRef.current[sid]?.find(m => m.id === live);
-            if (!row || (row.turnId === ev.turn_id && isReplyPlaceholder(row.blocks))) catchUp = true;
+            // A tool, reasoning block or a few deltas are not a complete reply.
+            // The preview is only evidence of a gap, never text to append.
+            if (!row) catchUp = true;
+            else if (row.turnId === ev.turn_id) {
+              let prefix = "";
+              for (const block of row.blocks) {
+                if (block.kind !== "text") continue;
+                prefix = (prefix + block.text).trimStart();
+                if (prefix.length >= ev.text.length) break;
+              }
+              if (!prefix.startsWith(ev.text)) catchUp = true;
+            }
           }
         }
         // The turn handlers already reconcile interrupted live sends and orphan

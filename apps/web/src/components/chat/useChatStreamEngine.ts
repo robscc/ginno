@@ -389,7 +389,10 @@ export function useChatStreamEngine(deps: EngineDeps) {
         delete readControllersRef.current[sid];
         const state = historyRef.current.get(sid);
         if (state && !state.page && state.initial?.kind === "loading") historyRef.current.delete(sid);
-        else if (state) state.pending = undefined;
+        else if (state) {
+          state.pending = undefined;
+          delete state.refresh;
+        }
         resourceEpochRef.current[sid] = (resourceEpochRef.current[sid] ?? 0) + 1;
       },
       warmHistory: (sid) => warmSessionHistory(sid),
@@ -657,7 +660,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     for (const { id } of changed) {
       // A live socket only proves connectivity now. Focus/reconnect can reveal
       // a completion that neither this socket nor the activity channel saw.
-      if (historyRef.current.get(id)?.page && !liveBySessionRef.current[id] &&
+      if (historyRef.current.has(id) && !liveBySessionRef.current[id] &&
           !busyBySessionRef.current[id] && !serverRunningRef.current[id]) refreshSessionHistory(id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -665,11 +668,42 @@ export function useChatStreamEngine(deps: EngineDeps) {
 
   // 会话历史操作（实现见 ./engine/sessionHistory.ts）。
   const {
-    loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, warmSessionHistory, retryInitialHistory,
+    loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, revalidateVisibleHistory, warmSessionHistory, retryInitialHistory,
   } = createSessionHistoryOps({
     ctx, missingSessionsRef, resourcesRef, resources, appendDevSwapResult, dropAbsorbedSteers,
     getCurrentCtx: () => currentCtx.current,
   });
+
+  // Socket and activity events can both be absent for an entire turn. A
+  // cached session must not wait for a later turn to discover that gap.
+  // Run before useSessionDraftSwitch starts a new cold read for this session.
+  useEffect(() => {
+    if (!sessionId || session?.type === "delegation") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      if (document.visibilityState === "hidden" || timer !== undefined) return;
+      const page = historyRef.current.get(sessionId)?.page;
+      timer = setTimeout(() => {
+        timer = undefined;
+        // A reconnect or activity hint may already have committed a fresh page.
+        if (document.visibilityState !== "hidden" && historyRef.current.get(sessionId)?.page === page) {
+          revalidateVisibleHistory(sessionId);
+        }
+      }, 120);
+    };
+    if (historyRef.current.get(sessionId)?.page) schedule();
+    window.addEventListener("focus", schedule);
+    window.addEventListener("online", schedule);
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", schedule);
+      window.removeEventListener("online", schedule);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+    // State is read through session-scoped refs, never a captured transcript.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId, session?.type]);
 
   // 全局活动通道（实现见 ./engine/activityChannel.ts）。
   useActivityChannel({
