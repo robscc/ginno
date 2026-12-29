@@ -427,7 +427,7 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
                             reconnect_session_socket(page, sid)
                         assert refreshed.value.ok
                         expect(page.get_by_text("external request", exact=True)).to_have_count(1)
-                        expect(box).to_have_value("keep this draft")
+                        expect(page.locator("[data-question-composer] textarea")).to_have_value("")
                     page.get_by_text("Go north", exact=True).click(timeout=6000)
                 expect(page.get_by_text(reply, exact=True)).to_be_visible(timeout=6000)
                 expect(page.get_by_text("external request", exact=True)).to_have_count(1)

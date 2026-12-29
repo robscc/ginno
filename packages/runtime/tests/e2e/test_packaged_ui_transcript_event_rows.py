@@ -696,15 +696,22 @@ def test_cold_history_keeps_one_parked_question_during_socket_replay(app):
     wait_for_session_socket(page, sid, require_turn_state=True)
     send_frame(page, sid, "user.question", turn_id="race-user", id="race-question", question=title, options=options)
     transcript = page.locator("[data-chat-scroll]")
-    question = transcript.get_by_text(title, exact=True)
+    # The answerable card lives in the composer. The transcript owns the
+    # waiting marker, which must be adopted by the persisted assistant row.
+    question = page.get_by_text(title, exact=True)
+    editor = page.locator('[data-question-composer="single"]')
+    expect(editor.get_by_text(title, exact=True)).to_be_visible()
     expect(question).to_have_count(1)
     expect(transcript.locator('[data-msg-id="race-assistant"]')).to_have_count(0)
     held[0].continue_()
-    replay = transcript.locator('[data-msg-id="race-assistant"]').get_by_text(title, exact=True)
+    marker = "Waiting for your answer below"
+    replay = transcript.locator('[data-msg-id="race-assistant"]').get_by_text(marker, exact=True)
     expect(replay).to_be_visible()
     expect(question).to_have_count(1)
     send_frame(page, sid, "user.question", turn_id="race-user", id="race-question", question=title, options=options)
     expect(question).to_have_count(1)
+    expect(transcript.get_by_text(marker, exact=True)).to_have_count(1)
+    expect(editor.get_by_role("button", name=options[0])).to_be_enabled()
 
 
 def test_cold_history_adopts_the_subagent_turn_already_streaming(app, tmp_path):
