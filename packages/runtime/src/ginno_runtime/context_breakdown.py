@@ -25,6 +25,24 @@ from typing import Any
 from .mcp.naming import server_prefix
 from .tool_policy import filter_mcp_tools, parse
 from .token_count import count_tokens, counter_name
+from .tokens import IMAGE_FALLBACK_TOKENS, VISUAL_PIXELS_PER_TOKEN, image_token_summary
+
+
+def _messages_for_images(session_id: str, info: dict) -> list[Any]:
+    """Sync checkpoint read for image accounting; any failure → []."""
+    try:
+        from .checkpointer import FileCheckpointer
+
+        slug = str(info.get("project_slug") or "default")
+        tup = FileCheckpointer(slug).get_tuple(
+            {"configurable": {"thread_id": session_id}}
+        )
+        checkpoint = getattr(tup, "checkpoint", None) or {}
+        return list(
+            (checkpoint.get("channel_values") or {}).get("messages") or []
+        )
+    except Exception:  # noqa: BLE001 — missing/corrupt checkpoint means 0 images
+        return []
 
 
 def _tool_text(tool: Any) -> str:
@@ -243,6 +261,23 @@ def build(session_id: str, session: dict | None) -> dict:
         threshold = min(500_000, int(window * 0.75)) if window else 500_000
 
     history = max(0, used - fixed)
+    # Image accounting (2026-12-29): the provider's prompt_tokens already
+    # includes images, but the panel also states how the local estimator bills
+    # image blocks (resolution → ceil(w*h / VISUAL_PIXELS_PER_TOKEN), fixed
+    # fallback constant when the header can't be parsed) so a mismatch with
+    # the 历史 number is explainable. Same keep-window as the estimator.
+    images = {
+        "count": 0,
+        "tokens": 0,
+        "byResolution": 0,
+        "fallback": 0,
+        "fallbackTokens": IMAGE_FALLBACK_TOKENS,
+        "pixelsPerToken": VISUAL_PIXELS_PER_TOKEN,
+    }
+    try:
+        images = image_token_summary(_messages_for_images(session_id, info))
+    except Exception:  # noqa: BLE001 — panel is auxiliary, never fail on it
+        pass
     return {
         "ok": True,
         "used": used,
@@ -256,6 +291,7 @@ def build(session_id: str, session: dict | None) -> dict:
         "system": system_tokens,
         "history": history,
         "fixed": fixed,
+        "images": images,
         "policy": {
             "mode": policy["mode"],
             "mcp_disabled": sorted(policy["mcp_disabled"]),

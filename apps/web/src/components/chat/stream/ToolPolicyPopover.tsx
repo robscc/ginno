@@ -526,6 +526,23 @@ export function ToolPolicyPopover({
             <span>{t("systemLabel")} {fmt(bd.system)}</span>
             {bd.counter === "estimate" && <span>· {t("estimated")}</span>}
           </div>
+          {bd.images && bd.images.count > 0 && (
+            <div
+              className="mt-0.5 text-[10px] text-faint"
+              data-testid="context-image-estimate"
+            >
+              {t("imageEstimate", {
+                n: bd.images.count,
+                px: bd.images.pixelsPerToken,
+              })}
+              {bd.images.fallback > 0 && (
+                <> · {t("imageFallback", {
+                  n: bd.images.fallback,
+                  fb: bd.images.fallbackTokens,
+                })}</>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div className="mb-2 flex items-center justify-between text-[10px] text-faint">
