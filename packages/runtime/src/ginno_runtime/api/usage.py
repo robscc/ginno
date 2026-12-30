@@ -22,7 +22,7 @@ router = APIRouter()
 
 
 @router.get("/api/sessions/{session_id}/usage")
-async def get_session_usage(session_id: str) -> dict:
+def get_session_usage(session_id: str) -> dict:
     """Per-session cumulative model usage (the TopBar counter). The live
     `usage` WS event only fires on turns; this lets the UI show a session's
     accumulated stats immediately after a session switch.
@@ -192,7 +192,7 @@ def usage_product(days: _ProductDays = 30) -> dict:
 
 
 @router.get("/api/usage/overview")
-async def usage_overview(days: int = 30) -> dict:
+def usage_overview(days: int = 30) -> dict:
     """KPI + daily series + provider/model breakdown for the trailing window
     (design §5). Window is clamped to [1, retention]."""
     days = max(1, min(int(days), usage_store.RETENTION_DAYS))
@@ -213,7 +213,7 @@ async def usage_overview(days: int = 30) -> dict:
 
 
 @router.get("/api/usage/grid")
-async def usage_grid(
+def usage_grid(
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = None,
 ) -> dict:
@@ -224,7 +224,7 @@ async def usage_grid(
 
 
 @router.get("/api/usage/sessions")
-async def usage_sessions(
+def usage_sessions(
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = None,
     sort: str = "total",
@@ -243,7 +243,7 @@ async def usage_sessions(
 
 
 @router.get("/api/usage/sessions/{session_id}")
-async def usage_session_detail(
+def usage_session_detail(
     session_id: str,
     from_: str | None = Query(default=None, alias="from"),
     to: str | None = None,
@@ -256,7 +256,7 @@ async def usage_session_detail(
 
 
 @router.get("/api/usage/requests")
-async def usage_requests(
+def usage_requests(
     date: str | None = None,
     provider: str | None = None,
     model: str | None = None,

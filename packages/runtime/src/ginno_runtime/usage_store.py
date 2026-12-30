@@ -19,6 +19,7 @@ Design invariants:
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import time
@@ -29,6 +30,7 @@ from pathlib import Path
 from ginno_runtime import jsonx as json
 
 from . import paths
+from . import pricing
 from .usage import IMAGE_GENERATION_SOURCE, cache_hit_ratio, logical_turn_id
 
 _log = logging.getLogger("ginno.usage")
@@ -74,13 +76,33 @@ def _is_synthetic(e: dict) -> bool:
 # re-read (it keeps growing). Key: (path, mtime_ns, size).
 _DAY_CACHE: dict[tuple, list[dict]] = {}
 _LAST_CLEANUP_DAY: str | None = None
+# Short-lived aggregate cache for the Settings → usage page. Aggregates fold
+# every record of the window on each call (~0.3-0.5s on a heavy ledger); the
+# page polls every 60s and switches panels/sorts quickly, so a 10s memo makes
+# repeats instant. Every record() write and reset_cache() clears it.
+_AGG_CACHE: dict[tuple, tuple[float, object]] = {}
+_AGG_TTL_S = 10.0
 
 
 def reset_cache() -> None:
     """Drop in-process caches (tests switch $GINNO_HOME between cases)."""
     global _LAST_CLEANUP_DAY
     _DAY_CACHE.clear()
+    _AGG_CACHE.clear()
     _LAST_CLEANUP_DAY = None
+
+
+def _agg_get(key: tuple):
+    hit = _AGG_CACHE.get(key)
+    if hit is not None and time.monotonic() - hit[0] < _AGG_TTL_S:
+        return hit[1]
+    return None
+
+
+def _agg_put(key: tuple, value: object) -> None:
+    if len(_AGG_CACHE) > 64:
+        _AGG_CACHE.pop(next(iter(_AGG_CACHE)))
+    _AGG_CACHE[key] = (time.monotonic(), value)
 
 
 def _date_str(ts: float) -> str:
@@ -156,6 +178,7 @@ def record(
         paths.usage_dir().mkdir(parents=True, exist_ok=True)
         with open(_day_path(day), "a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        _AGG_CACHE.clear()
         _maybe_cleanup(day)
         # Menubar throughput (🔥 tok/s): (input + output) tokens over the
         # request's wall duration. Synthetic rows are not real calls.
@@ -294,14 +317,16 @@ def _add(acc: dict[str, int], e: dict) -> None:
     acc["calls"] += 1
     if e.get("source") == "compaction":
         acc["compactions"] += 1
-    try:
-        from . import pricing
-
-        cost, saving = pricing.cost_of(e)
-        acc["est_cost"] = round(float(acc.get("est_cost") or 0.0) + cost, 6)
-        acc["cache_saving"] = round(float(acc.get("cache_saving") or 0.0) + saving, 6)
-    except Exception:  # noqa: BLE001 — cost is display-only
-        pass
+    # Pricing is optional: when no table is configured (the common case) skip
+    # the per-record lookup entirely. Aggregation folds tens of thousands of
+    # records, so the import/rate lookup per record was the dominant cost.
+    if pricing.table():
+        try:
+            cost, saving = pricing.cost_of(e)
+            acc["est_cost"] = round(float(acc.get("est_cost") or 0.0) + cost, 6)
+            acc["cache_saving"] = round(float(acc.get("cache_saving") or 0.0) + saving, 6)
+        except Exception:  # noqa: BLE001 — cost is display-only
+            pass
 
 
 def _with_ratio(acc: dict[str, int]) -> dict:
@@ -372,6 +397,10 @@ _PRODUCT_SOURCES = frozenset(
 
 def aggregate_product(days: int) -> dict:
     """Count recorded calls once, deduplicating chat identities at both scopes."""
+    key = ("product", str(paths.usage_dir()), _today(), int(days))
+    cached = _agg_get(key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     end = datetime.strptime(_today(), "%Y-%m-%d").date()
     start = end - timedelta(days=days - 1)
     sessions: set[str] = set()
@@ -412,7 +441,7 @@ def aggregate_product(days: int) -> dict:
             }
         )
 
-    return {
+    result = {
         "days": days,
         "from_date": start.isoformat(),
         "to_date": end.isoformat(),
@@ -428,10 +457,16 @@ def aggregate_product(days: int) -> dict:
             for key in sorted(requests, key=lambda k: (-active[k], -requests[k], k))
         ],
     }
+    _agg_put(key, result)
+    return copy.deepcopy(result)
 
 
 def aggregate_overview(days: int) -> dict:
     """KPI + daily series + provider/model/source breakdown for the trailing window."""
+    key = ("overview", str(paths.usage_dir()), _today(), int(days))
+    cached = _agg_get(key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     today = datetime.now()
     dates = [(today - timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days - 1, -1, -1)]
     daily: list[dict] = []
@@ -440,6 +475,7 @@ def aggregate_overview(days: int) -> dict:
     models: dict[str, dict] = {}
     sources: dict[str, dict] = {}
     sessions_seen: set[str] = set()
+    today_ratio: dict = {}
     for ds in dates:
         day_acc = _acc()
         day_models: dict[str, dict] = {}
@@ -463,17 +499,14 @@ def aggregate_overview(days: int) -> dict:
             _add(sa, e)
             if e.get("session_id"):
                 sessions_seen.add(e["session_id"])
+        day_ratio = _with_ratio(day_acc)
+        if ds == dates[-1]:
+            today_ratio = day_ratio
         # per-day model×SKU rows power the bar-hover breakdown in the UI
-        daily.append({"date": ds, **_with_ratio(day_acc), "models": _model_rows(day_models)})
-    today_str = dates[-1]
-    today_acc = _acc()
-    for e in load_day(today_str):
-        if _is_synthetic(e):
-            continue
-        _add(today_acc, e)
-    return {
+        daily.append({"date": ds, **day_ratio, "models": _model_rows(day_models)})
+    result = {
         "window": {"days": days, "from": dates[0], "to": dates[-1]},
-        "today": _with_ratio(today_acc),
+        "today": today_ratio,
         "totals": _with_ratio(totals),
         "sessions_active": len(sessions_seen),
         "daily": daily,
@@ -487,6 +520,8 @@ def aggregate_overview(days: int) -> dict:
             for s, a in sorted(sources.items(), key=lambda kv: -(kv[1]["input_tokens"] + kv[1]["output_tokens"]))
         ],
     }
+    _agg_put(key, result)
+    return copy.deepcopy(result)
 
 
 def aggregate_grid(from_: str | None = None, to: str | None = None) -> dict:
@@ -513,6 +548,10 @@ def aggregate_grid(from_: str | None = None, to: str | None = None) -> dict:
     if (end - start).days + 1 > RETENTION_DAYS:
         # 窗口上限对齐保留期，多出来的从 from 侧砍掉
         start = end - timedelta(days=RETENTION_DAYS - 1)
+    key = ("grid", str(paths.usage_dir()), start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"))
+    cached = _agg_get(key)
+    if cached is not None:
+        return copy.deepcopy(cached)
     days: list[str] = []
     grid: list[list[list[int]]] = []
     d = start
@@ -529,29 +568,36 @@ def aggregate_grid(from_: str | None = None, to: str | None = None) -> dict:
         days.append(ds)
         grid.append([_grid_cell(a) for a in accs])
         d += timedelta(days=1)
-    return {"days": days, "grid": grid}
+    result = {"days": days, "grid": grid}
+    _agg_put(key, result)
+    return copy.deepcopy(result)
 
 
 def aggregate_sessions(from_date: str | None, to_date: str | None, sort: str = "total", limit: int = 200) -> list[dict]:
     frm = _parse_date(from_date, _date_str(time.time() - 86400 * (RETENTION_DAYS - 1)))
     to = _parse_date(to_date, _today())
-    by_session: dict[str, dict] = {}
-    for e in iter_range(frm, to):
-        if _is_synthetic(e):
-            continue
-        sid = e.get("session_id") or ""
-        s = by_session.setdefault(sid, _acc() | {"last_ts": 0.0, "project_slug": e.get("project_slug"), "agent_id": e.get("agent_id")})
-        _add(s, e)
-        s["last_ts"] = max(s["last_ts"], float(e.get("ts") or 0))
-    rows = []
-    for sid, s in by_session.items():
-        rows.append({
-            "session_id": sid,
-            "project_slug": s.get("project_slug"),
-            "agent_id": s.get("agent_id"),
-            "last_active": s["last_ts"],
-            **_with_ratio({k: s[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "calls", "compactions")}),
-        })
+    key = ("sessions_base", str(paths.usage_dir()), frm, to)
+    base = _agg_get(key)
+    if base is None:
+        by_session: dict[str, dict] = {}
+        for e in iter_range(frm, to):
+            if _is_synthetic(e):
+                continue
+            sid = e.get("session_id") or ""
+            s = by_session.setdefault(sid, _acc() | {"last_ts": 0.0, "project_slug": e.get("project_slug"), "agent_id": e.get("agent_id")})
+            _add(s, e)
+            s["last_ts"] = max(s["last_ts"], float(e.get("ts") or 0))
+        base = []
+        for sid, s in by_session.items():
+            base.append({
+                "session_id": sid,
+                "project_slug": s.get("project_slug"),
+                "agent_id": s.get("agent_id"),
+                "last_active": s["last_ts"],
+                **_with_ratio({k: s[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "calls", "compactions")}),
+            })
+        _agg_put(key, base)
+    rows = [dict(r) for r in base]
     keymap = {
         "total": lambda r: r["input_tokens"] + r["output_tokens"],
         "input": lambda r: r["input_tokens"],

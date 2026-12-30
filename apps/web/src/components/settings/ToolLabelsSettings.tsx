@@ -61,7 +61,11 @@ export function ToolLabelsSettings() {
       }
     }
     void refreshNames();
-    const timer = window.setInterval(refreshNames, 5000);
+    // Low-frequency poll (15s instead of 5s): each /settings/tool-labels call
+    // rebuilds the tool registry (~80ms) server-side; focus still refreshes
+    // immediately after returning to the window and new tools show up on the
+    // next poll.
+    const timer = window.setInterval(refreshNames, 15000);
     window.addEventListener("focus", refreshNames);
     return () => {
       active = false;
