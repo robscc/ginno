@@ -88,7 +88,7 @@ def test_long_session_title_and_touch_targets(app, tmp_path):
     open_session(page, port, sid)
     header = page.locator("[data-session-topbar]")
     expect(header.locator("h1")).to_have_text(title)
-    trace = header.get_by_role("button", name=f"#{sid[:8]}", exact=True)
+    trace = header.get_by_role("button", name=f"Copy session ID #{sid[:8]}", exact=True)
     actions = header.get_by_role("button", name="Session actions")
     expect(trace).to_have_count(0)
     actions.press("Enter")
@@ -118,6 +118,14 @@ def test_long_session_title_and_touch_targets(app, tmp_path):
         sizes = buttons.evaluate_all("buttons => buttons.map(el => {const r=el.getBoundingClientRect(); return [r.width,r.height]})")
         assert sizes and all(min(size) >= 44 for size in sizes), sizes
         assert bar.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        launcher = bar.get_by_role("button", name="Open app", exact=True)
+        launcher.tap()
+        picker = touch.get_by_role("dialog", name="Open app")
+        expect(picker.get_by_role("heading", name="Open app")).to_be_focused()
+        close = picker.get_by_role("button", name="Close app picker")
+        assert min(close.bounding_box()[axis] for axis in ("width", "height")) >= 44
+        close.tap()
+        expect(picker).to_have_count(0)
         bar.get_by_role("button", name="Session actions", exact=True).tap()
         for label in ("Computer use (experimental)", "Browser access", "Distill to…"):
             action = bar.get_by_role("button", name=label, exact=True)
@@ -171,6 +179,57 @@ def test_chat_width_tracks_the_pane_and_preserves_draft(app):
     expect(page.locator(_SESSIONS)).to_be_visible()
     expect(page.locator(_DETAILS)).to_be_visible()
     check_alignment()
+
+
+def test_app_picker_and_session_actions_share_accessible_controls(app):
+    page, port, sid = app
+    _set_width(page, 390, 844)
+    tool = "mcp_diagrams_show_chart"
+    page.route("**/api/mcp/tools-with-ui", lambda route: route.fulfill(json={"tools": {tool: {
+        "tool": tool, "server": "diagrams", "resourceUri": "ui://diagram/entry.html",
+        "entry": {"title": "Diagram Studio", "name": "show_chart"},
+    }}}))
+    page.route(f"**/api/sessions/{sid}/usage", lambda route: route.fulfill(json={"ok": True, "usage": {
+        "input_tokens": 1000000, "output_tokens": 4801, "cache_read_tokens": 850000, "calls": 431,
+    }}))
+    page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {value: {
+        writeText: async value => {if (window.noCopy) throw Error('blocked'); window.lastCopy = value;}
+    }})""")
+    open_session(page, port, sid)
+    launcher = page.get_by_role("button", name="Open app", exact=True)
+    launcher.press("Enter")
+    dialog = page.get_by_role("dialog", name="Open app")
+    search = dialog.get_by_role("searchbox")
+    expect(search).to_be_focused()
+    expect(dialog.get_by_text("Diagram Studio")).to_be_visible()
+    expect(dialog).not_to_contain_text("show_chart()")
+    search.fill("show_chart")
+    expect(dialog.get_by_text("Diagram Studio")).to_be_visible()
+    search.fill("not-found")
+    dialog.get_by_role("button", name="Clear filters").click()
+    expect(search).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    close = dialog.get_by_role("button", name="Close app picker")
+    expect(close).to_be_focused()
+    box = close.bounding_box()
+    assert box["width"] == box["height"] >= 28
+    close.press("Enter")
+    expect(launcher).to_be_focused()
+    more = page.get_by_role("button", name="Session actions", exact=True)
+    more.click()
+    menu = page.get_by_role("group", name="Session actions", exact=True)
+    expect(menu.get_by_text("85%", exact=True)).to_be_visible()
+    expect(menu).to_contain_text("850,000")
+    assert menu.evaluate("e => e.scrollWidth <= e.clientWidth && e.getBoundingClientRect().left >= 0")
+    copy = menu.get_by_role("button", name=f"Copy session ID #{sid[:8]}", exact=True)
+    copy.click()
+    expect(copy).to_contain_text("copied")
+    assert page.evaluate("window.lastCopy") == sid
+    page.evaluate("window.noCopy = true")
+    copy.click()
+    expect(menu.get_by_role("alert")).to_contain_text(sid)
+    copy.press("Escape")
+    expect(more).to_be_focused()
 
 
 def test_resize_collapse_focus_and_expand_workspace(app):

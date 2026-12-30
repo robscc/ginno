@@ -317,6 +317,8 @@
       "usageTitle": "Session total: input {input} tokens ({cache} cache hits), output {output} tokens · {calls} model calls",
       "actions": "Session actions",
       "renamePrompt": "Session title",
+      "copyFailed": "Copy failed. Copy the ID below.",
+      "cacheRate": "Hit rate",
       "copyId": "Copy session ID",
       "copied": "copied",
       "idChipTitle": "session {id} (click to copy, for log lookup)",
@@ -333,9 +335,9 @@
       "contextSuggestCompact": "approaching the compaction threshold — consider running /compact",
       "noticeBell": "Notice inbox ({n} unread)",
       "usageHeading": "Session Usage",
-      "usageIn": "↑ Input",
-      "usageCache": "Cache hit",
-      "usageOut": "↓ Output",
+      "usageIn": "Input",
+      "usageCache": "Cache read",
+      "usageOut": "Output",
       "usageCalls": "Model calls"
     },
     "links": {
