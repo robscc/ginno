@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Link2, MessageSquare, Pin, PinOff, Plus, Puzzle, Search, X } from "lucide-react";
+import { CloseButton } from "@/components/CloseButton";
+import { FolderOpen, ChevronRight, History, Link2, MessageSquare, Pin, PinOff, Plus, Puzzle, Search, X } from "lucide-react";
 import { shortCopy } from "./diagramReference";
 import { useLocale, useTranslations } from "next-intl";
 import { readAppEntry, toolsWithUi } from "@/lib/api/mcpApps";
@@ -13,7 +14,9 @@ import { pageReference, referenceLabels, targetPage } from "./pageReference";
 import { useMcpToolsWithUi } from "./useMcpToolsWithUi";
 
 const control = "[@media(pointer:coarse)]:min-h-ui-touch [@media(pointer:coarse)]:min-w-ui-touch inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-md px-2 text-xs text-muted hover:bg-card2 hover:text-txt aria-pressed:bg-violet/10 aria-pressed:text-violet";
-const item = "flex min-h-10 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-card2";
+const item = "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-card2 focus-visible:outline-offset-[-2px] disabled:opacity-60";
+const tile = "grid size-8 shrink-0 place-items-center rounded-lg";
+const section = "mb-1 mt-2 px-1 text-meta font-medium text-muted first:mt-0";
 
 /** Empty workspaces use only the header launcher. Keep the picker outside
  * the tab list so its dialog can finish opening the first tab. */
@@ -84,8 +87,7 @@ function OpenTabs() {
                 aria-label={`${t(pinned ? "unpin" : "pin")} ${title}`} onClick={() => arrange(key)}>
                 {pinned ? <PinOff size={13} /> : <Pin size={13} />}
               </button>
-              {!pinned && <button type="button" className={control} aria-label={`${t("closeTab")} ${title}`}
-                title={t("closeTab")} onClick={() => close(key)}><X size={14} /></button>}
+              {!pinned && <CloseButton label={`${t("closeTab")} ${title}`} title={t("closeTab")} onClick={() => close(key)} />}
             </div>
           );
         })}
@@ -100,6 +102,14 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
   const preview = useMcpAppPreview()!;
   const t = useTranslations("chat.mcpApp");
   const ref = useRef<HTMLDialogElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  function cancel() {
+    // Close while still attached, so native dialog focus restoration can run.
+    ref.current?.close();
+    dismiss();
+  }
+  const [catalogError, setCatalogError] = useState(false);
   const filePicker = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [apps, setApps] = useState<Record<string, McpToolUiInfo>>();
@@ -110,14 +120,16 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
   useEffect(() => {
     const el = ref.current!;
     el.showModal();
-    el.querySelector("input")?.focus();
+    const initial = window.matchMedia("(pointer: coarse)").matches ? heading : searchField;
+    initial.current?.focus({ preventScroll: true });
+    setCatalogError(false);
     setError("");
     setApps(undefined);
     setServer("");
     let live = true;
     toolsWithUi.refresh().then(map => {
       if (live) setApps(map);
-    }, () => { if (live) setError(t("unavailable")); });
+    }, () => { if (live) { setCatalogError(true); setError(t("unavailable")); } });
     return () => { live = false; el.close(); };
   }, [t, attempt]);
   const matches = (s: string) => s.toLowerCase().includes(search.trim().toLowerCase());
@@ -151,16 +163,19 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
     }
   }
   return (
-    <dialog ref={ref} aria-label={t("add")} onCancel={dismiss} onClick={e => { if (e.target === ref.current) dismiss(); }}
-      className="m-auto max-h-[80vh] w-[min(26rem,90vw)] rounded-xl border border-line bg-panel text-txt shadow-xl backdrop:bg-black/40">
-      <div className="space-y-2 p-4">
-        <div className="flex items-center justify-between"><h2 className="text-sm font-semibold">{t("add")}</h2>
-          <button type="button" className={control} aria-label={t("cancel")} onClick={dismiss}><X size={16} /></button></div>
+    <dialog ref={ref} aria-label={t("add")} onCancel={e => { e.preventDefault(); cancel(); }} onClick={e => { if (e.target === ref.current) cancel(); }}
+      className="m-auto w-[min(29rem,calc(100vw-1.5rem))] max-w-none rounded-xl border border-line bg-panel text-txt shadow-xl backdrop:bg-black/35">
+      <div className="flex max-h-[min(80dvh,42rem)] flex-col gap-3 overflow-y-auto p-4 [&>*:not(:last-child)]:shrink-0">
+        <div className="flex items-center justify-between gap-3">
+          <h2 ref={heading} tabIndex={-1} className="text-base font-semibold text-txt">{t("add")}</h2>
+          <CloseButton label={t("pickerClose")} onClick={cancel} />
+        </div>
         <input ref={filePicker} hidden type="file" accept=".drawio,.dio" onChange={async e => {
           const file = e.target.files?.[0];
           e.target.value = "";
           const sid = preview.sessionId;
           if (!sid || !file || pending) return;
+          setError("");
           setPending(file.name);
           try {
             if (!/\.(drawio|dio)$/i.test(file.name)) throw new Error();
@@ -177,29 +192,49 @@ function AppPicker({ dismiss }: { dismiss: () => void }) {
             setPending(undefined);
           }
         }} />
-        <button type="button" className={item} disabled={!!pending} onClick={() => filePicker.current?.click()}>
-          <Plus size={15} />{t("localDiagram")}</button>
-        <label className="flex items-center gap-2 rounded-md border border-line2 bg-base px-2"><Search size={14} />
-          <input type="search" className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none" placeholder={t("search")} value={search}
-            onChange={e => setSearch(e.target.value)} /></label>
-        {servers.length > 1 && <select aria-label={t("filterServer")} value={server}
-          onChange={e => setServer(e.target.value)} className="ui-control w-full border border-line2 bg-base text-sm">
-          <option value="">{t("allServers")}</option>
-          {servers.map(name => <option key={name} value={name}>{name}</option>)}
-        </select>}
-        {recent.length > 0 && <p className="text-xs text-muted">{t("recent")}</p>}
-        {recent.map(({ tab, label, hint }) => <button type="button" title={hint} key={appKey(tab.target)} className={item} disabled={!!pending}
-          onClick={() => { preview.open(tab.target, tab.result!, tab.chatCallId); dismiss(); }}>
-          <Puzzle size={15} /><span className="truncate">{label}</span>
-          <span className="ml-auto truncate text-xs text-muted">{tab.target.instanceId ?? tab.target.app.server}</span></button>)}
-        {!!filtered?.length && <p className="text-xs text-muted">{t("entry")}</p>}
-        {filtered?.map(app => <button type="button" key={app.tool} className={item} disabled={!!pending} onClick={() => void launch(app)}>
-          <Puzzle size={15} /><span className="min-w-0"><span className="block truncate">{app.entry!.title}</span>
-          <span className="block truncate text-xs text-muted">{app.server} · {app.entry!.name}()</span></span></button>)}
-        {error ? <div role="alert" className="flex items-center gap-2 text-xs text-red">{error}
-          <button className={control} type="button" onClick={() => setAttempt(n => n + 1)}>{t("retryCatalog")}</button></div>
-          : (pending || !entries) ? <p role="status">{pending ? t("entryLoading", { label: pending }) : t("loading")}</p>
-          : !recent.length && !filtered?.length && <p className="text-sm text-muted">{t(search ? "noMatch" : "emptyPicker")}</p>}
+        <div className="flex flex-wrap gap-2">
+          <label className="flex min-h-ui-control min-w-0 flex-[1_1_14rem] items-center gap-2 rounded-lg border border-line bg-base px-3 text-muted focus-within:border-violet/70 focus-within:ring-2 focus-within:ring-violet/10 [@media(pointer:coarse)]:min-h-ui-touch">
+            <Search size={16} aria-hidden className="shrink-0" />
+            <input ref={searchField} type="search" aria-label={t("search")} autoComplete="off"
+              className="min-w-0 flex-1 bg-transparent py-2 text-sm text-txt outline-none placeholder:text-muted"
+              placeholder={t("search")} value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+          {servers.length > 1 && <select aria-label={t("filterServer")} value={server}
+            onChange={e => setServer(e.target.value)} className="ui-control min-w-0 max-w-full flex-[1_1_8rem] truncate border border-line bg-base text-body">
+            <option value="">{t("allServers")}</option>
+            {servers.map(name => <option key={name} value={name}>{name}</option>)}
+          </select>}
+        </div>
+        <button type="button" className={`${item} border border-line`} disabled={!!pending} onClick={() => filePicker.current?.click()}>
+          <span className={`${tile} bg-orange/10 text-orange`}><FolderOpen size={18} aria-hidden /></span>
+          <span className="min-w-0 flex-1"><span className="block font-medium">{t("localDiagram")}</span>
+            <span className="mt-0.5 block text-meta text-muted">{t("localHint")}</span></span>
+          <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden />
+        </button>
+        <div className="min-h-[4.5rem] overflow-y-auto overscroll-contain">
+          {recent.length > 0 && <h3 className={section}>{t("recent")}</h3>}
+          {recent.map(({ tab, label, hint }) => <button type="button" title={hint} key={appKey(tab.target)} className={item} disabled={!!pending}
+            onClick={() => { preview.open(tab.target, tab.result!, tab.chatCallId); dismiss(); }}>
+            <span className={`${tile} bg-card2 text-muted`}><History size={17} aria-hidden /></span>
+            <span className="min-w-0 flex-1"><span className="block truncate font-medium">{label}</span>
+              <span className="block truncate text-meta text-muted">{tab.target.instanceId ?? tab.target.app.server}</span></span>
+            <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden /></button>)}
+          {!!filtered?.length && <h3 className={section}>{t("entry")}</h3>}
+          {filtered?.map(app => <button type="button" key={app.tool} className={item} disabled={!!pending}
+            title={`${app.entry!.title} · ${app.server} · ${app.entry!.name}()`} onClick={() => void launch(app)}>
+            <span className={`${tile} bg-violet/10 text-violet`}><Puzzle size={17} aria-hidden /></span>
+            <span className="min-w-0 flex-1"><span className="block truncate font-medium">{app.entry!.title}</span>
+              {servers.length > 1 && <span className="block truncate text-meta text-muted">{app.server}</span>}</span>
+            <span className="text-meta text-muted">{t("readOnly")}</span>
+            <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden /></button>)}
+          {error ? <div role="alert" className="flex flex-wrap items-center gap-2 p-2 text-body text-red">{error}
+            {catalogError && <button className="ui-action text-violet hover:bg-card2" type="button" onClick={() => setAttempt(n => n + 1)}>{t("retryCatalog")}</button>}</div>
+            : (pending || !entries) ? <p role="status" className="break-words px-2 py-1 text-body text-muted">{pending ? t("entryLoading", { label: pending }) : t("loading")}</p>
+            : !recent.length && !filtered?.length && <div role="status" className="px-2 py-1 text-body text-muted">
+              {search || server ? <>{t("noMatch")} <button type="button" className="ui-action text-violet hover:bg-card2"
+                onClick={() => { setSearch(""); setServer(""); searchField.current?.focus(); }}>{t("resetFilter")}</button></> : t("emptyPicker")}
+            </div>}
+        </div>
       </div>
     </dialog>
   );

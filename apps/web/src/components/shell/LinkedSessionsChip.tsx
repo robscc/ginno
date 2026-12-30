@@ -6,7 +6,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { Rss, X, Square, ExternalLink, Search, Undo2 } from "lucide-react";
+import { CloseButton } from "@/components/CloseButton";
+import { Rss, Square, ExternalLink, Search, Undo2 } from "lucide-react";
 import * as api from "@/lib/runtime";
 import { useGinno } from "@/lib/store";
 import type { SessionRelation, RelationAction, LinkedReport, SubscriptionWant } from "@/lib/api/sessions";
@@ -262,7 +263,7 @@ function Relations({ sessionId }: { sessionId: string }) {
             <span className="ml-auto text-muted" aria-live="off">
               {rep && summary}{rep && sum.live > 0 && ` · ${tr("links.countsLive", { n: sum.live })}`}
             </span>
-            <button className="grid h-8 w-8 shrink-0 place-items-center rounded-md hover:bg-card2" aria-label={tr("links.close")} onClick={() => dialog.current?.close()}><X size={16} /></button>
+            <CloseButton label={tr("links.close")} onClick={() => dialog.current?.close()} />
           </div>
           {ownerLocked && <div className="px-3 pt-2 text-muted">{tr("links.reason.ownerReadonly")}</div>}
           {stale && <div role="alert" className="px-3 py-2 text-red">{tr("links.refreshFailed")}</div>}

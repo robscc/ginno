@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocale, useTranslations } from "next-intl";
-import { X } from "lucide-react";
+import { CloseButton } from "@/components/CloseButton";
 import { FloatingPane } from "@/components/FloatingPane";
 import { markContextActivityRead, useContextActivity, type ContextActivity, type ToolDisclosureStatus } from "@/lib/contextActivity";
 import { fmtTokens } from "@/lib/format";
@@ -228,10 +228,7 @@ export function ContextActivityButton({ sessionId, context }: { sessionId: strin
           className="data-[placement=bottom]:rounded-b-none" data-testid="context-activity-panel">
           <header className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2">
             <h2 id={`${id}-title`} className="text-sm font-semibold">{tr("contextActivity.title")}</h2>
-            <button ref={closeButton} type="button" className="rounded p-1.5 text-muted hover:bg-card2 hover:text-txt"
-              aria-label={tr("contextActivity.close")} onClick={() => close(true)}>
-              <X className="size-4" aria-hidden />
-            </button>
+            <CloseButton ref={closeButton} label={tr("contextActivity.close")} onClick={() => close(true)} />
           </header>
           <div ref={list} className="min-h-0 overflow-auto overscroll-contain px-3" tabIndex={snapshot.length ? 0 : undefined}
             role="region" aria-label={tr("contextActivity.entries")}>
