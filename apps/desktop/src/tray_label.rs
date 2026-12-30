@@ -113,8 +113,8 @@ impl TrayMetrics {
 /// Render the two-line label (macOS only; `None` elsewhere / on failure).
 ///
 /// `duck` = (rgba, width, height) of the app icon (straight alpha, as
-/// returned by `Image::rgba()`); `dark` = current menubar appearance.
-/// Current menubar appearance (true = dark). Must be called on the main
+/// returned by `Image::rgba()`); `dark` adjusts only the glyph edge.
+/// App appearance hint for the edge (true = dark). Must be called on the main
 /// thread (AppKit); returns false when unavailable.
 #[cfg(target_os = "macos")]
 pub(crate) fn is_dark_appearance() -> bool {
@@ -403,14 +403,9 @@ mod imp {
         let unit_font: &CTFont = unit_ns.as_ref();
         let emoji_ns = NSFont::systemFontOfSize_weight(EMOJI_PT * s, 0.0);
         let emoji_font: &CTFont = emoji_ns.as_ref();
-        // White text on the dark menubar; near-black on the light one
-        // (white would be invisible there).
-        let (r, g, b) = if dark {
-            (1.0, 1.0, 1.0)
-        } else {
-            (0.0, 0.0, 0.0)
-        };
-        let color = CGColor::new_generic_rgb(r, g, b, 1.0);
+        // The app appearance can differ from the wallpaper under the menu bar.
+        // Keep the foreground white and vary only the contrast of the keyline.
+        let color = CGColor::new_generic_rgb(1.0, 1.0, 1.0, 1.0);
 
         let space = CGColorSpace::new_device_rgb()?;
         let bitmap_info =
@@ -468,6 +463,29 @@ mod imp {
         CGContext::set_text_position(Some(&ctx), x1, y1);
         unsafe { l1.draw(&ctx) };
         CGContext::flush(Some(&ctx));
+
+        // A one-device-pixel dark edge behind the white glyphs. Work in
+        // premultiplied alpha before adding the full-color duck. Keep the gap
+        // between rows transparent so the two tight lines remain separate.
+        let alpha: Vec<u8> = buf.chunks_exact(4).map(|p| p[3]).collect();
+        let strength = if dark { 100u32 } else { 190 };
+        for (y, row) in buf.chunks_exact_mut(width * 4).enumerate() {
+            if alpha[y * width..(y + 1) * width].iter().all(|&a| a == 0) {
+                continue;
+            }
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate().skip(1).take(width - 2) {
+                let i = y * width + x;
+                let mut adjacent = alpha[i - 1].max(alpha[i + 1]);
+                if y > 0 {
+                    adjacent = adjacent.max(alpha[i - width]);
+                }
+                if y + 1 < height {
+                    adjacent = adjacent.max(alpha[i + width]);
+                }
+                let behind = u32::from(adjacent) * strength * u32::from(255 - pixel[3]);
+                pixel[3] += (behind / (255 * 255)) as u8;
+            }
+        }
 
         // Duck icon in the left slot (premultiplied into the same buffer).
         // CGBitmapContext memory is top-down: memory row 0 is CG y = height-1
@@ -628,7 +646,7 @@ mod tests {
             "bottom line empty"
         );
         // Emoji 🔥 in line 2 (bottom half) is drawn in color (red/orange, low
-        // green) rather than the yellow text color — proves the CoreText
+        // green) rather than the white text color — proves the CoreText
         // color-emoji fallback works.
         let mut warm = 0usize;
         for row in half..img.height as usize {
@@ -817,11 +835,22 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn dark_and_light_render_different_text_colors() {
-        let m = TrayMetrics::default();
-        let dark = render(&m, None, true).expect("dark");
-        let light = render(&m, None, false).expect("light");
-        assert_eq!((dark.width, dark.height), (light.width, light.height));
-        assert_ne!(dark.rgba, light.rgba);
+    fn both_appearances_keep_white_text_and_a_contrasting_edge() {
+        let m = TrayMetrics {
+            sessions: 2,
+            tasks: 1,
+            tok_s: 13000.0,
+        };
+        for dark in [true, false] {
+            let img = render(&m, None, dark).expect("render");
+            for line in img.rgba.chunks_exact(img.width as usize * 4 * 22) {
+                let white = line
+                    .chunks_exact(4)
+                    .filter(|p| p[..3] == [255; 3] && p[3] == 255)
+                    .count();
+                assert!(white > 30, "white caption missing: {white}");
+                assert!(line.chunks_exact(4).any(|p| p[..3] == [0; 3] && p[3] >= 80));
+            }
+        }
     }
 }

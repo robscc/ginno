@@ -44,12 +44,12 @@ Tauri `TrayIcon::set_title` 在 macOS 上最终是 `NSStatusItem.button.setTitle
   `NSFont.monospacedDigitSystemFontOfSize:weight:` Semibold（0.3）**12.5pt**；
   `/s` 单位用小号后缀字体 7.5pt（大号斜杠的上下伸出会顶破 22pt 两行高度）；
   emoji 收到 7pt 与数字视觉平衡。菜单栏固定 22pt（44px@2x）：两行墨迹各 21px +
-  2px 行距，13pt 起两行会贴在一起，12.5pt 为当前上限。深色菜单栏用白色，浅色
-  菜单栏用黑色。同一行内按字符分 run（`font_run`）：数字 / `+` / `.` / `k` / 空格
+  2px 行距，13pt 起两行会贴在一起，12.5pt 为当前上限。双行位图的数字和单位固定为白色，
+  以一物理像素的深色轮廓增强对比。同一行内按字符分 run（`font_run`）：数字 / `+` / `.` / `k` / 空格
   → 数字字体；`/` / `s` → 单位后缀字体；其余（emoji / 变体选择符 / ZWJ）→ emoji
-  字体；三套字体共享基线。外观检测 `tray_label::is_dark_appearance()`
-  （`NSApp.effectiveAppearance`）。
-- **主题切换**：每次轮询 tick 都重新检查外观并重绘（内容 key 不变则跳过 AppKit 更新）；
+  字体；三套字体共享基线。应用外观 `NSApp.effectiveAppearance` 仅决定轮廓深浅，
+  不再用它推断菜单栏背景。
+- **主题切换**：每次轮询 tick 都重新检查轮廓深浅并重绘（内容 key 不变则跳过 AppKit 更新）；
   轮询节奏：活跃（有运行会话/任务或 tok_s>0）1s，空闲 2s → 主题切换最迟 2s（活跃时 1s）内生效。
 - **对齐与自适应宽度**（2026-12-27）：两行按真实栅格墨迹框对齐——左边缘都落在同一
   列（duck 槽 + 间距 = 24pt），两行整块在 22pt 内垂直居中、行间 1pt；图标总宽度按
