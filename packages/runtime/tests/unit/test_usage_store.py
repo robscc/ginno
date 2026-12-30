@@ -328,3 +328,75 @@ def test_corrupt_lines_skipped(isolated_home):
     assert [r["input_tokens"] for r in rows] == [1000, 7]
     assert [r["output_tokens"] for r in rows] == [100, 3]
     assert all(r["model"] == "claude-x" for r in rows)
+
+
+def test_product_local_window_and_chat_identities(monkeypatch):
+    end = datetime(2026, 1, 2, 23, 59)
+    # Fixed historical fixtures would otherwise expire on the next write.
+    monkeypatch.setattr(usage_store, "_maybe_cleanup", lambda day: None)
+    monkeypatch.setattr(usage_store, "_today", lambda: "2026-01-02")
+
+    def write(ago, sid="s", tid="t", **kwargs):
+        usage_store.record(
+            ts=(end - timedelta(days=ago)).timestamp(),
+            session_id=sid,
+            turn_id=tid,
+            provider="p",
+            model="m",
+            input_tokens=1,
+            output_tokens=1,
+            **kwargs,
+        )
+
+    write(7, "outside")
+    write(-1, "future")
+    write(6)
+    write(6, tid="t--a1-abcdef", ok=False)
+    write(6, tid="t--s2-a12b34")
+    write(3, source="task")
+    write(0)
+    write(0)
+    write(0, "other")
+    write(0, tid="t--r123456")
+    write(0, tid="t--a1-abc")
+    write(0, "no-turn", None)
+    write(0, None)
+    write(0, " ", " ")
+    write(0, tid="--a1-abcdef")
+    write(0, source="task")
+    calls = []
+    load = usage_store.load_day
+
+    def track(day):
+        calls.append(day)
+        return load(day)
+
+    monkeypatch.setattr(usage_store, "load_day", track)
+    data = usage_store.aggregate_product(7)
+    assert calls == [(end - timedelta(days=i)).date().isoformat() for i in range(6, -1, -1)]
+    assert [row["date"] for row in data["daily"]] == calls
+    assert data["from_date"] == "2025-12-27" and data["to_date"] == "2026-01-02"
+    assert data["totals"] == dict(active_days=2, sessions=3, turns=4, requests=12)
+    assert data["daily"][0] == dict(date=calls[0], sessions=1, turns=1, requests=3)
+    assert data["daily"][-1] == dict(date=calls[-1], sessions=3, turns=4, requests=9)
+    for row in data["daily"][1:-1]:
+        assert row == dict(date=row["date"], sessions=0, turns=0, requests=0)
+    assert data["sources"] == [
+        dict(source=s, active_days=2, requests=n) for s, n in [("chat", 12), ("task", 2)]
+    ]
+
+
+def test_product_features_without_chat(monkeypatch):
+    features = set(
+        "subagent schedule task goal wecom image_generation btw channel_resume "
+        "channel wecom_voice wecom_file wecom_salvage dingtalk dingtalk_menu "
+        "dingtalk_salvage team agents workflow deliver exec mods external a2a "
+        "a2a-inbound sync-remote".split()
+    )
+    hidden = "title compaction memory probe classifier context_baseline instincts subagent_gate subagent_plan other".split()
+    rows = [{"source": s} for s in [*features, *hidden, "secret", None, []]] + [{}]
+    monkeypatch.setattr(usage_store, "load_day", lambda day: rows if day == "2026-02-01" else [])
+    monkeypatch.setattr(usage_store, "_today", lambda: "2026-02-01")
+    data = usage_store.aggregate_product(14)
+    assert data["totals"] == dict(active_days=0, sessions=0, turns=0, requests=0)
+    assert data["sources"] == [dict(source=s, active_days=1, requests=1) for s in sorted(features)]

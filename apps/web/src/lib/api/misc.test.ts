@@ -14,6 +14,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 import {
   debugLog,
   getMarketplaceItem,
+  getProductUsage,
   getUsageGrid,
   getUsageOverview,
   getUsageRequests,
@@ -276,4 +277,11 @@ describe("putMarketplaceSources", () => {
     await putMarketplaceSources([]);
     expectWrite("PUT", "/mods/marketplace/sources", { sources: [] });
   });
+});
+
+it.each([undefined, 7, 14, 30] as const)("product usage window %s", async days => {
+  const report = { days: days ?? 30, daily: [], sources: [] };
+  reply(report);
+  await expect(getProductUsage(days)).resolves.toEqual(report);
+  expectGetUrl(`${API}/usage/product?days=${report.days}`);
 });

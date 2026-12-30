@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, BeforeValidator
 
 from .. import usage_store
 from ..lang import t
@@ -141,6 +144,51 @@ def _decorate_provider_name(rows: list[dict], names: dict[str, str]) -> None:
         pid = str(r.get("provider") or "")
         if pid:
             r["provider_name"] = names.get(pid, pid)
+
+
+class _ChatCounts(BaseModel):
+    sessions: int
+    turns: int
+    requests: int
+
+
+class ProductUsageTotals(_ChatCounts):
+    active_days: int
+
+
+class ProductUsageDay(_ChatCounts):
+    date: str
+
+
+class ProductUsageSource(BaseModel):
+    source: str
+    active_days: int
+    requests: int
+
+
+class ProductUsage(BaseModel):
+    days: int
+    from_date: str
+    to_date: str
+    totals: ProductUsageTotals
+    daily: list[ProductUsageDay]
+    sources: list[ProductUsageSource]
+
+
+# Query values arrive as strings. Keep the OpenAPI enum numeric and reject
+# decimal spellings (including 7.0) that a regular int field would coerce.
+_ProductDays = Annotated[
+    Literal[7, 14, 30],
+    BeforeValidator(lambda v: int(v) if v in ("7", "14", "30") else v),
+    Query(),
+]
+
+
+@router.get("/api/usage/product", response_model=ProductUsage)
+def usage_product(days: _ProductDays = 30) -> dict:
+    """Chat activity and feature counts over local calendar days including today."""
+    # FastAPI dispatches synchronous handlers to its worker pool for disk I/O.
+    return usage_store.aggregate_product(days)
 
 
 @router.get("/api/usage/overview")

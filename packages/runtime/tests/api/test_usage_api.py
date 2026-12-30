@@ -312,3 +312,75 @@ def test_provider_name_decorated(client):
         assert m["provider_name"] == (m["provider"] if m["provider"] == "prov_abc123" else m["provider_name"])
     rows = client.get("/api/usage/requests").json()["rows"]
     assert rows and all(r.get("provider_name") for r in rows)
+
+
+@pytest.mark.parametrize(
+    "query,days", [("", 30), ("?days=7", 7), ("?days=14", 14), ("?days=30", 30)]
+)
+def test_product_empty_window(client, monkeypatch, query, days):
+    monkeypatch.setattr(usage_store, "_today", lambda: "2024-03-01")
+    r = client.get("/api/usage/product" + query)
+    assert r.status_code == 200, r.text
+    dates = [
+        (datetime(2024, 3, 1) - timedelta(days=i)).date().isoformat() for i in reversed(range(days))
+    ]
+    assert r.json() == {
+        "days": days,
+        "from_date": dates[0],
+        "to_date": dates[-1],
+        "totals": dict(active_days=0, sessions=0, turns=0, requests=0),
+        "daily": [dict(date=d, sessions=0, turns=0, requests=0) for d in dates],
+        "sources": [],
+    }
+
+
+@pytest.mark.parametrize("value", ["", "0", "-7", "8", "31", "7.0", "7.5", "true", "abc"])
+def test_product_rejects_invalid_days(client, value):
+    assert client.get("/api/usage/product", params={"days": value}).status_code == 422
+
+
+def test_product_private_aggregate(client, monkeypatch):
+    # Fixed historical fixtures would otherwise expire on the next write.
+    monkeypatch.setattr(usage_store, "_maybe_cleanup", lambda day: None)
+    monkeypatch.setattr(usage_store, "_today", lambda: "2026-01-07")
+    for day, source, tid in [
+        (1, "chat", "private-turn"),
+        (7, "chat", "private-turn--a2-123abc"),
+        (7, "chat", None),
+        (2, "btw", None),
+        (3, "private-source", None),
+        (6, "context_baseline", None),
+        (7, "title", None),
+    ]:
+        usage_store.record(
+            ts=datetime(2026, 1, day, 12).timestamp(),
+            input_tokens=11,
+            output_tokens=0,
+            provider="private-provider",
+            model="private-model",
+            session_id="private-id",
+            agent_id="private-agent",
+            project_slug="private-project",
+            turn_id=tid,
+            source=source,
+            ok=False,
+            error="private-message Bearer secret",
+        )
+    r = client.get("/api/usage/product?days=7")
+    assert r.status_code == 200 and "private" not in r.text and "secret" not in r.text
+    data = r.json()
+    assert data["totals"] == dict(active_days=2, sessions=1, turns=1, requests=3)
+    assert data["sources"] == [
+        dict(source="chat", active_days=2, requests=3),
+        dict(source="btw", active_days=1, requests=1),
+    ]
+    assert data["daily"][-1] == dict(date="2026-01-07", sessions=1, turns=1, requests=2)
+
+
+def test_product_openapi(client):
+    op = client.get("/openapi.json").json()["paths"]["/api/usage/product"]["get"]
+    schema = op["parameters"][0]["schema"]
+    assert schema["type"] == "integer" and schema["enum"] == [7, 14, 30] and schema["default"] == 30
+    assert op["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].endswith(
+        "/ProductUsage"
+    )

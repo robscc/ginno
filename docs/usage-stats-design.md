@@ -65,7 +65,7 @@ Ginno 是单机个人 Agent，用户即机主。核心场景：
 
 ### 3.1 入口与信息架构
 
-- Settings 左侧导航 **MAIN 分组**新增一项（「会话文件」之后）：`用量统计`（icon: `BarChart3`，建议色 `#2dd4bf`）。路由 `/settings/usage`，与现有 tab 机制一致（`generateStaticParams` + `SettingsView` 映射）。
+- 「设置 → 用量与数据」的默认页为 `用量统计`（`/settings/data/usage`），紧接其后的 `产品使用统计`（`/settings/data/product-usage`）展示本机活动，详见 §3.7。原有 `/settings/usage` 继续跳转到用量统计。
 - 页面内顶部为**页签切换**：
 
 ```
@@ -207,6 +207,16 @@ Ginno 是单机个人 Agent，用户即机主。核心场景：
 
 ---
 
+### 3.7 产品使用统计
+
+入口在「设置 → 用量与数据 → 产品使用统计」，地址为 `/settings/data/product-usage`。页面只使用本机已有的用量记录，默认近 30 天，也支持近 7 天和近 14 天。按本地日历包含今天，缺少记录的日期补零，今天的数据随请求增加。
+
+- **聊天活跃天数**按有 `chat` 请求的日期计数。活跃会话按会话 ID 去重，聊天回合按会话 ID 和逻辑回合 ID 去重。单日和整个区间分别去重，不能把每天的会话数相加作为总数。
+- **自动重试和续跑**去除运行时追加的 `--a序号-六位十六进制` 和 `--s序号-六位十六进制` 后缀，手动重试保留独立编号。每条聊天请求仍计一次，缺少会话或回合标识时只统计有依据的指标。
+- **聊天趋势**按聊天回合、活跃会话或聊天模型请求展示，初始选中最早的峰值日。鼠标悬停、触屏点选或左右方向键切换日期，Home 和 End 到区间首尾。没有有效分母时均值显示 `—`。
+- **功能使用分布**按已记录请求的来源汇总，包括可归属的自动触发与失败记录。默认按活跃天数排序，可切换为请求量。超过五个来源可展开。活跃天数按所选区间天数显示占比，请求量按最高来源显示相对长度。
+- **范围与隐私**仅返回 `usage_store.py` 中 `_PRODUCT_SOURCES` 指定的产品来源。内部维护、合成记录和未知来源排除在外。新功能接入时须同步检查来源标识与双语名称。保留原生渠道细分，不通过日志推算点击次数、远程真实调用总量或成功执行数。响应仅含聚合值和日期，不传递对话内容、请求详情、配置、会话或回合 ID。
+
 ## 4. 数据设计
 
 ### 4.1 记录时机与 Schema
@@ -269,6 +279,7 @@ Ginno 是单机个人 Agent，用户即机主。核心场景：
 
 | 接口 | 说明 |
 |---|---|
+| `GET /api/usage/product?days=30` | 仅支持 7、14、30 天，默认 30，非法参数返回 422。`totals` 与 `daily` 统计聊天，`sources` 统计各功能，`from_date` 和 `to_date` 含首尾。 |
 | `GET /api/usage/overview?days=30` | KPI + 每日序列 + Provider/模型分布。返回：`{window, today, prev_today, totals, daily:[{date, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, calls, cache_hit_ratio}], providers:[{provider, …, share}], models:[{provider, model, …, cache_hit_ratio}]}` |
 | `GET /api/usage/hourly?date=2026-08-07` | 单日 24 小时分布：`{date, hours:[{hour, input_tokens, output_tokens, cache_read_tokens, calls}]}` |
 | `GET /api/usage/sessions?from&to&sort=total&limit=50` | 会话聚合表（join 会话 meta 得到标题/图标/agent/模型；已删除会话给占位标题） |

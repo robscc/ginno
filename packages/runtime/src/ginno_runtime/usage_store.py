@@ -22,13 +22,14 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from ginno_runtime import jsonx as json
 
 from . import paths
-from .usage import cache_hit_ratio
+from .usage import IMAGE_GENERATION_SOURCE, cache_hit_ratio, logical_turn_id
 
 _log = logging.getLogger("ginno.usage")
 
@@ -335,6 +336,100 @@ def _model_key(e: dict) -> str:
 # --------------------------------------------------------------------------- #
 # Aggregates (design §5)
 # --------------------------------------------------------------------------- #
+# Only publish known product features. An arbitrary source may contain private
+# data. Keep channel variants separate so the keys match the usage ledger.
+_PRODUCT_SOURCES = frozenset(
+    {
+        "chat",
+        "subagent",
+        "schedule",
+        "task",
+        "goal",
+        IMAGE_GENERATION_SOURCE,
+        "btw",
+        "channel_resume",
+        "channel",
+        "wecom",
+        "wecom_voice",
+        "wecom_file",
+        "wecom_salvage",
+        "dingtalk",
+        "dingtalk_menu",
+        "dingtalk_salvage",
+        "team",
+        "agents",
+        "workflow",
+        "deliver",
+        "exec",
+        "mods",
+        "external",
+        "a2a",
+        "a2a-inbound",
+        "sync-remote",
+    }
+)
+
+
+def aggregate_product(days: int) -> dict:
+    """Count recorded calls once, deduplicating chat identities at both scopes."""
+    end = datetime.strptime(_today(), "%Y-%m-%d").date()
+    start = end - timedelta(days=days - 1)
+    sessions: set[str] = set()
+    turns: set[tuple[str, str]] = set()
+    active: Counter[str] = Counter()
+    requests: Counter[str] = Counter()
+    daily = []
+    for offset in range(days):
+        day = (start + timedelta(days=offset)).isoformat()
+        day_sessions: set[str] = set()
+        day_turns: set[tuple[str, str]] = set()
+        counts: Counter[str] = Counter()
+        for row in load_day(day):
+            source = row.get("source")
+            if not isinstance(source, str) or source not in _PRODUCT_SOURCES or _is_synthetic(row):
+                continue
+            counts[source] += 1
+            if source != "chat":
+                continue
+            sid = row.get("session_id")
+            if not isinstance(sid, str) or not sid.strip():
+                continue
+            day_sessions.add(sid)
+            tid = row.get("turn_id")
+            if isinstance(tid, str) and (logical := logical_turn_id(tid)).strip():
+                day_turns.add((sid, logical))
+
+        active.update(counts.keys())
+        requests.update(counts)
+        sessions.update(day_sessions)
+        turns.update(day_turns)
+        daily.append(
+            {
+                "date": day,
+                "sessions": len(day_sessions),
+                "turns": len(day_turns),
+                "requests": counts["chat"],
+            }
+        )
+
+    return {
+        "days": days,
+        "from_date": start.isoformat(),
+        "to_date": end.isoformat(),
+        "totals": {
+            "active_days": active["chat"],
+            "sessions": len(sessions),
+            "turns": len(turns),
+            "requests": requests["chat"],
+        },
+        "daily": daily,
+        "sources": [
+            {"source": key, "active_days": active[key], "requests": requests[key]}
+            for key in sorted(requests, key=lambda k: (-active[k], -requests[k], k))
+        ],
+    }
+
+
 def aggregate_overview(days: int) -> dict:
     """KPI + daily series + provider/model/source breakdown for the trailing window."""
     today = datetime.now()

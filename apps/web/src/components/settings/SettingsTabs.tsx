@@ -16,11 +16,12 @@ export function SettingsTabs({ navigate = action => action(), group, active }: {
         return (
           <button
             key={tab.id}
+            aria-current={sel ? "page" : undefined}
             onClick={() => navigate(() => router.push(`/settings/${group.id}/${tab.id}`))}
             // 与左侧分组菜单同一单行策略：pill 不换行、截断 + title 兜底
             // （2026-10-14；英文长标签此前把 pill 撑成两行）。
             title={t(`items.${tab.label}`)}
-            className="max-w-[11rem] shrink-0 truncate rounded-full px-3 py-1 text-left text-[12.5px] transition-colors"
+            className="min-h-ui-control max-w-[min(100%,11rem)] shrink-0 truncate rounded-full px-3 py-1 text-left text-[12.5px] transition-colors"
             style={{
               background: sel ? group.color + "2e" : "transparent",
               // 主题感知：原先选中态白字在浅色主题的淡色底上只有 1.06:1（几乎不可见），
