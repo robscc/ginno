@@ -89,6 +89,8 @@ import { AppReference } from "./mcpApps/SessionAppTabs";
 import { pageReference } from "./mcpApps/pageReference";
 import { useMcpAppPreview, useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
+import { SessionRecapCard } from "./SessionRecapCard";
+import { useSessionRecap } from "./useSessionRecap";
 import { createPortal } from "react-dom";
 import { SessionActions } from "./SessionActions";
 import { DistillMenu } from "./DistillMenu";
@@ -453,6 +455,10 @@ export function ChatStream({
   const running =
     liveId !== null || !!permission || !!propose || messages.some((m) => hasPendingTool(m.blocks));
 
+  // Session recap card: cached read on session switch, manual /recap + entry
+  // button, auto triggers (long turn end / reopening on a later day).
+  const recap = useSessionRecap(session, messages, running);
+
   // V2 P2-1 execution-time suggestions（状态/加载/动作在 useSuggestions 内）。
   const { suggestBusy, visibleSuggestions, dismissSuggestion, runSuggestionAction } =
     useSuggestions({
@@ -497,6 +503,7 @@ export function ChatStream({
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
     uploadOneDoc, attachOne, waitForSocketOpen,
     compactionRef, draftCacheRef,
+    onRecap: recap.generateManual,
   });
 
   // Session goal (goal-design.md) — drives the stop=pause button and the
@@ -641,6 +648,8 @@ export function ChatStream({
       homeCreating={homeCreating}
       send={send}
       stopTurn={stopTurn}
+      onRecap={recap.generateManual}
+      recapBusy={recap.state.loading}
       sendBtw={(text) => {
         const sent = !!session && !!sendBtw(session.id, text);
         setComposerHint(sent ? null : tc("btw.sendFailed"));
@@ -899,6 +908,14 @@ export function ChatStream({
               goal={goal}
               onAddDetails={isChannel ? undefined : () => textareaRef.current?.focus({ preventScroll: true })}
               onResume={() => g.setGoalStatus(session.id, "active", goal.goal_id)}
+            />
+          )}
+          {session && !currentApp && session.type !== "delegation" && session.type !== "channel" && (
+            <SessionRecapCard
+              state={recap.state}
+              onToggle={recap.toggle}
+              onDismiss={recap.dismiss}
+              onGenerate={recap.generateManual}
             />
           )}
           {/* V2 P2-1: execution-time suggestions sit directly above the

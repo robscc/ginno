@@ -6,7 +6,7 @@
 
 import type { Dispatch, MutableRefObject, ReactNode, SetStateAction } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Loader2, Server, Square, RotateCcw, Mic, MessageCircleQuestion, X } from "lucide-react";
+import { Boxes, Paperclip, Keyboard, ArrowUp, AlertCircle, Loader2, Server, Square, RotateCcw, Mic, MessageCircleQuestion, X, BookOpen } from "lucide-react";
 import Link from "next/link";
 import { useVoiceDictation, VOICE_SETTINGS_PATH } from "./useVoiceDictation";
 import { useTranslations } from "next-intl";
@@ -94,6 +94,8 @@ export function Composer({
   model,
   inputLockedReason,
   homeCreating,
+  onRecap,
+  recapBusy,
 }: {
   appMode?: boolean;
   g: ReturnType<typeof useGinno>;
@@ -149,6 +151,9 @@ export function Composer({
   /** 外部硬锁（团队空间停止 / 暂停）：键盘、点击、程序提交全部不发请求；
    *  文案即原因（与可见的禁用提示同源）。查阅 / 恢复 / 切换由调用方另行保留。 */
   inputLockedReason?: string;
+  /** Session recap entry (same action as the /recap command). */
+  onRecap?: () => void;
+  recapBusy?: boolean;
 }) {
   // 外部硬锁优先于一切发送路径（Enter / 按钮 / 侧问 / 语音 / 程序 send()）。
   const hardLocked = !!inputLockedReason;
@@ -812,6 +817,19 @@ export function Composer({
             <Paperclip className="h-4 w-4" />
           </button>
           {narrow ? null : slashButton}
+          {session && onRecap && session.type !== "delegation" && session.type !== "channel" && (
+            <button
+              type="button"
+              onClick={onRecap}
+              disabled={remoteSession || hardLocked || recapBusy}
+              title={tc("recap.entryTitle")}
+              aria-label={tc("recap.entryAria")}
+              data-testid="recap-entry"
+              className={`${ACTION_BTN} transition-colors hover:bg-card2 hover:text-muted disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-faint`}
+            >
+              <BookOpen className={recapBusy ? "h-4 w-4 animate-pulse" : "h-4 w-4"} />
+            </button>
+          )}
           {!isHome && (
             <ConnStatusChip
               wsStatus={wsStatus}

@@ -79,6 +79,7 @@ export function useComposerSend({
   waitForSocketOpen,
   compactionRef,
   draftCacheRef,
+  onRecap,
 }: {
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
@@ -124,6 +125,8 @@ export function useComposerSend({
   draftCacheRef: ReturnType<typeof useChatStreamEngine>["draftCacheRef"];
   /** Read the session phase directly so a keypress cannot race a React render. */
   compactionRef: ReturnType<typeof useChatStreamEngine>["compactionRef"];
+  /** Manual /recap command (client-side command: never sent to the model). */
+  onRecap?: () => void;
 }) {
   const tc = useTranslations("chat");
   const td = useTranslations("delegatedChat");
@@ -203,6 +206,19 @@ export function useComposerSend({
     }
     if (compactionRef.current[sid]) {
       showComposerHint(tc("composer.compactingPlaceholder"));
+      return;
+    }
+    // /recap is a client-side command: it calls the recap endpoint and never
+    // reaches the model or the turn stream (works while idle or parked).
+    if (onRecap && /^\/recap\s*$/i.test(text)) {
+      onSubmit();
+      inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
+      setInput("");
+      setAttachments([]);
+      setFileAttachments([]);
+      setTarget(null);
+      setMenu(null);
+      onRecap();
       return;
     }
     // peer:<slug> 前缀的 target 只可能来自首页执行方选择器（会话内不渲染
