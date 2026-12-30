@@ -232,8 +232,17 @@ export function Composer({
   const composingRef = useRef(false);
   const backspaceAt = useRef<number | null>(null);
   const suppressRepeat = useRef(false);
+  // 空输入退格的两段式选中态（2026-12-30 用户定稿：按两下删一个）：
+  // 第一下把最后一个附件标记为「已选中」（色块在背后），第二下才删除。
+  // 只可能选中最后一行最后一个（文件行优先于图片行，见 onKeyDown）。
+  const [armedAttachment, setArmedAttachment] = useState<"image" | "file" | null>(null);
   const queueKey = steerItems.map((item) => item.steerId).join(",");
   useEffect(() => { backspaceAt.current = null; }, [session?.id, queueKey, input]);
+  useEffect(() => {
+    // 输入变化 / 切会话 / 附件增删都会清掉选中态：避免选中守卫指向错位的
+    // 条目，或用户打完字再按 Backspace 时误删没有高亮的附件。
+    setArmedAttachment(null);
+  }, [session?.id, input, attachments.length, fileAttachments.length]);
   const tb = useTranslations("chat.btw");
   // 本会话已有侧问在进行（每会话同时只允许一个）——订阅 store，实时更新。
   useBtwCards(session?.id);
@@ -499,6 +508,8 @@ export function Composer({
       <ComposerAttachmentRows
         attachments={attachments}
         fileAttachments={fileAttachments}
+        selectedImageIndex={armedAttachment === "image" ? attachments.length - 1 : null}
+        selectedFileIndex={armedAttachment === "file" ? fileAttachments.length - 1 : null}
         uploadingLabel={session ? tc("composer.uploading") : tc("composer.uploadsOnSend")}
         onRemoveImage={(i) => setAttachments((l) => l.filter((_, j) => j !== i))}
         onRemoveFile={(i) => setFileAttachments((l) => l.filter((_, j) => j !== i))}
@@ -594,8 +605,8 @@ export function Composer({
       <textarea
         ref={textareaRef}
         value={input}
-        onBlur={() => { backspaceAt.current = null; suppressRepeat.current = false; }}
-        onPointerDown={() => { backspaceAt.current = null; }}
+        onBlur={() => { backspaceAt.current = null; suppressRepeat.current = false; setArmedAttachment(null); }}
+        onPointerDown={() => { backspaceAt.current = null; setArmedAttachment(null); }}
         onCompositionStart={() => { backspaceAt.current = null; composingRef.current = true; }}
         onCompositionEnd={(e) => {
           composingRef.current = false;
@@ -629,6 +640,34 @@ export function Composer({
             // Holding the second press must not delete the restored draft.
             if (e.repeat && suppressRepeat.current) {
               e.preventDefault();
+              return;
+            }
+            // 空输入退格 = 两段式删附件（2026-12-30 用户定稿：按两下删一个，
+            // 第一下附件要有被选中的状态——色块垫在背后）。第一下只选中最后
+            // 一个附件（文件行在图片行下方、离光标更近，先选最后一个文件，
+            // 再选最后一张图片），第二下才真正删除它并清掉选中态；然后下一
+            // 个附件重复同样两段。按住连发不算第二次（e.repeat 只清浏览器
+            // 默认行为），必须抬起再按才会删。有文字时绝不抢——Backspace
+            // 照常退格文本；带修饰键也不抢。比 steer 召回优先：可见附件更
+            // 靠近输入框，附件清空后再按两下才召回排队 steer。
+            if (
+              !input && !e.currentTarget.value &&
+              (fileAttachments.length > 0 || attachments.length > 0) &&
+              !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+            ) {
+              e.preventDefault();
+              if (e.repeat) return;
+              const target: "image" | "file" = fileAttachments.length > 0 ? "file" : "image";
+              if (armedAttachment === target) {
+                if (target === "file") {
+                  setFileAttachments((l) => l.slice(0, -1));
+                } else {
+                  setAttachments((l) => l.slice(0, -1));
+                }
+                setArmedAttachment(null);
+              } else {
+                setArmedAttachment(target);
+              }
               return;
             }
             if (!input && !e.currentTarget.value && session && steerItems.length &&
