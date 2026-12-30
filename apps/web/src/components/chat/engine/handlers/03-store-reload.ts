@@ -13,6 +13,7 @@ export function onPermissionRequest(ctx: EngineCtx, sid: string, ev: ServerEvent
     approvalAnswered(ctx.socketsRef.current[sid], target)))) return;
   const resources = ev.browserResources;
   ctx.permsRef.current[sid] = { tool: ev.tool as string, args: ev.args, ...(target && { target }),
+    ...(typeof ev.decisionId === "string" && { decisionId: ev.decisionId }),
     ...(typeof ev.cuaWaitId === "string" && { cuaWaitId: ev.cuaWaitId }),
     ...(Array.isArray(resources) && resources.every(r => typeof r === "string") && { browserResources: resources }),
   };
@@ -20,6 +21,7 @@ export function onPermissionRequest(ctx: EngineCtx, sid: string, ev: ServerEvent
 
 export function onVersionPropose(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   ctx.proposeRef.current[sid] = {
+    ...(typeof ev.decisionId === "string" && { decisionId: ev.decisionId }),
     workflow_id: ev.workflow_id as string,
     from_version: (ev.from_version as number) ?? 0,
     diff: (ev.diff as string) ?? "",

@@ -164,6 +164,11 @@ async def handle_updates(ctx: StreamTurnCtx, payload) -> None:
         if node_name == "agent":
             await _updates_agent(ctx, delta)
         elif node_name in ("tools", "code_mode_batch"):
+            # A permission resume may start at tools, without this segment
+            # observing the original agent call. Keep the result as evidence.
+            for message in (delta or {}).get("messages") or []:
+                if call_id := getattr(message, "tool_call_id", None):
+                    ctx.tool_result_ids.add(call_id)
             await _updates_tools(ctx, delta)
         elif node_name in ("permission", "permission_wait"):
             await _updates_permission(ctx, delta)

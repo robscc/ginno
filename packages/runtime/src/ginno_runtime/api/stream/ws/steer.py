@@ -362,6 +362,9 @@ async def handle_permission_response(conn: WsConn, msg: dict) -> None:
                 "accepted": accepted,
             }))
         return
+    # Legacy clients omit turn_id. Never discard an explicit turn constraint.
+    if "turn_id" in msg and msg["turn_id"] != _RUNNING_TURNS.get(session_id):
+        return
     # The prompt broadcasts to every socket of the session (tabs),
     # so a second response can arrive after the first already
     # resumed the graph — ignore it instead of double-resuming.
@@ -388,12 +391,25 @@ async def handle_permission_response(conn: WsConn, msg: dict) -> None:
     # 不在此处预 discard:resume_pending_interrupt 独占
     # check-and-pop(2026-10-22 f5af1e9 事故——这里先清一次,
     # 里面的守卫再查一次必然为空,所有桌面端 resume 全被静默拒绝)。
-    decision = msg.get("decision", "deny")
+    current = session.get("_decision_id")
+    state = getattr(conn.ws, "state", None)
+    received = msg.get("decisionId", getattr(state, "legacy_decision_id", None))
+    if received != current or ("decisionId" in msg and not current):
+        return
+    decision = msg.get("decision")
+    if decision not in ("allow", "deny"):
+        return
     conn.spawn_resume({"decision": decision})
+    if "decisionId" not in msg and current and session_id not in _PENDING_RESUME:
+        # Only the accepting legacy client can answer another untagged prompt.
+        # Upgraded clients must keep echoing IDs after their first decision.
+        del state.legacy_decision_id
 
 
 async def handle_user_answer(conn: WsConn, msg: dict) -> None:
     session_id = conn.session_id
+    if "turn_id" in msg and msg["turn_id"] != _RUNNING_TURNS.get(session_id):
+        return
     # An ask_user question is parked. A separate message type (not
     # an extra field on permission_response) because the resume
     # payload shape differs — overloading it would force the server

@@ -33,6 +33,7 @@ export interface HistoryState {
   /** Bursts of completion hints during a read need only one trailing refresh. */
   refresh?: { again: boolean };
   initial?: InitialHistoryStatus;
+  refreshAfterInitial?: boolean;
 }
 
 export interface HistoryReadOptions {
@@ -173,11 +174,71 @@ export function appendLiveHistory(rows: ChatMsg[], current: ChatMsg[]): ChatMsg[
  * settled background read confirms the same role and turn. Never retire a
  * pending send, failed delivery, or a bubble belonging to a successor turn. */
 export function mergeSettledHistory(saved: ChatMsg[], local: ChatMsg[], activeId?: string | null): ChatMsg[] {
-  const confirmed = new Set(saved.filter(r => r.turnId).map(r => `${r.role}:${r.turnId}`));
-  const pending = local.filter(r => r.status || r.id === activeId || r.error || !r.turnId ||
-    r.role === "system" || !confirmed.has(`${r.role}:${r.turnId}`));
+  // A persisted error card is not confirmation of the interrupted reply.
+  const key = (row: ChatMsg) => `${row.error ? "error" : row.role}:${row.turnId}`;
+  const confirmed = new Map<string, number>();
+  saved.forEach((row, index) => {
+    if (row.turnId && !row.teamReply) confirmed.set(key(row), index);
+  });
+  const rows = saved.slice();
+  const interrupted = new Map<string, ChatMsg>();
+  const pending = local.filter(row => {
+    if (row.role === "user" && row.failReason === "unconfirmed" && row.turnId && confirmed.has(key(row))) return false;
+    if (row.status || row.id === activeId || !row.turnId || row.role === "system") return true;
+    const index = confirmed.get(key(row));
+    if (index === undefined) {
+      if (row.failed && confirmed.has(`error:${row.turnId}`)) {
+        interrupted.set(row.turnId, row);
+        return false;
+      }
+      return !row.history;
+    }
+    if (row.error) {
+      const card = rows[index];
+      rows[index] = { ...card, sendPayload: row.sendPayload ?? card.sendPayload };
+    } else if (row.role === "assistant") rows[index] = retainLocalDelivery(rows[index], row);
+    return false;
+  });
   const protectedIds = new Set(pending.map(r => r.id));
-  return appendLiveHistory(saved.filter(r => !protectedIds.has(r.id)), pending);
+  const visible = rows.filter(r => !protectedIds.has(r.id));
+  if (!interrupted.size) return appendLiveHistory(visible, pending);
+  return appendLiveHistory(visible.flatMap(row => {
+    const partial = row.error && row.turnId && interrupted.get(row.turnId);
+    return partial ? [partial, row] : [row];
+  }), pending);
+}
+
+/** A checkpoint may still contain only a prefix when the turn has ended.
+ * Compare within a confirmed turn only. Keep the server ID for paging. */
+function retainLocalDelivery(saved: ChatMsg, local: ChatMsg): ChatMsg {
+  const text = (row: ChatMsg) => row.blocks.map(b => b.kind === "text" ? b.text : "").join("");
+  const persisted = text(saved);
+  const streamed = text(local);
+  const behind = streamed.length > persisted.length && streamed.startsWith(persisted);
+  const base = behind ? local : saved;
+  const other = behind ? saved : local;
+  const missing = missingReferences(base, other);
+  if (!behind && !missing.length && !local.failed && !local.stopped) return saved;
+  return { ...saved, ...base, id: saved.id, history: true, failed: local.failed, stopped: local.stopped,
+    blocks: [...base.blocks, ...missing] };
+}
+
+function referenceKey(b: Block) {
+  return (b.kind === "file" || b.kind === "image") && b.fileId ? `${b.kind}:${b.fileId}` : undefined;
+}
+
+function missingReferences(base: ChatMsg, other: ChatMsg) {
+  const ids = new Set(base.blocks.map(referenceKey));
+  return other.blocks.filter(b => {
+    const key = referenceKey(b);
+    return key && !ids.has(key);
+  });
+}
+
+export function adoptLiveDelivery(saved: ChatMsg, active: ChatMsg): ChatMsg {
+  const missing = missingReferences(active, saved);
+  return { ...saved, ...active, id: saved.id, history: true,
+    blocks: missing.length ? [...active.blocks, ...missing] : active.blocks };
 }
 
 function liveBlockKey(block: Block): string | undefined {
@@ -193,7 +254,7 @@ function liveBlockKey(block: Block): string | undefined {
     case "turn_meta":
       return "turn_meta";
     default:
-      return undefined;
+      return referenceKey(block);
   }
 }
 

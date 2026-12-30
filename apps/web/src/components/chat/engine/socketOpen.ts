@@ -53,7 +53,7 @@ export function createOpenSessionSocketNow({
   getCurrentCtx: () => EngineCtx;
 }) {
   const {
-    g, socketsRef, reconnTimerRef, statusRef, syncDisplay, socketReadyRef, lastSeenRef,
+    g, socketsRef, statusRef, syncDisplay, socketReadyRef, lastSeenRef,
     probeSeqRef, ioSeqRef, liveBySessionRef, busyBySessionRef, reconcileTimerRef,
     pingTimerRef, watchTimerRef, compactionRef, i18nRef, curSessionIdRef, storeRef,
     historyRef, permsRef, proposeRef, serverRunningRef,
@@ -66,11 +66,34 @@ export function createOpenSessionSocketNow({
     if (missingSessionsRef.current.has(sid) || resourcesRef.current?.isPurged(sid)) return;
     const existing = socketsRef.current[sid];
     if (existing && (existing.readyState === WebSocket.OPEN || existing.readyState === WebSocket.CONNECTING)) return;
-    if (reconnTimerRef.current[sid]) { clearTimeout(reconnTimerRef.current[sid]!); reconnTimerRef.current[sid] = null; }
+    // A CLOSING socket may not deliver close until after its replacement.
+    clearSessionTimers(sid);
+    delete socketsRef.current[sid];
     const generation = (socketGenRef.current[sid] = (socketGenRef.current[sid] ?? 0) + 1);
     statusRef.current[sid] = "connecting";
     syncDisplay(sid);
-    const sock = openSessionSocket(sid);
+    function disconnected() {
+      if (missingSessionsRef.current.has(sid)) return;
+      const mgr = resourcesRef.current;
+      if (!mgr || mgr.isPurged(sid) || mgr.isAsleep(sid)) {
+        statusRef.current[sid] = "offline";
+        if (curSessionIdRef.current === sid) syncDisplay(sid);
+        return;
+      }
+      statusRef.current[sid] = "reconnecting";
+      syncDisplay(sid);
+      // Abnormal close only: the manager decides between idle sleep and a
+      // batched, exponential-backoff reconnect for necessary sessions.
+      mgr.noteDisconnect(sid);
+    }
+    let sock: WebSocket;
+    try {
+      sock = openSessionSocket(sid);
+    } catch (error) {
+      socketReadyRef.current[sid]?.reject(error);
+      disconnected();
+      return;
+    }
     // The new socket won't replay frames that arrived between subscriptions.
     // Keep this marker local to its generation, including when the gap spans a whole turn.
     let catchUp = false;
@@ -278,23 +301,11 @@ export function createOpenSessionSocketNow({
     sock.onclose = () => {
       // A stale socket's late close must never clear the successor's timers
       // or schedule a duplicate reconnect (07E).
-      if (socketGenRef.current[sid] !== generation) return;
+      if (socketGenRef.current[sid] !== generation || socketsRef.current[sid] !== sock) return;
       clearSessionTimers(sid);
-      if (socketsRef.current[sid] !== sock) return;
       socketReadyRef.current[sid]?.reject(new Error("socket closed"));
       delete socketsRef.current[sid];
-      if (missingSessionsRef.current.has(sid)) return;
-      const mgr = resourcesRef.current;
-      if (!mgr || mgr.isPurged(sid) || mgr.isAsleep(sid)) {
-        statusRef.current[sid] = "offline";
-        if (curSessionIdRef.current === sid) syncDisplay(sid);
-        return;
-      }
-      statusRef.current[sid] = "reconnecting";
-      syncDisplay(sid);
-      // Abnormal close only: the manager decides between idle sleep and a
-      // batched, exponential-backoff reconnect for necessary sessions.
-      mgr.noteDisconnect(sid);
+      disconnected();
     };
   }
 

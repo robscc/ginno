@@ -155,7 +155,13 @@ def _read_legacy(path: Path) -> list[dict]:
     return [c for c in cps if isinstance(c, dict)] if isinstance(cps, list) else []
 
 
-def _fold_events(lines: list[str], early_out: dict[str, list] | None = None) -> list[dict]:
+class _MissingTruncateTarget(Exception):
+    """A window cannot resolve the rewind without older records."""
+
+
+def _fold_events(
+    lines: list[str], early_out: dict[str, list] | None = None, *, window: bool = False,
+) -> list[dict]:
     """Fold event lines into the entry list (see module docstring).
 
     ``early_out`` (write-path hot cache): collects ``writes`` events whose
@@ -221,8 +227,9 @@ def _fold_events(lines: list[str], early_out: dict[str, list] | None = None) -> 
                 None,
             )
             if idx is None:
-                # 尾窗视图里 target 被窗口切掉：跳过（截掉的死链不影响
-                # entries[-1]——truncate 之后必有 re-run 追加的更新链尾）。
+                if window:
+                    # The process may restart before the rerun writes a new head.
+                    raise _MissingTruncateTarget(cid)
                 continue
             del entries[idx + 1 :]
             entries[idx].pop("pending_writes", None)

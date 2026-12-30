@@ -227,7 +227,8 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
         mutateLive(ev);
         break;
       case "permission.request":
-        setPermission({ tool: ev.tool as string, args: ev.args });
+        setPermission({ tool: ev.tool as string, args: ev.args,
+          decisionId: typeof ev.decisionId === "string" ? ev.decisionId : undefined });
         break;
       case "notice": {
         if (isLegacyDevSwapFailureNotice(ev) || ev.i18n_key === "stream.compact_started" ||
@@ -430,11 +431,11 @@ export function usePinSessionLoop<Msg extends SessionMsg>(opts: UsePinSessionLoo
     socket.send({ type: "stop" });
   }
 
-  /** 权限应答（plain permission_response；重连会重发提示）。steer 队列的
-   *  resume-before-respond 规则是消费方逻辑，在调用本函数前自行处理。 */
-  function respond(decision: "allow" | "deny") {
-    socket.send({ type: "permission_response", decision });
-    setPermission(null);
+  /** Keep the rendered card if the socket closes before send. */
+  function respond(decision: "allow" | "deny", decisionId = permission?.decisionId) {
+    if (!socket.send({ type: "permission_response", decision, decisionId })) return false;
+    setPermission(current => current?.decisionId === decisionId ? null : current);
+    return true;
   }
 
   return {

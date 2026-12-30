@@ -385,9 +385,12 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
   5. 非 bypass 下 `PermissionPolicy.decide`（匹配顺序 **deny → ask → allow**，默认 `ask`），
      `ask` → `interrupt({kind:"permission_request", tool, args})`。
 - **`bypass_permissions` 默认 ON**：跳过 tools_allow 与 policy（一切放行），**仅 hooks 仍执行**。
-- **HITL interrupt 全链路**：图暂停 → WS 发 `permission.request` + 置 `_PENDING_RESUME` →
-  客户端回 `permission_response{decision}` → `Command(resume=…)` 续图；deny 注入 `[blocked:…]` 回 agent；
-  **断线重连时重放未决 interrupt**（permission_request 与 version_propose）。
+- **授权与提案**。`permission.request` 和 `version.propose` 每次暂停都会获得独立的 `decisionId`。
+  主窗口、悬浮窗和工作流抽屉按所展示的卡片回传 `permission_response{decision, decisionId}`。
+  进程内重连复用当前标识，重启后从检查点恢复时换新标识。已受理的恢复任务排空前，重连不会再次挂起原检查点。
+  旧版客户端省略标识时，连接绑定到它最早一张未答卡片。只有该连接自己的无标识应答被受理后，绑定才会前移。
+  其他窗口已回答时，旧客户端需要重连才能回答后续卡片。无标识协议无法区分同一旧连接连续确认与重复发送。
+  Code Mode 沿用独立的 `approvalId` 等四个目标字段。普通授权拒绝后，工具以 `[blocked:…]` 将结果交回模型。
 
 ### 6.10 MCP（`mcp/`）
 
@@ -552,9 +555,11 @@ write 之间写入，A 再用旧快照写回），并走 `_atomic_write_text`（
 1. **广播式投递**：turn 事件发往该会话 `_SESSION_WS` 的**所有** socket；发送超时 5s 即剪枝。
 2. **中断恢复**：WS 建立时检查 pending interrupts，重推 `permission_request`/`version_propose`
    并重新武装 `_PENDING_RESUME`/`_RUNNING_TURNS`——重启后内存标志丢失也能续。
-3. **`turn_state` 探测**：客户端重连后发 `turn_state`；无在途 turn 则改从 `/history` 对账。
-4. **stall 看门狗**：`CHUNK_TIMEOUT_S=180` 超时不取消（防重试层吞 CancelledError），而是放弃
-   并把 turn_id 加入 `ABANDONED_TURNS` 拒后续 checkpoint 写。
+3. 客户端重连后发送 `turn_state`。服务端已空闲时，按 `turnId` 对账待发送消息，避免同文消息互相确认。
+   历史读取遇到 429、5xx 或连接失败，当前会话的后台刷新最多再读两次。切换会话或发起新回合会取消旧重试。
+4. 模型流默认等待 180 秒。限流退避只给下一次读取增加已声明的等待时间。停止操作可以中断退避。
+   看门狗超时后将执行 ID 加入 `ABANDONED_TURNS`，阻止迟到的检查点写入。
+   已观察到工具调用或结果时，自动重试要求检查点的下一节点为 `agent`，并且所有相关工具结果都已落盘。
 5. **文件 watcher**：每 WS 连接一个 5s stat 轮询，mtime 变化 → `preview.invalidate`。
 6. **跨重启 Goal 恢复**：WS 打开即 `_start_goal_driver`，active goal 自动续跑。
 

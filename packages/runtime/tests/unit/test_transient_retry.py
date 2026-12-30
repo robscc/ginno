@@ -38,7 +38,7 @@ from ginno_runtime.api.stream import (
     engine,
 )
 from ginno_runtime.api.stream.outcome import TurnOutcome
-from ginno_runtime.api.stream.stages import stream_graph_staged
+from ginno_runtime.api.stream.stages import closeout, stream_graph_staged
 from ginno_runtime.graph import build_graph
 from ginno_runtime.session_meta import _find_meta
 from ginno_runtime.testing.fake_model import (
@@ -253,35 +253,18 @@ def test_responses_error_signature_requires_the_leading_response_error_repr():
 
 
 class _ControlledClock:
-    """Intercept ONLY the backoff sleeps; everything else yields once.
-
-    ``asyncio.sleep`` is patched process-wide for the test, so the filter has
-    to be selective: a sleep whose delay equals a pinned backoff value is the
-    retry policy waiting (record it, advance the clock, return at once). Any
-    other sleep (keepalive 15s, coalescer window) is not what we measure — it
-    yields to the loop without advancing the clock, keeping the turn's own
-    timers from blocking the test. ``at`` records the clock time at which each
-    backoff STARTED, so "retry N began at the boundary" is an assertion, not
-    a hope.
-    """
+    """Advance only closeout's backoff timer, leaving other event loops alone."""
 
     def __init__(self, backoff_steps: tuple[float, ...]) -> None:
         self.now = 0.0
         self.backoff_starts: list[tuple[float, float]] = []
         self._steps = frozenset(backoff_steps)
-        self._real_sleep = asyncio.sleep
-        self._parked = asyncio.Event()
 
     async def sleep(self, delay: float) -> None:
-        if delay in self._steps:
-            self.backoff_starts.append((self.now, delay))
-            self.now += delay
-            await self._real_sleep(0)
-            return
-        # Not a backoff (keepalive 15s / coalescer window): park the caller
-        # until the turn's exit stack cancels it, so these timers neither
-        # delay the test nor add frames that are not under test.
-        await self._parked.wait()
+        assert delay in self._steps
+        self.backoff_starts.append((self.now, delay))
+        self.now += delay
+        await asyncio.sleep(0)
 
 
 class _RecordingSocket:
@@ -329,7 +312,7 @@ class _RetryHarness:
         # call made before the clock reached the boundary.
         self.backoff_steps = tuple(float(s) for s in engine.AUTO_RETRY_BACKOFF_S)
         self.clock = _ControlledClock(backoff_steps=self.backoff_steps)
-        monkeypatch.setattr(asyncio, "sleep", self.clock.sleep)
+        monkeypatch.setattr(closeout, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": self.clock.sleep}))
         self.model = ScriptedChatModel(scripts=list(scripts))
         self.session_id = create_session([script(text="placeholder")])
         settings_path = isolated_home / "settings.json"
@@ -580,9 +563,7 @@ def test_user_stop_during_backoff_aborts_the_retry(retry_harness, monkeypatch):
     only window where this race exists. The event object is the one the
     running turn armed, fetched from the registry mid-flight.
 
-    Contract pinned here is "no retry": the model is not re-invoked and the
-    turn does not complete. The failure that was already in hand is still
-    closed out as an error (current behaviour — see note in the report).
+    The same stop path must win over the pending provider failure.
     """
     h = retry_harness([script_raise(_transient()), script(text="never reached")])
     stop_events: list[asyncio.Event] = []
@@ -593,8 +574,13 @@ def test_user_stop_during_backoff_aborts_the_retry(retry_harness, monkeypatch):
             for evt in list(server_shared._TURN_STOP.values()):
                 evt.set()
                 stop_events.append(evt)
+            # Only cancellation by the cooperative stop waiter releases this timer.
+            try:
+                await asyncio.wait_for(asyncio.Event().wait(), timeout=1)
+            except TimeoutError:
+                stop_events.clear()
 
-    monkeypatch.setattr(asyncio, "sleep", _stop_mid_backoff)
+    monkeypatch.setattr(closeout.asyncio, "sleep", _stop_mid_backoff)
 
     outcome = h.run()
 
@@ -603,8 +589,10 @@ def test_user_stop_during_backoff_aborts_the_retry(retry_harness, monkeypatch):
     assert h.clock.backoff_starts == [(0.0, h.backoff_steps[0])], "only the first backoff was entered"
     assert h.socket.events("message.end") == [], "stopped turn must not complete"
     assert [n["params"]["attempt"] for n in h.socket.events("notice")] == [1]
-    assert outcome == TurnOutcome.FAILED
-    assert len(h.socket.events("error")) == 1
+    assert outcome == TurnOutcome.STOPPED
+    assert not h.socket.events("error")
+    assert len(h.socket.events("turn.stopped")) == 1
+    assert not _find_meta(h.session_id)[0].get("last_error")
     assert not server_shared._RUNNING_TURNS, "turn registry must be released"
 
 
@@ -625,3 +613,102 @@ def test_retry_turn_meta_includes_prior_calls_and_backoff(retry_harness, monkeyp
     assert meta["context_tokens"] == 150
     assert meta["elapsed_s"] == sum(h.backoff_steps[:2])
     assert meta["turn_id"].startswith("retry-turn-1--a2-")
+
+
+@pytest.mark.parametrize("fault", ["read_error", "empty", "pending_tools", "result_only", "stale_agent", "stop"])
+@pytest.mark.parametrize("attempt", [1, 2])
+def test_retry_checkpoint_race_after_tool(retry_harness, monkeypatch, fault, attempt):
+    call = script(tool_calls=[script_tool_call("bash", {"command": "echo once"})])
+    failures = [script_raise(_FakeAPIStatusError(503)) for _ in range(attempt)]
+    h = retry_harness([call, *failures, call, script(text="duplicate")])
+    if fault == "result_only":
+        # After a permission resume we see the result, but the agent's tool
+        # call was published in the previous segment. Model that stream here.
+        from ginno_runtime.api.stream.stages import run
+
+        handle = run.handle_updates
+
+        async def after_approval(ctx, payload):
+            if "agent" not in payload:
+                await handle(ctx, payload)
+
+        monkeypatch.setattr(run, "handle_updates", after_approval)
+    read = h.graph.aget_state
+    injected = False
+
+    async def read_once(*args, **kwargs):
+        nonlocal injected
+        if len(h.clock.backoff_starts) == attempt and not injected:
+            injected = True
+            if fault == "read_error":
+                raise OSError("checkpoint unavailable")
+            if fault == "empty":
+                return SimpleNamespace(values={})
+            if fault == "stale_agent":
+                return SimpleNamespace(values={"messages": []}, next=("agent",))
+            if fault in ("pending_tools", "result_only"):
+                return SimpleNamespace(values={"messages": [call]}, next=("tools",))
+            server_shared._TURN_STOP[h.session_id].set()
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(h.graph, "aget_state", read_once)
+    outcome = h.run()
+    assert injected
+    assert len(h.socket.events("tool.end")) == 1
+    assert h.calls == 1 + attempt
+    if fault == "stop":
+        assert outcome == TurnOutcome.STOPPED
+        assert len(h.socket.events("turn.stopped")) == 1
+        assert not h.socket.events("error")
+    else:
+        assert outcome == TurnOutcome.FAILED
+        assert len(h.socket.events("error")) == 1
+        assert "503" in _find_meta(h.session_id)[0]["last_error"]["message"]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_watchdog_before_or_after_text(retry_harness, monkeypatch, partial):
+    h = retry_harness([script(text="partial"), script(text="recovered")])
+    original = ScriptedChatModel._astream
+
+    async def interrupted(self, messages, *args, **kwargs):
+        if self._i == 0:
+            msg = self._next(messages)
+            if partial:
+                yield next(self._iter_chunks(msg))
+            await asyncio.Event().wait()
+        async for chunk in original(self, messages, *args, **kwargs):
+            yield chunk
+
+    monkeypatch.setattr(ScriptedChatModel, "_astream", interrupted)
+    monkeypatch.setattr(engine, "CHUNK_TIMEOUT_S", 0.15)
+    assert h.run() == TurnOutcome.COMPLETED
+    assert h.calls == 2
+    assert len(h.socket.events("notice")) == 1
+    assert not h.socket.events("error")
+    assert [f["text"] for f in h.socket.events("message.end")] == ["recovered"]
+    assert ("partial" in json.dumps(h.socket.events("token.delta"))) == partial
+
+
+async def test_rate_limit_wait_does_not_consume_next_chunk_timeout(monkeypatch):
+    from ginno_runtime.api.stream.stages import streamio
+
+    timeouts = []
+
+    async def observe_wait(tasks, *, timeout, return_when):
+        timeouts.append(timeout)
+        return await asyncio.wait(tasks, timeout=1, return_when=return_when)
+
+    async def chunks():
+        yield "custom", {"ginno_model_error": {"wait_s": 480.0}}
+        yield "messages", "first token"
+
+    monkeypatch.setattr(engine, "CHUNK_TIMEOUT_S", 180.0)
+    monkeypatch.setattr(streamio, "asyncio", SimpleNamespace(**{**vars(asyncio), "wait": observe_wait}))
+    waiter = asyncio.get_running_loop().create_future()
+    ctx = SimpleNamespace(stream=chunks(), stop_waiter=waiter)
+    try:
+        assert len([item async for item in streamio.chunked_stream(ctx)]) == 2
+        assert timeouts == [180, 660, 180]
+    finally:
+        waiter.cancel()

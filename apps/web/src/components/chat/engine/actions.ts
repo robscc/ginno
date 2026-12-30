@@ -24,6 +24,7 @@ export function retryFailed(ctx: EngineCtx, msgId: string) {
   const list = ctx.storeRef.current[sid] ?? [];
   const msg = list.find((m) => m.id === msgId);
   if (!msg || msg.role !== "user" || msg.status !== "failed" || !msg.sendPayload) return;
+  if (msg.failReason === "unconfirmed") return;
   ctx.attemptSend(sid, msg.sendPayload, msg.id);
 }
 
@@ -145,20 +146,20 @@ export function respond(ctx: EngineCtx, decision: "allow" | "deny", expected?: C
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
   const prompt = ctx.permsRef.current[sid];
-  if (!prompt || prompt.cuaWaitId) return;
+  if (!prompt || prompt.cuaWaitId || ctx.permission?.decisionId !== prompt.decisionId) return;
   const { target } = prompt;
   if (expected && target?.approvalId !== expected.approvalId) return;
   const socket = ctx.socketsRef.current[sid];
-  if (target && socket?.readyState !== WebSocket.OPEN) return;
+  if (socket?.readyState !== WebSocket.OPEN) return;
   // Anything still in the steer queue belongs to this turn: re-send it as
   // `steer` BEFORE the resume, so the resumed segment absorbs it (design
   // §3.4). Idempotent by steer_id, so a duplicate can't inject it twice.
   requeueSteersOnResume(ctx, sid);
   try {
-    socket?.send(JSON.stringify({ type: "permission_response", decision, ...target }));
+    socket.send(JSON.stringify({ type: "permission_response", decision, decisionId: prompt.decisionId, ...target }));
     if (socket && target) rememberApproval(socket, target);
   } catch {
-    if (target) return; // Reconnect will re-emit the pending prompt.
+    return; // Preserve the card if the socket closed during the click.
   }
   ctx.permsRef.current[sid] = null;
   ctx.setPermission(null);
@@ -229,15 +230,16 @@ export function decideSubagentPlan(
 export function respondPropose(ctx: EngineCtx, decision: "allow" | "deny") {
   const sid = ctx.curSessionIdRef.current;
   if (!sid) return;
-  // Reuses the permission_response channel; the server resumes the proposal
-  // interrupt with {decision}, and the propose_edit tool applies on allow.
+  const p = ctx.propose;
+  const socket = ctx.socketsRef.current[sid];
+  if (!p || !ctx.proposeRef.current[sid] || p.decisionId !== ctx.proposeRef.current[sid]?.decisionId ||
+      socket?.readyState !== WebSocket.OPEN) return;
   requeueSteersOnResume(ctx, sid);
   try {
-    ctx.socketsRef.current[sid]?.send(JSON.stringify({ type: "permission_response", decision }));
+    socket.send(JSON.stringify({ type: "permission_response", decision, decisionId: p.decisionId }));
   } catch {
-    /* socket gone — reconnect re-emits version.propose if still pending */
+    return;
   }
-  const p = ctx.propose;
   ctx.proposeRef.current[sid] = null;
   ctx.setPropose(null);
   // P0 polish: the card unmounts on decide, so leave a short receipt line

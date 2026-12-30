@@ -36,7 +36,8 @@ export function useActivityChannel({
     let alive = true;
     let ws: WebSocket | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
-    let hadOpened = false;
+    let handshake: ReturnType<typeof setTimeout> | undefined;
+    let missedActivity = false;
     const socketOpen = (sid: string) => socketsRef.current[sid]?.readyState === WebSocket.OPEN;
 
     const announceSettled = (sid: string, hintId: string) => {
@@ -112,28 +113,61 @@ export function useActivityChannel({
       finally { polling = false; }
     };
 
-    const open = () => {
-      try {
-        ws = openSocket(wsActivityUrl());
-        ws.onopen = () => {
-          if (!alive) return;
-          if (hadOpened) {
-            resources.onTransportReset();
-            void getCurrentCtx().g.reloadSessions();
-          }
-          hadOpened = true;
-          void reconcileRunning();
-        };
-        ws.onmessage = (e) => {
-          try { handleHint(JSON.parse(e.data)); } catch { /* ignore malformed */ }
-        };
-        ws.onclose = () => {
-          if (!alive) return;
-          retry = setTimeout(open, 2000);
-        };
-        ws.onerror = () => { try { ws?.close(); } catch { /* ignore */ } };
-      } catch { retry = setTimeout(open, 2000); }
+    const scheduleRetry = () => {
+      if (!alive || retry !== null) return;
+      missedActivity = true;
+      retry = setTimeout(() => {
+        retry = null;
+        open();
+      }, 2000);
     };
+    const open = () => {
+      if (!alive || ws) return;
+      let socket: WebSocket;
+      try {
+        socket = openSocket(wsActivityUrl());
+      } catch {
+        scheduleRetry();
+        return;
+      }
+      ws = socket;
+      const current = () => alive && ws === socket;
+      const disconnect = () => {
+        if (!current()) return;
+        clearTimeout(handshake);
+        ws = null;
+        scheduleRetry();
+      };
+      const fail = () => {
+        if (!current()) return;
+        disconnect();
+        try { socket.close(); } catch { /* already closed */ }
+      };
+      handshake = setTimeout(fail, 8000);
+      socket.onopen = () => {
+        if (!current()) return;
+        clearTimeout(handshake);
+        if (missedActivity) {
+          missedActivity = false;
+          resources.onTransportReset();
+          void getCurrentCtx().g.reloadSessions();
+        }
+        void reconcileRunning();
+      };
+      socket.onmessage = (e) => {
+        if (!current()) return;
+        try { handleHint(JSON.parse(e.data)); } catch { /* ignore malformed */ }
+      };
+      socket.onclose = disconnect;
+      socket.onerror = fail;
+    };
+    const online = () => {
+      if (retry === null) return;
+      clearTimeout(retry);
+      retry = null;
+      open();
+    };
+    window.addEventListener("online", online);
     open();
     const poll = setInterval(() => { resources.checkIdle(); void reconcileRunning(); }, 10000);
     const onActivity = () => { void reconcileRunning(); };
@@ -141,6 +175,8 @@ export function useActivityChannel({
     return () => {
       alive = false;
       clearInterval(poll);
+      clearTimeout(handshake);
+      window.removeEventListener("online", online);
       if (retry) clearTimeout(retry);
       window.removeEventListener(SESSION_ACTIVITY_CHANGED, onActivity);
       if (ws) { ws.onclose = null; try { ws.close(); } catch { /* ignore */ } }

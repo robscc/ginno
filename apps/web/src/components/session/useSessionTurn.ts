@@ -188,7 +188,8 @@ export function useSessionTurn<Msg extends SessionMsg>(opts: UseSessionTurnOpts<
         mutateLive(ev);
         break;
       case "permission.request":
-        setPermission({ tool: ev.tool as string, args: ev.args });
+        setPermission({ tool: ev.tool as string, args: ev.args,
+          decisionId: typeof ev.decisionId === "string" ? ev.decisionId : undefined });
         break;
       case "notice":
         if (isLegacyDevSwapFailureNotice(ev)) break;
@@ -321,11 +322,11 @@ export function useSessionTurn<Msg extends SessionMsg>(opts: UseSessionTurnOpts<
     socket.send({ type: "stop" });
   }
 
-  /** 权限/提案应答（plain permission_response，无 propose_id——服务端按
-   *  会话跟踪 pending 中断并用 {decision} 恢复；重连会重发提示）。 */
-  function respond(decision: "allow" | "deny") {
-    socket.send({ type: "permission_response", decision });
-    setPermission(null);
+  /** Keep the rendered card if the socket closes before send. */
+  function respond(decision: "allow" | "deny", decisionId = permission?.decisionId) {
+    if (!socket.send({ type: "permission_response", decision, decisionId })) return false;
+    setPermission(current => current?.decisionId === decisionId ? null : current);
+    return true;
   }
 
   return {

@@ -28,6 +28,10 @@ from ....server_shared import (
     _PENDING_RESUME,
     _RUNNING_TURNS,
     _SESSION_WS,
+    _SESSIONS,
+    _TURN_TASKS,
+    _close_dropped_socket,
+    _try_send,
     _ev,
     _log,
     _turn_lock,
@@ -35,6 +39,8 @@ from ....server_shared import (
 from ...sessions import _ensure_session, _start_goal_driver
 from ..resume import (
     _CODE_MODE_PENDING,
+    _stopping_questions,
+    bind_decision,
     has_approval_target,
     permission_request_payload,
     recover_code_mode_approval,
@@ -58,6 +64,11 @@ class WsConn:
     send_lock: asyncio.Lock
     watch_stop: asyncio.Event
     watcher_task: "asyncio.Task[None]"
+
+    def is_current(self) -> bool:
+        return _SESSIONS.get(self.session_id) is self.session and any(
+            peer is self.ws for peer in _SESSION_WS.get(self.session_id, ())
+        )
 
     def config_for_resume(self) -> dict:
         return {**self.config, "configurable": {
@@ -112,9 +123,10 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
         return
 
     await ws.accept()
-    _SESSION_WS.setdefault(session_id, []).append(ws)
+    if _SESSIONS.get(session_id) is not session:
+        await _close_dropped_socket(ws)
+        return None
     _log.info("ws_open session=%s agent=%s", session_id, session.get("agent_id"))
-    graph = session["graph"]
     config = {"configurable": {
         "thread_id": session_id, "project_slug": session["project_slug"],
         "mcp_background_enabled": not (session.get("parent_session_id") or _del_meta.get("parent_session_id")),
@@ -163,8 +175,45 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
             except Exception:
                 continue
 
-    _watcher_task = asyncio.create_task(_file_watcher())
+    conn = WsConn(
+        ws=ws,
+        session_id=session_id,
+        session=session,
+        config=config,
+        send_lock=_ws_lock,
+        watch_stop=_watch_stop,
+        watcher_task=asyncio.create_task(_file_watcher()),
+    )
+    _SESSION_WS.setdefault(session_id, []).append(ws)
+    # The endpoint owns cleanup only once open_connection returns the bundle.
+    handed_off = False
+    try:
+        if not await _replay_pending(conn) or not conn.is_current():
+            await _close_dropped_socket(ws)
+            return None
+        _start_goal_driver(session_id)
+        handed_off = True
+        return conn
+    finally:
+        if not handed_off:
+            from .closing import close_connection
 
+            close_connection(ws, session_id, conn)
+
+
+async def _replay_pending(conn: WsConn) -> bool:
+    ws, session_id, session, config = conn.ws, conn.session_id, conn.session, conn.config
+    graph = session["graph"]
+
+    def can_replay() -> bool:
+        # An accepted resume owns the old checkpoint until its graph drains.
+        task = _TURN_TASKS.get(session_id)
+        return (
+            conn.is_current()
+            and session.get("graph") is graph
+            and session_id not in _stopping_questions
+            and (session_id in _PENDING_RESUME or not task or task.done())
+        )
 
     # Re-emit any permission interrupt left pending from a previous connection:
     # the graph pauses at permission_node awaiting a resume, so a reconnect or a
@@ -179,13 +228,16 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
         # inside the tools node (ask_user, workflow_propose_edit) because
         # langgraph commits one extra write-less checkpoint on top of it. See
         # FileCheckpointer.get_pending_interrupt.
-        if _PENDING_KIND.get(session_id) == "permission_request":
+        if not can_replay():
+            return True
+        pending_kind = _PENDING_KIND.get(session_id)
+        if pending_kind in ("permission_request", "version_propose"):
             # The live approval card can precede its checkpoint. The active
             # turn releases this lock after the graph finishes parking.
             async with _turn_lock(session_id):
                 _pending = (
                     graph.checkpointer.get_pending_interrupt(config)
-                    if _PENDING_KIND.get(session_id) == "permission_request"
+                    if _PENDING_KIND.get(session_id) == pending_kind and can_replay()
                     else None  # Another socket already answered while we waited.
                 )
         else:
@@ -199,8 +251,7 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
             if kind == "cua_request":
                 from .... import cua_wait
                 from ....cua_access import local_ui
-                from ....server_shared import _TURN_TASKS
-                from ..resume import _stopping_questions, spawn_stop_parked_turn
+                from ..resume import spawn_stop_parked_turn
 
                 if not local_ui(ws) or session_id in _stopping_questions:
                     continue
@@ -213,7 +264,8 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
                     else:
                         spawn_stop_parked_turn(session, session_id, "")
                 elif cua_wait.parked(session_id):
-                    await ws.send_text(_ev("permission.request", cua_wait.payload(wait)))
+                    if not await _try_send(ws, _ev("permission.request", cua_wait.payload(wait))):
+                        return False
                 continue
             if kind == "permission_request":
                 payload = permission_request_payload(value)
@@ -233,15 +285,12 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
                 }
                 event = "version.propose"
             elif kind == "user_question":
-                from ....server_shared import _TURN_TASKS
                 from ....worker_bus.question_sync import reconcile_on_read
-                from ..resume import _stopping_questions
 
                 if session_id in _stopping_questions:
                     continue
                 await reconcile_on_read(session_id)
-                task = _TURN_TASKS.get(session_id)
-                if session_id not in _PENDING_RESUME and task and not task.done():
+                if not can_replay():
                     continue
                 current = graph.checkpointer.get_pending_interrupt(config) or []
                 if not any(getattr(i, "value", i) == value for i in current):
@@ -262,14 +311,21 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
                     "questions": value.get("questions") or [],
                 }
                 event = "user.question"
-            if payload is None:
+            if payload is None or not can_replay():
                 continue
             # Re-arm the resume guard: after a runtime restart the in-memory
             # flags are gone even though the interrupt persists in the file.
+            if kind in ("permission_request", "version_propose"):
+                payload["decisionId"] = bind_decision(session_id, replay_to=ws)
             _PENDING_RESUME.add(session_id)
             _PENDING_KIND[session_id] = kind
             _RUNNING_TURNS.setdefault(session_id, "")
-            await ws.send_text(_ev(event, payload))
+            if not await _try_send(ws, _ev(event, payload)):
+                return False
+            # Another peer may have settled this card while the transport drained.
+            if (_PENDING_KIND.get(session_id) != kind or not can_replay()
+                    or ("decisionId" in payload and payload["decisionId"] != session.get("_decision_id"))):
+                break
             # Vibe Island 重新武装:parked 的 ask_user/审批提醒随旧进程没了
             # (VI 不跨重启恢复 custom 卡片),重连补发同一 Notification 让
             # 刘海重新显示「Needs approval」。同一 approval 重复提醒只是
@@ -278,17 +334,4 @@ async def open_connection(ws: WebSocket, session_id: str) -> WsConn | None:
     except Exception:
         # introspecting resume state must never stop the socket from opening
         pass
-
-    # Cross-restart goal resume (design §4.3.3): an active goal re-arms its
-    # continuation driver as soon as the session is loaded again.
-    _start_goal_driver(session_id)
-
-    return WsConn(
-        ws=ws,
-        session_id=session_id,
-        session=session,
-        config=config,
-        send_lock=_ws_lock,
-        watch_stop=_watch_stop,
-        watcher_task=_watcher_task,
-    )
+    return True

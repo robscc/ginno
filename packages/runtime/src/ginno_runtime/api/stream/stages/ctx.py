@@ -111,6 +111,8 @@ class StreamTurnCtx:
         self.ws_closed = False
         self.seg_text = []
         self.stop_waiter = None
+        self.tool_args_by_id = {}
+        self.tool_result_ids: set[str] = set()
         import time as _time
 
         self._mods_t0 = _time.monotonic()

@@ -15,7 +15,7 @@ permission/version 在流内登记。user_question 在流内设置 saw_interrupt
 from __future__ import annotations
 
 from .. import engine as eng
-from ..resume import _CODE_MODE_PENDING, _settle_approval_locked, has_approval_target, permission_request_payload
+from ..resume import _CODE_MODE_PENDING, _settle_approval_locked, bind_decision, has_approval_target, permission_request_payload
 from .ctx import StreamTurnCtx
 
 
@@ -45,7 +45,7 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
             await ctx.safe_send(
                 ctx.emit(
                     "permission.request",
-                    permission_request_payload(value),
+                    {**permission_request_payload(value), "decisionId": bind_decision(ctx.session_id)},
                 )
             )
         elif isinstance(value, dict) and value.get("kind") == "version_propose":
@@ -63,6 +63,7 @@ async def handle_interrupt(ctx: StreamTurnCtx, delta) -> None:
                 ctx.emit(
                     "version.propose",
                     {
+                        "decisionId": bind_decision(ctx.session_id),
                         "workflow_id": value.get("workflow_id"),
                         "from_version": value.get("from_version"),
                         "diff": value.get("diff", ""),

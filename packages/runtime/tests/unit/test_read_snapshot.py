@@ -148,7 +148,7 @@ def test_bounded(monkeypatch):
 
 def spool(monkeypatch):
     record = dict(origin_session="s", status="running", started_at=2)
-    monkeypatch.setattr(tasks, "get_registry", lambda: SimpleNamespace(try_get=lambda tid: record))
+    monkeypatch.setattr(tasks, "get_registry", lambda: SimpleNamespace(lookup=lambda tid: record))
     tasks.task_store.append_log(
         "t", "".join(f"private-line-{i:04d} " + "x" * 30 + "\n" for i in range(9000))
     )

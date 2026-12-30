@@ -28,6 +28,7 @@ export interface SessionMsg {
 }
 
 export interface PermissionPrompt {
+  decisionId?: string;
   tool: string;
   args: unknown;
 }

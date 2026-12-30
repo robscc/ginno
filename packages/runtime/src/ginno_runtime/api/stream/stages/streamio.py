@@ -163,7 +163,9 @@ async def chunked_stream(ctx: StreamTurnCtx):
     (_PatchMirrorModule),staged 必须读到 patch 后的值才与 legacy 等价。
     """
     it = ctx.stream.__aiter__()
+    backoff = 0.0
     while True:
+        timeout = eng.CHUNK_TIMEOUT_S + backoff
         nxt = asyncio.ensure_future(it.__anext__())
         nxt.add_done_callback(
             lambda t: None if t.cancelled() else t.exception()
@@ -171,7 +173,7 @@ async def chunked_stream(ctx: StreamTurnCtx):
         try:
             done, _ = await asyncio.wait(
                 {nxt, ctx.stop_waiter},
-                timeout=eng.CHUNK_TIMEOUT_S,
+                timeout=timeout,
                 # FIRST_COMPLETED, not the ALL_COMPLETED default: the
                 # stop waiter stays pending until a stop lands, and with
                 # ALL_COMPLETED every chunk would block to the timeout.
@@ -198,12 +200,20 @@ async def chunked_stream(ctx: StreamTurnCtx):
             # (see ABANDONED_TURNS) so it can't roll back a retry.
             eng.ABANDONED_TURNS.add(ctx.turn_id)
             raise RuntimeError(
-                f"model/stream stall: no chunk for {eng.CHUNK_TIMEOUT_S:.0f}s"
+                f"model/stream stall: no chunk for {timeout:.0f}s"
             )
         try:
-            yield nxt.result()
+            item = nxt.result()
         except StopAsyncIteration:
             return
+        # The last two scheduled 429 waits (240/480s) exceed the default
+        # watchdog. Allow the announced delay for this next read only.
+        backoff = 0.0
+        match item:
+            case ("custom", {"ginno_model_error": {"wait_s": (int() | float()) as delay}}):
+                if 0 < delay <= 480:
+                    backoff = delay
+        yield item
 
 
 async def finish_reasoning_summary(ctx: StreamTurnCtx) -> None:

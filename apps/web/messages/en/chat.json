@@ -408,6 +408,7 @@
       "sessionMissing": "The conversation was deleted.",
       "sessionUnavailable": "The conversation was deleted before the message could be sent.",
       "connNotReady": "Connection not ready",
+      "unconfirmed": "Delivery unconfirmed. Check the conversation before resending.",
       "connLost": "Connection lost — not delivered",
       "label": "Send failed",
       "retryHint": " · click the red exclamation mark to retry",

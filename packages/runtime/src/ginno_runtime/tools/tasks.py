@@ -222,7 +222,7 @@ def build_task_tools(
         Only the session that started the task may read its log (any mode);
         other sessions get an error and no content."""
         reg = get_registry()
-        rec = reg.try_get(task_id)
+        rec = reg.lookup(task_id)
         if rec is None:
             return f"[error] unknown task: {task_id} (bg_list to see ids)", None
         # 五条读取路径（tail / full / snapshot / since 增量）共用一道门：

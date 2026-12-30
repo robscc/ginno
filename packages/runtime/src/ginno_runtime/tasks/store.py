@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,8 @@ from typing import Any
 from .. import paths
 
 _log = logging.getLogger("ginno.tasks")
+
+_TRUNCATED = b"[... log truncated (head dropped) ...]\n"
 
 DEFAULTS: dict[str, Any] = {
     "max_concurrent": 5,
@@ -54,7 +58,7 @@ def config() -> dict[str, Any]:
         raw = json.loads(paths.settings_path().read_text() or "{}")
     except Exception:  # noqa: BLE001 — 配置坏不挡任务系统
         return dict(DEFAULTS)
-    v = raw.get("background_tasks")
+    v = raw.get("background_tasks") if isinstance(raw, dict) else None
     if not isinstance(v, dict):
         return dict(DEFAULTS)
     out = dict(DEFAULTS)
@@ -95,12 +99,60 @@ def _atomic_write_json(p: Path, obj: Any) -> None:
     os.replace(tmp, p)
 
 
+def _valid_record(tid: str, rec: Any) -> bool:
+    # Keys become directory names during migration and retention cleanup.
+    if not re.fullmatch(r"t_[A-Za-z0-9_-]+", tid) or not isinstance(rec, dict) or rec.get("id") != tid:
+        return False
+    if rec.get("status") not in (STATUS_RUNNING, STATUS_FINISHED, STATUS_INTERRUPTED,
+                                 STATUS_TIMEOUT, STATUS_STOPPED, STATUS_FAILED_TO_START):
+        return False
+    for key in ("started_at", "ended_at", "timeout_s", "log_bytes", "watch_events", "last_watch_at"):
+        value = rec.get(key)
+        if key not in rec or (value is None and key in ("started_at", "ended_at", "timeout_s")):
+            continue
+        try:
+            if type(value) not in (int, float) or not math.isfinite(value):
+                return False
+        except OverflowError:
+            return False
+    strings = ("source", "origin_session", "origin_kind", "healthy_pattern", "command", "remote_task_id")
+    return (all(rec.get(k) is None or isinstance(rec[k], str) for k in strings)
+            and all(isinstance(rec.get(k, []), list) for k in ("watches", "watch_fired"))
+            and all(isinstance(rec.get(k, False), bool) for k in ("detached", "swap_pending")))
+
+
 def read_index() -> dict[str, dict]:
     try:
-        raw = json.loads(index_path().read_text() or "{}")
-    except Exception:  # noqa: BLE001 — 首启/坏文件都当空索引
-        return {}
-    return raw if isinstance(raw, dict) else {}
+        raw = json.loads(index_path().read_text())
+    except (FileNotFoundError, ValueError, RecursionError):
+        raw = None
+    if isinstance(raw, dict):
+        # An empty valid index is authoritative, including explicit removals.
+        # Older index entries may store the ID only in the key. Never
+        # override a conflicting embedded ID or trust an invalid directory.
+        valid = {}
+        for tid, rec in raw.items():
+            if isinstance(rec, dict):
+                rec.setdefault("id", tid)
+            if _valid_record(tid, rec):
+                valid[tid] = rec
+        if len(valid) != len(raw):
+            _log.warning("tasks_index_invalid_rows count=%d", len(raw) - len(valid))
+        return valid
+    recovered = {}
+    for path in tasks_dir().glob("t_*/meta.json"):
+        if path.parent.is_symlink() or path.is_symlink():
+            continue
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError, RecursionError):
+            continue
+        tid = path.parent.name
+        if _valid_record(tid, rec):
+            recovered[tid] = rec
+    if recovered:
+        _log.warning("tasks_index_recovered count=%d", len(recovered))
+    return recovered
 
 
 def write_index(records: dict[str, dict]) -> None:
@@ -135,7 +187,7 @@ def shrink_log_if_needed(task_id: str, record: dict) -> bool:
             f.seek(-keep, os.SEEK_END)
             tail = f.read()
         tmp = p.with_suffix(".log.tmp")
-        tmp.write_bytes(b"[... log truncated (head dropped) ...]\n" + tail)
+        tmp.write_bytes(_TRUNCATED + tail)
         os.replace(tmp, p)
         record["truncated"] = True
         record["log_bytes"] = p.stat().st_size
@@ -176,13 +228,7 @@ def remove_task_dir(task_id: str) -> None:
 
 
 def startup_migrate(records: dict[str, dict]) -> list[tuple[str, str]]:
-    """重启对账（lifespan 调用）：running 记录的处置决策。
-
-    返回 [(task_id, new_status)]（registry 对 detached 的认领在此之后细化）。
-    非 detached running → interrupted；detached 的初值也先置 interrupted，
-    registry.startup_adopt() 再按 exit_code 文件 / pid 存活翻回 running /
-    finished——迁移先落一个安全终值，认领失败也不会留下「永远 running」。
-    """
+    """Prepare recovery in memory. Publish only after the registry checks ownership and exit codes."""
     now = time.time()
     changed: list[tuple[str, str]] = []
     for tid, rec in records.items():
@@ -191,11 +237,15 @@ def startup_migrate(records: dict[str, dict]) -> list[tuple[str, str]]:
         rec["status"] = STATUS_INTERRUPTED
         rec["ended_at"] = rec.get("ended_at") or now
         rec["interrupted_note"] = "app quit"
-        rec["adoptable"] = bool(rec.get("detached"))
+        # Reader updates are normally published only at finalization.
+        try:
+            with log_path(tid).open("rb") as stream:
+                rec["log_bytes"] = os.fstat(stream.fileno()).st_size
+                rec["truncated"] = stream.read(len(_TRUNCATED)) == _TRUNCATED
+        except OSError:
+            pass
         changed.append((tid, STATUS_INTERRUPTED))
-        write_meta(tid, rec)
     if changed:
-        write_index(records)
         _log.info("tasks_startup_migrated count=%d", len(changed))
     return changed
 

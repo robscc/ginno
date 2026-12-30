@@ -324,7 +324,7 @@ export function ChatStream({
     sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
     mapHistory, loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
   } = useChatStreamEngine({
-    g, steerQ, session, onUsageChange, onContextChange, propose,
+    g, steerQ, session, onUsageChange, onContextChange, permission, propose,
     input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,

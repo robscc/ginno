@@ -102,7 +102,7 @@ def owns_group(record: dict) -> bool:
     token = record.get("swap_token")
     if (
         not isinstance(pid, int)
-        or pid <= 1
+        or not 1 < pid <= 2**31 - 1
         or not isinstance(token, str)
         or not token.startswith("ginno-bg-")
     ):
@@ -114,7 +114,7 @@ def owns_group(record: dict) -> bool:
             ["/bin/ps", "-ww", "-p", str(pid), "-o", "command="], capture_output=True, timeout=1
         )
         return result.returncode == 0 and token.encode() in result.stdout.split()
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, OverflowError, subprocess.TimeoutExpired, UnicodeError):
         return False
 
 

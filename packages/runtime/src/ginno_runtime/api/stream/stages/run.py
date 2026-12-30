@@ -280,7 +280,6 @@ def _setup_stream(ctx: StreamTurnCtx) -> None:
         ctx._found_meta and ctx._found_meta[0].get("type") == "subagent"
     )
     ctx.special_ids = {}  # tool_call id -> special tool name (no bubble)
-    ctx.tool_args_by_id = {}  # id -> (name, args)
     # tool_call ids that already emitted a tool.start bubble. Parallel tool
     # calls each carry their own id (and a distinct streaming ``index``);
     # keying on id — not ``index == 0`` — ensures every one of a parallel
@@ -392,6 +391,7 @@ async def stream_graph_staged(
     command=None,
     *,
     prior_stats: tuple[float, dict] | None = None,
+    prior_tool_ids: frozenset[str] = frozenset(),
 ) -> TurnOutcome:
     """staged 版 ``_stream_graph`` — 语义复制，骨架见模块 docstring 对照表。
 
@@ -431,6 +431,16 @@ async def stream_graph_staged(
         try:
             _setup_identity(ctx, stack)
             _setup_io(ctx, stack)
+            # One waiter per turn on the cooperative stop signal (armed by the WS
+            # `stop` handler); cancelled by 栈条目 E4（批次 5-3 起，原 finally
+            # 第三句）。Sharing the
+            # per-chunk asyncio.wait below means a stop lands promptly even while
+            # a long tool/LLM step holds __anext__ — no task.cancel() needed.
+            ctx.stop_waiter = asyncio.ensure_future(ctx.stop_evt.wait())
+            # 【栈条目 E4】stop 等待任务取消（finally 第三句）。E3 之前压栈
+            # → E3 之后弹出；one-waiter-per-turn，登记即配对。
+            stack.callback(_cancel_stop_waiter, ctx)
+
             _setup_stream(ctx)
             await _emit_turn_start(ctx)
             # Internal retries use new execution IDs, but finish one user-visible turn.
@@ -452,16 +462,6 @@ async def stream_graph_staged(
             # watchdog never fires. Instead await with asyncio.wait and ABANDON the
             # stuck task on timeout (fire-and-forget cancel); at most one stuck
             # task leaks per stall, and the turn still errors out fast.
-            # One waiter per turn on the cooperative stop signal (armed by the WS
-            # `stop` handler); cancelled by 栈条目 E4（批次 5-3 起，原 finally
-            # 第三句）。Sharing the
-            # per-chunk asyncio.wait below means a stop lands promptly even while
-            # a long tool/LLM step holds __anext__ — no task.cancel() needed.
-            ctx.stop_waiter = asyncio.ensure_future(ctx.stop_evt.wait())
-            # 【栈条目 E4】stop 等待任务取消（finally 第三句）。E3 之前压栈
-            # → E3 之后弹出；one-waiter-per-turn，登记即配对。
-            stack.callback(_cancel_stop_waiter, ctx)
-
             async for mode, payload in chunked_stream(ctx):
                 if mode == "messages":
                     chunk, msg_meta = payload
@@ -525,7 +525,11 @@ async def stream_graph_staged(
 
         # A recursive retry inside except would attach this attempt as __context__
         # to the next failure, making a permanent error look transient.
-        ctx.outcome = await closeout.handle_turn_error(ctx, failure)
+        # Tool arguments are segment-local. Carry only the IDs across retries
+        # so a later stale checkpoint cannot replay a previous segment's work.
+        ctx.outcome = await closeout.handle_turn_error(
+            ctx, failure, prior_tool_ids.union(ctx.tool_args_by_id, ctx.tool_result_ids)
+        )
         if ctx.outcome == TurnOutcome.AWAITING_INPUT:
             ctx.saw_interrupt = True
         return ctx.outcome

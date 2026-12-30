@@ -143,6 +143,7 @@ export function failedTurnBannerVisible(
 }
 
 export interface PermissionPrompt {
+  decisionId?: string;
   cuaWaitId?: string;
   browserResources?: string[];
   tool: string;
@@ -151,6 +152,7 @@ export interface PermissionPrompt {
 }
 
 export interface VersionPropose {
+decisionId?: string;
 workflow_id: string;
 from_version: number;
 diff: string;
