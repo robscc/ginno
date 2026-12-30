@@ -1067,7 +1067,8 @@
       "confirmOrphans": "将删除 {n} 个已删会话残留的文件目录（共 {size}），此操作不可撤销。活跃会话的文件不受影响。",
       "cleanupDone": "已清理 {n} 个目录，释放 {size}",
       "cleanupPartial": "清理了 {ok} 个目录，{failed} 个失败（详见运行时日志）",
-      "cleanupNothing": "没有可清理的已删会话文件"
+      "cleanupNothing": "没有可清理的已删会话文件",
+      "loading": "正在统计会话文件…"
     },
     "devices": {
       "title": "设备与同步",

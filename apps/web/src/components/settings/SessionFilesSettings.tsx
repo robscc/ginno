@@ -8,7 +8,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useTranslations } from "next-intl";
-import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Loader2, Trash2 } from "lucide-react";
 import * as api from "@/lib/runtime";
 import type { SessionDirEntry, SessionDirSummary } from "@/lib/types";
 import { ConfirmModal } from "../ConfirmModal";
@@ -36,9 +36,15 @@ type ConfirmTarget =
   | { kind: "dir"; slug: string; sid: string; path: string; label: string }
   | { kind: "orphans" };
 
+// Stale-while-revalidate: the directory scan is the slow part of this page, so
+// re-entering it paints the last result immediately and refreshes in the
+// background (the server also caches per-dir stats for 30s).
+let cachedDirs: SessionDirSummary[] | null = null;
+
 export function SessionFilesSettings() {
   const t = useTranslations("settings.sessionFiles");
-  const [dirs, setDirs] = useState<SessionDirSummary[]>([]);
+  const [dirs, setDirs] = useState<SessionDirSummary[]>(cachedDirs ?? []);
+  const [loading, setLoading] = useState(cachedDirs === null);
   const [listings, setListings] = useState<Record<string, SessionDirEntry[]>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [confirm, setConfirm] = useState<ConfirmTarget | null>(null);
@@ -53,9 +59,13 @@ export function SessionFilesSettings() {
   const load = useCallback(async () => {
     try {
       const r = await api.listSessionFileDirs();
-      setDirs(r.sessions || []);
+      const rows = r.sessions || [];
+      cachedDirs = rows;
+      setDirs(rows);
     } catch {
       /* ignore */
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -225,7 +235,15 @@ export function SessionFilesSettings() {
       </div>
       <p className="mt-1 text-sm text-muted">{t("description")}</p>
 
-      {dirs.length === 0 ? (
+      {dirs.length === 0 && loading ? (
+        <div
+          role="status"
+          className="mt-6 flex items-center justify-center gap-2 rounded-xl border border-line bg-card p-6 text-sm text-muted"
+        >
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+          {t("loading")}
+        </div>
+      ) : dirs.length === 0 ? (
         <div className="mt-6 rounded-xl border border-line bg-card p-6 text-center text-sm text-faint">
           {t("empty")}
         </div>

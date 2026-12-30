@@ -17,8 +17,12 @@ pytestmark = pytest.mark.api
 
 @pytest.fixture(autouse=True)
 def _fresh(isolated_home):
+    from ginno_runtime.api import session_files as sf
+
+    sf._DIR_STATS_CACHE.clear()
     reset_registries()
     yield
+    sf._DIR_STATS_CACHE.clear()
     reset_registries()
 
 
@@ -77,9 +81,7 @@ def test_list_files_in_session_dir(client, sid):
     assert len(names) == 2
     assert all(e["type"] == "file" for e in r["entries"])
     # root listing shows uploads/ (and maybe results/) as dirs
-    root = client.get(
-        f"/api/session-files/list?project_slug=default&session_id={sid}"
-    ).json()
+    root = client.get(f"/api/session-files/list?project_slug=default&session_id={sid}").json()
     assert any(e["type"] == "dir" and e["name"] == "uploads" for e in root["entries"])
 
 
@@ -206,3 +208,59 @@ def test_cleanup_orphans_removes_only_orphan_dirs(client, sid):
     # 再跑一次:没有孤儿 → 空清理
     r2 = client.post("/api/session-files/cleanup-orphans").json()
     assert r2["ok"] is True and r2["removed"] == [] and r2["freed_bytes"] == 0
+
+
+def test_dir_stats_cache_ttl_and_fresh_rescan(client, sid, tmp_path):
+    """Per-dir stats are cached briefly; expired entries rescan fresh."""
+    from ginno_runtime.api import session_files as sf
+
+    d = paths.session_files_dir("default", sid)
+    (d / "a.txt").write_text("12345")
+    sf._DIR_STATS_CACHE.clear()
+    assert sf._dir_stats(d, now=100.0)[:2] == (1, 5)
+    (d / "b.txt").write_text("12")
+    # inside TTL -> cached numbers (no rescan)
+    assert sf._dir_stats(d, now=110.0)[:2] == (1, 5)
+    # past TTL -> refreshed
+    assert sf._dir_stats(d, now=100.0 + sf._DIR_STATS_TTL_S + 1)[:2] == (2, 7)
+
+
+def test_dir_stats_does_not_follow_symlinks(client, sid, tmp_path):
+    from ginno_runtime.api import session_files as sf
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "big.bin").write_bytes(b"x" * 1000)
+    d = paths.session_files_dir("default", sid)
+    (d / "real.txt").write_text("abc")
+    (d / "link-file").symlink_to(outside / "big.bin")
+    (d / "link-dir").symlink_to(outside)
+    n, size, _mtime = sf._dir_stats_uncached(d)
+    assert (n, size) == (1, 3)
+
+
+def test_delete_file_invalidates_cached_dir_stats(client, sid):
+    f = _upload(client, sid, "gone.csv")
+    rel = f["path"].split(f"/sessions/{sid}/", 1)[1]
+    assert client.delete(f"/api/sessions/{sid}").json()["ok"] is True
+    before = next(
+        s
+        for s in client.get("/api/session-files/dirs").json()["sessions"]
+        if s["session_id"] == sid
+    )
+    assert before["file_count"] == 1
+    assert (
+        client.request(
+            "DELETE",
+            "/api/session-files/file",
+            json={"project_slug": "default", "session_id": sid, "path": rel},
+        ).json()["ok"]
+        is True
+    )
+    # immediate re-read must see the deletion (cache invalidated, not 30s stale)
+    after = next(
+        s
+        for s in client.get("/api/session-files/dirs").json()["sessions"]
+        if s["session_id"] == sid
+    )
+    assert after["file_count"] == 0
