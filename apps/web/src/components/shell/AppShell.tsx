@@ -859,7 +859,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                     onSocketLive={setDelegatedConnected}
                     onOpenSessionWork={openSessionWork}
                     homeCover={homeVisible ? (
-                      <SessionRace sessions={g.sessions} reloadSessions={reloadSessions} onOpen={openRaceSession}
+                      <SessionRace sessions={g.sessions} reloadSessions={g.probeSessions} onOpen={openRaceSession}
                         activity={{ runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus }} />
                     ) : undefined}
                   />

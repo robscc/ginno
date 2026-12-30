@@ -153,6 +153,7 @@ interface GinnoState {
   reloadSkills: (scope?: ChatSkillScope) => Promise<void>;
   reloadMemoryBadge: () => Promise<void>;
   sessionSync: ReturnType<typeof useSessions>["sync"];
+  probeSessions: () => Promise<void>;
   reloadSessions: () => Promise<void>;
   reloadProviders: () => Promise<void>;
   reloadWorkflows: () => Promise<void>;
@@ -677,6 +678,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadSkills,
     reloadMemoryBadge,
     sessionSync: sessionApi.sync,
+    probeSessions: sessionApi.probeSessions,
     reloadSessions,
     reloadProviders,
     reloadWorkflows,

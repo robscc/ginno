@@ -355,10 +355,10 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                 </span>
               )}
               {isTask ? (
-                <span className={`shrink-0 self-start pt-1 ${taskColor}`}
+                <span aria-hidden={taskHint ? true : undefined} className={`shrink-0 self-start pt-1 ${taskColor}`}
                   title={t("session.statusPrefix", { status: taskHint || subStatusLabel(taskStatus) })}>
                   <StatusIcon aria-hidden className="h-3 w-3" />
-                  <span className="sr-only">{subStatusLabel(taskStatus)}</span>
+                  {!taskHint && <span className="sr-only">{subStatusLabel(taskStatus)}</span>}
                 </span>
               ) : s.label_icon ? (
                 // 2026-11-05 用户反馈：会话设了 label icon 时，行首用 label
