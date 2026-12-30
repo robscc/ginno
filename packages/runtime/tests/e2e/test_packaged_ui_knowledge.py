@@ -384,10 +384,32 @@ def test_web_citation_archive_action_sends_url_and_opens_raw_note(knowledge_app)
     capture_socket(page)
     open_session(page, port, sid)
     wait_for_session_socket(page, sid, require_turn_state=True)
+    # Keep the live reply visible until the user has expanded its sources.
+    # Release the actual history page only then, as on a delayed connection.
+    held = []
+    page.route(f'**/sessions/{sid}/history?*', lambda route: held.append(route))
     page.locator('textarea').fill('Find a guide')
     page.locator('textarea').press('Enter')
     page.get_by_role('button', name=re.compile(r'^Sources\b')).click()
-    page.get_by_role('button', name='Archive to raw sources', exact=True).click()
+    archive = page.get_by_role('button', name='Archive to raw sources', exact=True)
+    expect(archive).to_be_visible()
+    bubble = page.locator('[data-msg-id]').filter(has=archive)
+    live_id = bubble.get_attribute('data-msg-id')
+    if not held:
+        page.evaluate("dispatchEvent(new Event('focus'))")
+        for _ in range(120):
+            if held:
+                break
+            page.wait_for_timeout(50)
+    assert held, "focus did not revalidate the current session"
+    page.unroute(f'**/sessions/{sid}/history?*')
+    for route in held:
+        route.continue_()
+    expect(page.locator('[data-msg-id]').filter(has_text='Here is the guide.')).not_to_have_attribute(
+        'data-msg-id', live_id, timeout=7000,
+    )
+    expect(archive).to_be_visible()
+    archive.click()
     assert requested == [{'url': url}]
     page.get_by_role('button', name='Open archive').click()
     expect(page.get_by_text('Content from the web source.', exact=True)).to_be_visible()
