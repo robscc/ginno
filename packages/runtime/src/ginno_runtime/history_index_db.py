@@ -19,7 +19,7 @@ from . import paths
 
 _log = logging.getLogger("ginno.history_index")
 
-FORMAT = 4  # Also rebuild pre-filter rows containing automatically captured build assets.
+FORMAT = 5  # Rebuild autonomous goal rows with their actual continuation turn IDs.
 _TAIL_SIG_BYTES = 4096
 _META_CACHE_MAX = 32
 _META_CACHE_BYTES_MAX = 8 * 1024 * 1024

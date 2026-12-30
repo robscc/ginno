@@ -74,6 +74,10 @@ def _wait_until(page, predicate, timeout: float, message: str):
     raise AssertionError(message)
 
 
+# 100 × 60 × 50k characters across real DOM switches, plus cold anchor
+# restoration and GC. Give slow CI CPUs headroom without changing assertions
+# or the per-action deadlines. Keep the default for all other recovery tests.
+@pytest.mark.timeout(420)
 def test_packaged_ui_session_resources_switches_and_anchor(tmp_path):
     smoke._require_runtime()
     from playwright.sync_api import expect, sync_playwright
@@ -145,13 +149,16 @@ def test_packaged_ui_session_resources_switches_and_anchor(tmp_path):
                 baseline = cdp.send("Runtime.getHeapUsage")["usedSize"]
 
                 # 100 continuous switches across heavy synthetic histories.
-                for item in sessions:
+                started = time.monotonic()
+                for index, item in enumerate(sessions, 1):
                     button = page.locator(f'button[title^="{item["title"]}"]').first
                     button.click()
                     page.locator(f'button[title^="{item["title"]}"][aria-current="page"]').wait_for(
                         state="visible", timeout=15_000)
                     page.locator(f'[data-msg-id="{item["id"]}-m{_ROWS - 1}"]').first.wait_for(state="visible")
                     page.clock.run_for(20)
+                    if index % 25 == 0:
+                        print(f"{index} switches in {time.monotonic() - started:.1f}s", flush=True)
                 cdp.send("HeapProfiler.collectGarbage")
                 after_switches = cdp.send("Runtime.getHeapUsage")["usedSize"]
 

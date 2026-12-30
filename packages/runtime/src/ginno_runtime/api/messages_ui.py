@@ -22,6 +22,7 @@ from ginno_runtime.paths import session_files_dir
 from .. import workflows as wf_store
 from ..api import server_tools
 from ..goals.templates import context_row_text as goal_context_row
+from ..goals.templates import is_continuation as is_goal_continuation
 from ..knowledge.citations import parse_citation_block, strip_citation_block
 from ..models import responses_reasoning_parts, responses_request_id
 from ..tools.artifact_tools import ARTIFACT_TOOL_NAMES
@@ -117,7 +118,7 @@ def _human_starts_ui_turn(message: HumanMessage) -> bool:
         content_raw.startswith(ALL_CONTEXT_PREFIXES)
         or content_raw.startswith(LEGACY_WS_UPDATE_MARKERS)
     ):
-        return False
+        return is_goal_continuation(content_raw)
     return True
 
 
@@ -228,7 +229,8 @@ def _messages_to_ui(
 
     ui: list[dict] = []
     acc: list[dict] | None = None
-    recovery_turn: str | None = None
+    # Hidden turn triggers have no visible user row to carry the live turn ID.
+    assistant_turn: str | None = None
     acc_id: str | None = None
     # Real per-bubble attribution read from the agent_id tag that agent_node
     # writes into AIMessage.additional_kwargs (graph.py). A merged bubble spans
@@ -308,8 +310,8 @@ def _messages_to_ui(
                     }
                 )
             bubble = {"id": acc_id, "role": "assistant", "agentId": acc_agent or agent_id, "blocks": acc}
-            if recovery_turn:
-                bubble["turnId"] = recovery_turn
+            if assistant_turn:
+                bubble["turnId"] = assistant_turn
             if acc_team_reply:
                 bubble["teamReply"] = acc_team_reply
             if message_aliases is not None:
@@ -358,9 +360,9 @@ def _messages_to_ui(
     message_index = -1
 
     def start_turn() -> None:
-        nonlocal recovery_turn
+        nonlocal assistant_turn
         flush_assistant()
-        recovery_turn = None
+        assistant_turn = None
         if turn_starts is not None:
             turn_starts.add(len(ui))
         if turn_start_messages is not None:
@@ -431,7 +433,7 @@ def _messages_to_ui(
                             trace_id.startswith("keep_") and isinstance(marker, dict)
                             and marker.get("recovery_id")
                         ))):
-                    recovery_turn = trace_id
+                    assistant_turn = trace_id
                     if trace_id.startswith("keep_"):
                         task_blocks[0]["legacyResume"] = True
                 pending_bands.append(task_blocks)
@@ -459,7 +461,11 @@ def _messages_to_ui(
                     update_display, _ = partition_update(content_raw.removeprefix(UPDATE_MSG_PREFIX))
                     if not update_display:
                         continue
-                flush_assistant()
+                if is_goal_continuation(content_raw):
+                    start_turn()
+                    assistant_turn = trace_id
+                else:
+                    flush_assistant()
                 # Goal steering messages (continuation / objective-updated) fold
                 # into a SHORT centered row — the full prompt is model
                 # scaffolding, not conversation (goal-design.md §4.3.2). The E3

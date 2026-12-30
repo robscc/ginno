@@ -293,4 +293,8 @@ def test_goal_context_row_in_history(create_session, client):
     # The continuation message renders as a SHORT context row, not the full prompt
     rows = [t for t in ctx_texts if "Goal progress" in t]
     assert rows, f"no goal context row in {ctx_texts}"
+    progress = next(m for m in hist["messages"] if m["role"] == "system"
+                    and any("Goal progress" in b.get("text", "") for b in m["blocks"]))
+    reply = next(m for m in hist["messages"] if m["role"] == "assistant")
+    assert progress["id"] and reply.get("turnId") == progress["id"]
     assert "<ginno_goal" not in " ".join(rows)  # model scaffolding hidden
