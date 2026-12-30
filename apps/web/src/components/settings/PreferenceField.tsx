@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
+import { isPreferenceInteger } from "./numberPreferences";
 import { SettingsRow } from "./GeneralSettingsLayout";
 
 type SaveStatus = "idle" | "saving" | "saved" | "failed";
@@ -95,7 +96,7 @@ export function NumberPreference({
     if (disabled || status === "saving") return;
     const raw = input.value.trim();
     const next = Number(raw);
-    if (input.validity.badInput || (raw && (!Number.isInteger(next) || next < min || next > max))) {
+    if (input.validity.badInput || (raw && !isPreferenceInteger(next, { min, max }))) {
       setInvalid(true);
       return;
     }

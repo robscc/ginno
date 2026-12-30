@@ -5,7 +5,8 @@
 // 助手气泡与加载动画点。全部通过 props 取数，不依赖 ChatStream 内部状态。
 
 import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
-import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
+import { TaskReturnSource } from "@/components/shell/taskNavigation";
+import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, ChevronDown, FileEdit, Loader2 } from "lucide-react";
 import { useGinno } from "@/lib/store";
 import { agentHex } from "@/lib/theme";
@@ -101,6 +102,7 @@ const g = useGinno();
 const { tc } = useChatT();
 const statusLabel = useStatusLabel();
 const live = g.sessions.find((s) => s.id === session.id) ?? session;
+const source = useContext(TaskReturnSource);
 const sub = live.subagent;
 if (!sub) return null;
 const meta = subagentStatusMeta(sub.status);
@@ -141,12 +143,12 @@ return (
         </span>
       )}
       {/* 2026-11-05：无 parent（Workflows 入口）时 back 内部兜底回最近会话 */}
-      <button
+      {(!source || source !== live.parent_session_id) && <button
         onClick={back}
         className="ml-auto shrink-0 rounded-md border border-line2 px-2 py-0.5 text-[11px] text-muted transition-colors hover:border-violet/50 hover:text-violet disabled:opacity-40"
       >
         {tc("subagent.backToMain")}
-      </button>
+      </button>}
     </div>
   </div>
 );

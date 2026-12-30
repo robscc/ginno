@@ -68,7 +68,7 @@
       "rtkLabel": "Compress terminal output (rtk)",
       "rtkHelp": "Compresses supported commands such as git status and pytest when the rtk CLI is installed.",
       "subLabel": "Subagent concurrency cap",
-      "subHelp": "1–16 agents per parent session (default 5). Additional requests are refused when the limit is reached.",
+      "subHelp": "All sessions share a limit of {min}–{max} running subagents (default {defaultValue}). Higher limits can increase resource use.",
       "logLabel": "Log retention (days)",
       "logHelp": "Keep 1–90 days of logs. Turning cleanup back on starts at 7 days.",
       "lastwordsLabel": "Restart recovery",

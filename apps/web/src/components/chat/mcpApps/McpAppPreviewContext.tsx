@@ -1,12 +1,16 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useTranslations } from "next-intl";
+import { ConfirmModal } from "@/components/ConfirmModal";
+import { needsDraftChoice, shortCopy } from "./diagramReference";
+import { useDiagramCopy } from "./useDiagramCopy";
 import { useGinno } from "@/lib/store";
 import { readMcpAppResult, type McpAppDisplayResult, type McpAppResult } from "@/lib/mcpApps";
 import { isRemoteSession, isSyncReadonly } from "../remoteGuard";
 import type { ChatMsg } from "../streamCore";
 import {
-  EMPTY, appKey, applyResult, arrangeTab, closeTab, layoutJSON, matchesMcpApp, restoreLayout, selectTab,
+  EMPTY, isLocalDiagram, tabLabel, appKey, applyResult, arrangeTab, closeTab, layoutJSON, matchesMcpApp, restoreLayout, selectTab,
   type McpAppTarget, type Tab, type Workspace,
 } from "./workspace";
 
@@ -15,6 +19,8 @@ export { matchesMcpApp, type McpAppTarget } from "./workspace";
 type PreviewContextValue = {
   sessionId: string | null;
   workspace: Workspace;
+  copy: ReturnType<typeof useDiagramCopy>;
+  draftSession: { current: string | null };
   active?: Tab;
   trackTurn: (turnId: string, replyId?: string) => void;
   recent: Tab[];
@@ -43,6 +49,11 @@ export function McpAppPreviewProvider({ children }: { children: ReactNode }) {
   const initial = useMemo(() => sessionId ? load(sessionId) : EMPTY, [sessionId]);
   const workspace = (sessionId && workspaces.get(sessionId)) || initial;
   const active = workspace.tabs.find(t => appKey(t.target) === workspace.selected);
+  const copy = useDiagramCopy(active?.target, local?.project_slug);
+  const draftSession = useRef<string | null>(null);
+  const t = useTranslations("chat.mcpApp");
+  const [pending, setPending] = useState<{ from?: McpAppTarget; to: McpAppTarget; apply: () => void }>();
+  useEffect(() => setPending(undefined), [sessionId]);
   const change = useCallback((fn: (ws: Workspace) => Workspace) => {
     if (!sessionId) return;
     setWorkspaces(prev => {
@@ -65,12 +76,26 @@ export function McpAppPreviewProvider({ children }: { children: ReactNode }) {
     } catch { /* Private browsing still supports in-memory tabs. */ }
   }, [sessionId, workspace]);
 
+  function navigate(update: (ws: Workspace) => Workspace) {
+    const next = update(workspace);
+    const to = next.tabs.find(tab => appKey(tab.target) === next.selected)?.target;
+    const from = active?.target;
+    if (to && needsDraftChoice(from, to, draftSession.current === sessionId, workspace.detached)) {
+      setPending({ from, to, apply: () => change(update) });
+    } else change(update);
+  }
+  function describe(target?: McpAppTarget) {
+    if (!target) return t("conversation");
+    if (!isLocalDiagram(target)) return tabLabel(target);
+    const targets = [...workspace.tabs.map(tab => tab.target), ...(pending ? [pending.to] : [])];
+    return `${tabLabel(target)} ${shortCopy(target.instanceId!, targets)} · ${t("pageNumber", { page: target.view!.id.slice(5) })}`;
+  }
   const open: PreviewContextValue["open"] = (target, result, chatCallId, fresh = false) => {
     if (target.sessionId !== sessionId) return;
-    change(ws => selectTab(ws, { target, result, chatCallId }, fresh));
+    navigate(ws => selectTab(ws, { target, result, chatCallId }, fresh));
   };
-  const activate = (key: string | null) => change(ws => ({ ...ws, selected: key }));
-  const close = (key: string) => change(ws => closeTab(ws, key));
+  const activate = (key: string | null) => navigate(ws => ({ ...ws, selected: key }));
+  const close = (key: string) => navigate(ws => closeTab(ws, key));
   const trackTurn = (turnId: string, replyId?: string) => {
     if (!active) return;
     change(ws => ({ ...ws, tabs: ws.tabs.map(tab => tab.target === active.target
@@ -93,11 +118,16 @@ export function McpAppPreviewProvider({ children }: { children: ReactNode }) {
     });
   }, [change, sessionId]);
 
-  return <PreviewContext.Provider value={{ sessionId, workspace, active, trackTurn, open, activate, close, receiveApp,
+  return <PreviewContext.Provider value={{ sessionId, workspace, active, copy, draftSession, trackTurn, open, activate, close, receiveApp,
     recent: history?.sid === sessionId ? history.items : [], sync,
     arrange: (key, to) => change(ws => arrangeTab(ws, key, to)),
     toggleReference: () => change(ws => ({ ...ws, detached: !ws.detached })),
-  }}>{children}</PreviewContext.Provider>;
+  }}>{children}
+    {pending && pending.to.sessionId === sessionId && pending.from === active?.target &&
+      <ConfirmModal title={t("moveDraft")} message={t("moveDescription", { from: describe(pending.from), to: describe(pending.to) })}
+        cancelLabel={t("stay")} confirmLabel={t("carry")} onCancel={() => setPending(undefined)}
+        onConfirm={() => { setPending(undefined); pending.apply(); }} />}
+  </PreviewContext.Provider>;
 }
 
 export function useMcpAppPreview() {

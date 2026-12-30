@@ -207,3 +207,14 @@ def paginate(
     page_rows = rows[plan.pop("start"):plan.pop("end")]
     stub_tool_records(page_rows, session_id=session_id)
     return page_rows, plan
+
+
+def checkpoint_version(slug: str, session_id: str) -> str | None:
+    """Cheap equality token shared by visible-session heartbeats and tail reads."""
+    from ...checkpointer import _file_sig, existing_checkpoint_path
+
+    path = existing_checkpoint_path(slug, session_id)
+    if path is None:
+        return "empty"
+    sig = _file_sig(path)
+    return ":".join(map(str, sig)) if sig else None

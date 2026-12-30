@@ -86,6 +86,7 @@ export function Composer({
   historyFor,
   inputHistoryRef,
   send,
+  referenceBlocked,
   stopTurn,
   sendBtw,
   goalActive,
@@ -140,6 +141,7 @@ export function Composer({
   historyFor: (sid: string) => HistoryState;
   inputHistoryRef: { current: Record<string, HistoryState> };
   send: () => void;
+  referenceBlocked?: boolean;
   stopTurn: () => void;
   /** 运行中侧问（side-question-design.md §1）：发独立 `btw` 帧，不走
    *  steering 队列。 */
@@ -956,6 +958,7 @@ export function Composer({
           disabled={
             hardLocked ||
             lockedMirror ||
+            referenceBlocked ||
             !!agentReadonly ||
             homeCreating ||
             voiceBusy ||

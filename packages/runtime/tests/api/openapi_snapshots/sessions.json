@@ -1,7 +1,7 @@
 {
  "_meta": {
   "covers": "path+method+parameters+requestBody+responses(status+schema)+schema闭包",
-  "endpoints": 43,
+  "endpoints": 44,
   "note": "OpenAPI contract snapshot — 拆分资源 Router 的验收基准，勿手改；契约有意识变更时再生成并连同本文件一起提交。",
   "paths": 35,
   "regenerate": "cd packages/runtime && GINNO_UPDATE_OPENAPI_SNAPSHOT=1 uv run --group test --extra docs pytest tests/api/test_openapi_contract.py -q",
@@ -1391,6 +1391,38 @@
        }
       }
      },
+     "422": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    }
+   },
+   "head": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "project_slug",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Project Slug"
+      }
+     }
+    ],
+    "responses": {
+     "200": {},
      "422": {
       "content": {
        "application/json": {

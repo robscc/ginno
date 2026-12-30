@@ -289,3 +289,37 @@ def test_preexisting_image_not_reemitted(
     ), "pre-turn picture vanished from the registry"
     emits = [e for e in events if e["event"] == "image.emit"]
     assert not emits, f"pre-turn picture re-broadcast: {emits}"
+
+
+def test_build_and_plot_share_turn(client, create_session, ws_conv):
+    from ginno_runtime.testing.fake_model import script, script_tool_call
+
+    bundle = 'dist/ginno-runtime/_internal'
+    paths = [f'{bundle}/extension_src/icons/{n}.png' for n in (16, 32, 48, 128)]
+    paths.append(f'{bundle}/docx/templates/default-docx-template/docProps/thumbnail.jpeg')
+    paths.append('apps/desktop/resources/runtime/_internal/extension_src/icons/128.png')
+    paths.extend(['dist/plot.png', 'target/plot2.png', 'out/16.png'])
+    command = ' && '.join(f'mkdir -p {Path(p).parent} && printf x > {p}' for p in paths)
+    sid = create_session([
+        script(tool_calls=[script_tool_call('bash', {'command': command})]),
+        script(tool_calls=[script_tool_call('attach_ref', {
+            'kind': 'file', 'name': 'Selected icon', 'ref_id': paths[0],
+        })]),
+        script(text='done'),
+    ])
+    with ws_conv(sid) as conv:
+        conv.send({'type': 'invoke', 'message': 'build and plot'})
+        events = conv.recv_until('message.end', 'error')
+    emits = [e for e in events if e['event'] == 'image.emit']
+    assert sorted(e['name'] for e in emits) == ['16.png', 'plot.png', 'plot2.png']
+    records = client.get(f'/api/artifacts?session_id={sid}').json()
+    assert len(records) == len(paths)
+    assert sum(a['source'] == 'build' for a in records) == 5
+    assert any(a['source'] == 'explicit' and a['name'] == 'Selected icon' for a in records)
+    assert all(a['turn_id'] and a['version'] for a in records)
+    messages = client.get(f'/api/sessions/{sid}/history').json()['messages']
+    blocks = [b for msg in messages if msg['role'] == 'assistant' for b in msg['blocks']]
+    assert any(b['kind'] == 'ref' and b['name'] == 'Selected icon' for b in blocks)
+    assert sorted(b['fileId'] for b in blocks if b['kind'] == 'image') == sorted(
+        e['file_id'] for e in emits
+    )

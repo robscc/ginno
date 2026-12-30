@@ -23,6 +23,7 @@ from .. import server_shared as shared
 from .. import settings_store
 from ..api import env_settings as env_settings_api
 from ..server_shared import _SESSIONS
+from ..subagent_scheduler import SUBAGENT_MAX_CONCURRENT_LIMIT, SUBAGENT_MIN_CONCURRENT
 
 from .config_router import router
 
@@ -77,7 +78,9 @@ async def list_tool_label_names() -> dict[str, list[str]]:
 class GeneralSettingsPatch(TypedDict, total=False):
     language: Literal["auto", "en", "zh-CN"]
     bypass_permissions: bool
-    subagent_max_concurrent: Annotated[int, Field(ge=1, le=16)]
+    subagent_max_concurrent: Annotated[
+        int, Field(ge=SUBAGENT_MIN_CONCURRENT, le=SUBAGENT_MAX_CONCURRENT_LIMIT)
+    ]
     log_retention_days: Annotated[int, Field(ge=0, le=90)]
     rtk_enabled: bool
     tool_disclosure: Literal["full", "auto"]

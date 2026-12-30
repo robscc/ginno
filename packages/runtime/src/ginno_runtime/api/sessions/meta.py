@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import HTTPException, Query
+from fastapi import HTTPException, Query, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -39,7 +39,7 @@ from ...session_meta import (
 from ...session_unread import mark_session_seen as _mark_session_seen
 from ...session_unread import mark_session_unread as _session_unread_mark
 from ._base import router
-from .history import address_rows, history_revision, paginate, tool_records
+from .history import address_rows, checkpoint_version, history_revision, paginate, tool_records
 
 
 # ── Session label/icon（session-label-icon-design.md §1/§2）──────────────────
@@ -494,6 +494,7 @@ async def _history_snapshot(session_id: str):
 @router.get("/api/sessions/{session_id}/history")
 async def get_session_history(
     session_id: str,
+    response: Response,
     turns: Annotated[int | None, Query(ge=1, le=80)] = None,
     before: str | None = None,
     refresh: str | None = None,
@@ -513,9 +514,16 @@ async def get_session_history(
     from ...worker_bus.question_sync import reconcile_on_read
 
     has_resolutions = await reconcile_on_read(session_id)
-    if turns is not None and not has_resolutions:
+    # Sample before reading so a concurrent append can never be acknowledged
+    # by an older snapshot. Both indexed and fallback reads use this token.
+    if turns is not None:
         slug = _session_slug(session_id)
-        if slug:
+        if slug and not index and not before and not target:
+            version = await run_in_threadpool(checkpoint_version, slug, session_id)
+            if version:
+                response.headers["X-Ginno-Checkpoint"] = version
+                response.headers["Access-Control-Expose-Headers"] = "X-Ginno-Checkpoint"
+        if slug and not has_resolutions:
             fast = await run_in_threadpool(
                 history_index.serve_history, slug, session_id,
                 turns=turns, before=before, refresh=refresh, coverage=coverage,

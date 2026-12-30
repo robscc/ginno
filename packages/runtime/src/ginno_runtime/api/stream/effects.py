@@ -89,6 +89,9 @@ async def _tool_file_effects(
     if not slug or not name_args:
         return
     name, args = name_args
+    from ...files.images import is_bundled_image, parse_images_marker
+
+    turn_id = getattr(ctx, "ui_turn_id", "") or getattr(ctx, "turn_id", "")
     reg = files_mod.get_registry(slug)
     touched: list[str] = []
 
@@ -127,21 +130,25 @@ async def _tool_file_effects(
     # builds the URL from file_id (BASE-aware); mtime busts the browser cache
     # when a same-named image is regenerated.
     if name == "bash" and content:
-        from ...files.images import parse_images_marker
-
-        for p in parse_images_marker(content):
+        for p in dict.fromkeys(parse_images_marker(content)):
             pp = Path(p).expanduser()
             if not pp.is_file():
                 continue
             norm_ref = files_mod.norm_path(str(pp))
-            is_new = reg.find_by_path(norm_ref) is None
-            art = art_store.add_artifact(slug, "image", pp.name, norm_ref, session_id)
+            old = reg.find_by_path(norm_ref)
+            old_id = old.get("artifact_id") if old else None
+            art = art_store.add_artifact(
+                slug, "image", pp.name, norm_ref, session_id, automatic=True, turn_id=turn_id,
+            )
             entry = reg.register(
                 pp.name, str(pp), kind="image", session_id=session_id,
                 artifact_id=art.get("id"),
             )
-            if is_new:
+            if old_id != art["id"]:
                 await safe_send(emit("artifacts.changed", {}))
+            if is_bundled_image(norm_ref):
+                _flatten_emitted(entry)
+                continue
             try:
                 mtime = int(pp.stat().st_mtime)
             except OSError:
@@ -173,20 +180,21 @@ async def _tool_file_effects(
                 mtime_i = int(pp.stat().st_mtime) if pp.is_file() else int(mtime)
             except OSError:
                 mtime_i = int(mtime)
-            # Artifact backfill: producers that registered through a bare
-            # registry.register (no artifact_id) still deserve a panel entry,
-            # matching what the bash branch gives its pictures.
-            if not e.get("artifact_id"):
-                art = art_store.add_artifact(
-                    slug, "image", e.get("name") or pp.name,
-                    str(e.get("path") or ""), session_id,
-                )
+            # Also record revisions of previously registered images.
+            art = art_store.add_artifact(
+                slug, "image", e.get("name") or pp.name, str(pp), session_id,
+                automatic=True, turn_id=turn_id,
+            )
+            if e.get("artifact_id") != art["id"]:
                 reg.register(
                     e.get("name") or pp.name, str(e.get("path") or ""),
                     kind="image", session_id=session_id,
                     artifact_id=art.get("id"),
                 )
                 await safe_send(emit("artifacts.changed", {}))
+            if is_bundled_image(str(pp)):
+                _flatten_emitted(e)
+                continue
             await safe_send(
                 emit(
                     "image.emit",

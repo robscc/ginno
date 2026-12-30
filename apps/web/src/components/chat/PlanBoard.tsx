@@ -9,6 +9,7 @@
 // 确认/取消、active → 取消（增删改/重试是主 agent 的 amend_plan 工具面，
 // UI 不重复）。终态清单默认折叠，收在底部不抢注意力。
 
+import { openWaitingChild } from "@/components/shell/taskNavigation";
 import { Fragment, useId, useLayoutEffect, useMemo, useState } from "react";
 import { hasExchange } from "./delivery";
 import { useTranslations } from "next-intl";
@@ -303,7 +304,9 @@ function PlanItemDetails({ id, item, plan }: { id: string; item: PlanItem; plan:
         scope={`plan-${plan.plan_id}/item-${item.item_id}`} retryId={plan.status !== "cancelled" ? item.item_id : undefined} />
       {item.result_summary && <p className="whitespace-pre-wrap">{item.result_summary}</p>}
       {item.child_session_id && (
-        <button type="button" onClick={() => g.setActiveSession(item.child_session_id!)}
+        <button type="button" data-task-child={item.child_session_id}
+          onClick={() => g.sessions.find(s => s.id === item.child_session_id)?.subagent?.status === "waiting"
+            ? openWaitingChild(item.child_session_id!) : g.setActiveSession(item.child_session_id!)}
           className="rounded text-violet hover:underline focus-visible:outline focus-visible:outline-violet">
           {t("planBoard.openChild")}
         </button>

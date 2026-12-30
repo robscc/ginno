@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import { useSessionSync } from "./useSessionSync";
+import { hiddenSessionIds } from "../sessionVisibility";
 import * as api from "../runtime";
 import { markNoticeReadByKey, pushNotice } from "../notice";
 import { noteCreateKeyConflict } from "../createKey";
@@ -26,7 +28,20 @@ export function useSessions({
   pruneTreeCollapsed: (doomed: Set<string>) => void;
 }) {
   const t = useTranslations("chat.model");
-  const [sessions, setSessions] = useState<SessionMeta[]>([]);
+  const [sessions, commit] = useState<SessionMeta[]>([]);
+  const revision = useRef(0);
+  const removed = useRef(new Set<string>());
+  const deleting = useRef(new Set<string>());
+  // Update the mirror synchronously: several socket frames and a completed
+  // fetch can share one React batch. No side effects in React state updaters.
+  const setSessions = useCallback((update: (rows: SessionMeta[]) => SessionMeta[]) => {
+    const previous = sessionsRef.current;
+    const rows = update(previous);
+    if (previous === rows) return;
+    revision.current++;
+    sessionsRef.current = rows;
+    commit(rows);
+  }, [sessionsRef]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
 
   // Cross-slice handles are stable setState dispatchers / useCallbacks / refs.
@@ -59,10 +74,6 @@ export function useSessions({
     }
   }, [activeSessionId]);
 
-  useEffect(() => {
-    handlesRef.current.sessionsRef.current = sessions;
-  }, [sessions]);
-
   const activeSessionRef = useRef<string | null>(null);
   useEffect(() => {
     activeSessionRef.current = activeSessionId;
@@ -86,6 +97,7 @@ export function useSessions({
       }
       next = pruned;
     }
+    revision.current++;
     unreadRef.current = next;
     setUnreadSessionsState(next);
   }, []);
@@ -145,7 +157,7 @@ export function useSessions({
       delete next[id];
       setUnreadMap(next);
     },
-    [setUnreadMap],
+    [setSessions, setUnreadMap],
   );
   // 窗口重新可见/聚焦：正在盯着的活跃会话即视为已读（隐藏期间跑完的 turn
   // 已标记，回来直接看到结果就不留点）。
@@ -177,28 +189,40 @@ export function useSessions({
     [clearSessionUnread],
   );
 
-  const reloadSessions = useCallback(async () => {
-    try {
-      const rows = await api.listSessions();
-      setSessions(rows);
-      // 服务端未读权威态回写（收件箱语义，session_unread）：服务端说未读而
-      // 乐观层没标的补上（时间戳沿用旧值），服务端已读的撤掉本地残留。正在
-      // 看的会话即便服务端还有未读（例：重连 reconcile 竞态）也不亮点——
-      // 顺带上报已读自愈。
-      const next: Record<string, number> = {};
-      for (const s of rows) {
-        if (!s.unread) continue;
-        if (watchingSession(s.id)) {
-          void api.markSessionSeen(s.id).catch(() => {});
-          continue;
-        }
-        next[s.id] = unreadRef.current[s.id] ?? Date.now() / 1000;
-      }
-      setUnreadMap(next);
-    } catch {
-      /* ignore */
+  const applySnapshot = useCallback((snapshot: SessionMeta[]) => {
+    const rows = snapshot.filter(row => !deleting.current.has(row.id));
+    const previous = handlesRef.current.sessionsRef.current;
+    const alive = new Set(rows.map(row => row.id));
+    const gone = new Set(previous.filter(row => !alive.has(row.id)).map(row => row.id));
+    for (const id of gone) removed.current.add(id);
+    for (const row of rows) removed.current.delete(row.id);
+    if (gone.size) handlesRef.current.pruneTreeCollapsed(gone);
+    const current = activeSessionRef.current;
+    setSessions(() => rows);
+    // On remote deletion, only a child should return to its parent. AppShell
+    // retains a deleted main chat's editor until an explicit send or switch.
+    if (current && gone.has(current) && previous.find(row => row.id === current)?.parent_session_id) {
+      setActiveSession(nearestParent(current, previous, rows));
     }
-  }, [setUnreadMap, watchingSession]);
+    // 服务端未读权威态回写（收件箱语义，session_unread）：服务端说未读而
+    // 乐观层没标的补上（时间戳沿用旧值），服务端已读的撤掉本地残留。正在
+    // 看的会话即便服务端还有未读（例：重连 reconcile 竞态）也不亮点——
+    // 顺带上报已读自愈。
+    const next: Record<string, number> = {};
+    for (const s of rows) {
+      // The runtime deliberately excludes child sessions from is_unread.
+      // Their terminal badges live until opened, including across list refreshes.
+      const child = s.type === "subagent" || s.type === "delegation";
+      if (!s.unread && !(child && unreadRef.current[s.id] !== undefined)) continue;
+      if (watchingSession(s.id)) {
+        void api.markSessionSeen(s.id).catch(() => {});
+        continue;
+      }
+      next[s.id] = unreadRef.current[s.id] ?? Date.now() / 1000;
+    }
+    setUnreadMap(next);
+  }, [setActiveSession, setSessions, setUnreadMap, watchingSession]);
+  const { sync, reloadSessions } = useSessionSync(applySnapshot, revision);
 
   const creatingRef = useRef(false);
   const newSession = useCallback(
@@ -286,7 +310,7 @@ export function useSessions({
       }
       return null;
     },
-    [t],
+    [setSessions, t],
   );
 
   /** 从本地会话状态里移除一批已删会话（乐观移除 / 服务端回执共用）：
@@ -309,19 +333,24 @@ export function useSessions({
     // 正在查看的会话（或其祖先被级联删除）没了，run 视图也一并关闭。
     const cur = activeSessionRef.current;
     const activeDoomed = !!cur && doomed.has(cur);
-    setSessions((prev) => {
-      const next = prev.filter((s) => !doomed.has(s.id));
-      setActiveSessionId((current) => (current && doomed.has(current) ? null : current));
-      return next;
-    });
-    if (activeDoomed) runViewHandlesRef.current.setActiveRunId(null);
-    if (activeDoomed) runViewHandlesRef.current.setScheduleRun(null);
+    for (const id of doomed) {
+      removed.current.add(id);
+      deleting.current.add(id);
+    }
+    const previous = handlesRef.current.sessionsRef.current;
+    const remaining = previous.filter(row => !doomed.has(row.id));
+    setSessions(() => remaining);
+    if (activeDoomed) setActiveSession(nearestParent(cur, previous, remaining));
     return activeDoomed;
+  }, [setActiveSession, setSessions]);
+
+  const finishDelete = useCallback((ids: Set<string>) => {
+    for (const id of ids) deleting.current.delete(id);
+    revision.current++;
   }, []);
 
   const removeSession = useCallback(async (id: string, opts?: { cascade?: boolean }) => {
-    // optimistic remove; if it was active, land on home (lazy creation will
-    // make the next send start a fresh session — no phantom auto-session).
+    // 删除当前子会话时回到最近的可见父级，无可用父级时回首页。
     // 级联删除（subagent-design.md §5.8）时把全部后代一并从列表移除——后端沿
     // parent_session_id 反向索引删除，前端这里只做 UI 即时一致性。
     // 被删集合先在 sessions 镜像上算出（含嵌套后代）——折叠覆盖的清理复用它。
@@ -345,7 +374,7 @@ export function useSessions({
     // 失败时立即 reload 拉回真实列表 + 未读权威态（折叠覆盖的剪除不恢复，
     // 可接受的次要损失）。返回结果交调用方落侧栏提示条。
     try {
-      const r = await api.deleteSession(id, opts?.cascade);
+      const r = await api.deleteSession(id, opts?.cascade).finally(() => finishDelete(doomed));
       if (r && r.ok !== false) return { ok: true };
       await reloadSessions();
       return { ok: false, references: r?.references };
@@ -353,7 +382,7 @@ export function useSessions({
       await reloadSessions();
       return { ok: false };
     }
-  }, [dropLocalSessions, reloadSessions]);
+  }, [dropLocalSessions, finishDelete, reloadSessions]);
 
   /** 快速清除某个父会话下的一批已结束子会话：乐观移除提交的直接子会话及其
    *  本地镜像里的后代（与后端级联删除同构）→ 调用批量端点（服务端二次校验
@@ -375,7 +404,7 @@ export function useSessions({
     }
     dropLocalSessions(doomed);
     try {
-      const r = await api.clearSubsessions(parentId, ids);
+      const r = await api.clearSubsessions(parentId, ids).finally(() => finishDelete(doomed));
       if (!r || r.ok !== true) {
         await reloadSessions();
         return { ok: false, cleared: [] as string[], skipped: [] as api.SubsessionSkip[], keptRunning: 0 };
@@ -388,7 +417,7 @@ export function useSessions({
       await reloadSessions();
       return { ok: false, cleared: [] as string[], skipped: [] as api.SubsessionSkip[], keptRunning: 0 };
     }
-  }, [dropLocalSessions, reloadSessions]);
+  }, [dropLocalSessions, finishDelete, reloadSessions]);
 
   const renameSession = useCallback(async (id: string, title: string) => {
     const trimmed = title.trim();
@@ -404,7 +433,7 @@ export function useSessions({
     } catch {
       /* ignore */
     }
-  }, []);
+  }, [setSessions]);
 
   const pinSession = useCallback(async (id: string, pinned: boolean) => {
     setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, pinned } : s)));
@@ -416,7 +445,7 @@ export function useSessions({
     } catch {
       /* ignore — reconcile on next reload */
     }
-  }, []);
+  }, [setSessions]);
 
   // Worker 协议「接活」标注（扇形菜单入口）：乐观写 worker，随后提交后端。
   const setSessionWorker = useCallback(async (id: string, worker: boolean) => {
@@ -429,7 +458,7 @@ export function useSessions({
     } catch {
       /* ignore — reconcile on next reload */
     }
-  }, []);
+  }, [setSessions]);
 
   /** 手动未读标注（2026-11-16，session 行右键/扇形菜单）：置未读 = 服务端
    *  forced_unread + 本地未读投影（markSessionUnread 的 silent notice 收件
@@ -451,7 +480,7 @@ export function useSessions({
         clearSessionUnread(id);
       }
     },
-    [markSessionUnread, clearSessionUnread],
+    [markSessionUnread, clearSessionUnread, setSessions],
   );
 
   /** Session label/icon（session-label-icon-design.md §3.2）：乐观写 + PUT
@@ -470,17 +499,19 @@ export function useSessions({
         /* ignore — reconcile on next reload */
       }
     },
-    [],
+    [setSessions],
   );
 
   const applySessionPatch = useCallback((id: string, patch: Partial<SessionMeta>, expected?: Pick<SessionMeta, "provider" | "model" | "thinking_effort" | "reasoning_mode" | "service_tier">) => {
     setSessions((prev) => prev.map((s) => (
       s.id === id && (!expected || Object.entries(expected).every(([key, value]) => s[key as keyof SessionMeta] === value)) ? { ...s, ...patch } : s
     )));
-  }, []);
+  }, [setSessions]);
 
   return {
     sessions,
+    sync,
+    removed,
     setSessions,
     setSessionTags,
     activeSessionId,
@@ -500,4 +531,18 @@ export function useSessions({
     setSessionWorker,
     applySessionPatch,
   };
+}
+
+function nearestParent(id: string, previous: SessionMeta[], remaining: SessionMeta[]) {
+  const parents = new Map(previous.map(row => [row.id, row.parent_session_id]));
+  const hidden = hiddenSessionIds(remaining);
+  const alive = new Set(remaining.map(row => row.id));
+  while (parents.has(id)) {
+    const parent = parents.get(id);
+    if (!parent) return null;
+    if (alive.has(parent) && !hidden.has(parent)) return parent;
+    parents.delete(id);
+    id = parent;
+  }
+  return null;
 }

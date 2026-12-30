@@ -30,6 +30,45 @@ def settings_port(tmp_path, monkeypatch):
         harness._stop(process, log)
 
 
+@pytest.mark.parametrize("lang,width", [("zh-CN", 390), ("en", 1200)])
+def test_subagent_limit_persists_without_clamping(settings_port, lang, width):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, locale=lang)
+        page.add_init_script(f"localStorage.setItem('ginno.language', '{lang}')")
+        writes = []
+        page.on("request", lambda r: writes.append(r.post_data_json)
+                if r.method == "PATCH" and urlsplit(r.url).path == _SETTINGS else None)
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}")
+        field = page.locator("#subagent-max-concurrent")
+        expect(field).to_have_value("5")
+        expect(field).to_have_attribute("min", "1")
+        expect(field).to_have_attribute("max", "128")
+        expect(page.locator("#subagent-max-concurrent-help")).to_contain_text("1–128")
+        for value in (16, 17, 128):
+            field.fill(str(value))
+            with page.expect_response(lambda r: r.request.method == "PATCH" and urlsplit(r.url).path == _SETTINGS) as saved:
+                if value == 17:
+                    field.blur()
+                else:
+                    field.press("Enter")
+            assert saved.value.ok
+            assert harness._api(settings_port, "GET", _SETTINGS)["subagent"]["max_concurrent"] == value
+            page.reload()
+            expect(field).to_have_value(str(value))
+        for bad in ("0", "129", "1.5"):
+            field.fill(bad)
+            field.press("Enter")
+            expect(field).to_have_attribute("aria-invalid", "true")
+            expect(page.locator("#subagent-max-concurrent-validation")).to_contain_text("128")
+        page.reload()
+        expect(field).to_have_value("128")
+        assert writes == [{"subagent_max_concurrent": n} for n in (16, 17, 128)]
+        browser.close()
+
+
 def test_general_settings_save_only_changes_and_retry_in_place(settings_port):
     from playwright.sync_api import expect, sync_playwright
 

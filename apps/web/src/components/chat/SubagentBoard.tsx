@@ -12,6 +12,7 @@
 // * 转录流里的 subagent_spawn 卡片随之停渲染（结果卡/简报卡保留，职责不同）。
 // 三档分节 + 鸭子状态点沿用组卡收纳方案（运行中/失败默认展开，成功默认收起）。
 
+import { openWaitingChild } from "@/components/shell/taskNavigation";
 import { useLayoutEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -134,7 +135,8 @@ export function SubagentBoard({ sessionId, reveal }: { sessionId: string; reveal
                       return (
                         <div key={c.id}>
                           <button
-                            onClick={() => openChild(c.id)}
+                            data-task-child={c.id}
+                            onClick={() => status === "waiting" ? openWaitingChild(c.id) : openChild(c.id)}
                             className={`flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-card2/40 ${
                               active ? "" : "opacity-60"
                             }`}

@@ -8,7 +8,7 @@
   parent checkpoint messages + the standalone brief at the top; meta.subagent
   mode = "fork"; a fork child refuses fork=true; depth rules unchanged;
 * concurrency setting (contract 3): subagent.max_concurrent read dynamically
-  (settings write takes effect), GINNO_SUBAGENT_MAX overrides, clamped 1-16,
+  (settings write takes effect), GINNO_SUBAGENT_MAX overrides, clamped 1-128,
   and the cap replaces the P1 module constant in spawn + plan validation;
 * soft warnings (contract 4): 80%-of-cap concurrency notice and the 500k
   cumulative subagent usage notice, each exactly once per session, Chinese
@@ -416,8 +416,8 @@ def test_max_concurrent_default_and_settings(isolated_home, monkeypatch):
     assert sched.max_concurrent() == 3  # dynamic: no restart needed
     p.write_text(json.dumps({"subagent": {"max_concurrent": 0}}), encoding="utf-8")
     assert sched.max_concurrent() == 1  # clamped
-    p.write_text(json.dumps({"subagent": {"max_concurrent": 99}}), encoding="utf-8")
-    assert sched.max_concurrent() == 16  # clamped
+    p.write_text(json.dumps({"subagent": {"max_concurrent": 129}}), encoding="utf-8")
+    assert sched.max_concurrent() == 128  # clamped
     p.write_text("{not json", encoding="utf-8")
     assert sched.max_concurrent() == 5  # unreadable settings → default
 
@@ -430,8 +430,9 @@ def test_max_concurrent_env_overrides_everything(isolated_home, monkeypatch):
     assert sched.max_concurrent() == 9
     monkeypatch.setenv("GINNO_SUBAGENT_MAX", "not-a-number")
     assert sched.max_concurrent() == 3  # bad env falls back to settings
-    monkeypatch.setenv("GINNO_SUBAGENT_MAX", "200")
-    assert sched.max_concurrent() == 16
+    for raw, expected in [("0", 1), ("1", 1), ("16", 16), ("17", 17), ("128", 128), ("129", 128)]:
+        monkeypatch.setenv("GINNO_SUBAGENT_MAX", raw)
+        assert sched.max_concurrent() == expected
 
 
 async def test_spawn_cap_uses_live_setting(isolated_home, parent_session, radio, monkeypatch):
@@ -442,15 +443,22 @@ async def test_spawn_cap_uses_live_setting(isolated_home, parent_session, radio,
     assert "Concurrent subagent cap reached (1)" in res["error"]
 
 
-async def test_plan_validation_uses_live_setting(isolated_home, monkeypatch):
-    monkeypatch.setenv("GINNO_SUBAGENT_MAX", "2")
-    subtasks, err = plan_mod.validate_subtasks(
-        [{"agent_type": "implementer", "goal": f"g{i}", "reason": "r"} for i in range(3)]
-    )
-    assert subtasks is None and "cap (2)" in err
-    subtasks, err = plan_mod.validate_subtasks(
-        [{"agent_type": "implementer", "goal": f"g{i}", "reason": "r"} for i in range(2)]
-    )
+async def test_spawn_rejects_at_maximum_cap(isolated_home, parent_session, radio, monkeypatch):
+    monkeypatch.setenv("GINNO_SUBAGENT_MAX", "128")
+    running = [_sub_meta(f"busy{i}", parent="other", status="running") for i in range(128)]
+    monkeypatch.setattr(sched, "_running_subagent_metas", lambda: running)
+    res = await sched.create_subagent(parent_session, "第 129 个", agent_type="implementer")
+    assert not res["ok"] and res.get("limit")
+    assert "Concurrent subagent cap reached (128)" in res["error"]
+
+
+@pytest.mark.parametrize("cap", [1, 16, 17, 128])
+async def test_plan_validation_uses_live_setting(isolated_home, monkeypatch, cap):
+    monkeypatch.setenv("GINNO_SUBAGENT_MAX", str(cap))
+    tasks = [{"agent_type": "implementer", "goal": f"g{i}", "reason": "r"} for i in range(cap + 1)]
+    subtasks, err = plan_mod.validate_subtasks(tasks)
+    assert subtasks is None and f"cap ({cap})" in err
+    subtasks, err = plan_mod.validate_subtasks(tasks[:-1])
     assert subtasks is not None and err == ""
 
 

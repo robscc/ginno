@@ -39,6 +39,7 @@ export function useComposerSend({
   g,
   session,
   pageRef,
+  diagram,
   trackAppTurn,
   delegatedQuotes = NO_QUOTES,
   clearDelegatedQuotes,
@@ -84,6 +85,7 @@ export function useComposerSend({
   g: ReturnType<typeof useGinno>;
   session: SessionMeta | null;
   pageRef?: string;
+  diagram?: ReturnType<typeof import("../mcpApps/useDiagramCopy").useDiagramCopy>;
   trackAppTurn?: (turnId: string, replyId?: string) => void;
   delegatedQuotes?: readonly DelegatedQuote[];
   clearDelegatedQuotes?: () => void;
@@ -134,13 +136,14 @@ export function useComposerSend({
   // comes from the session's already-loaded user messages, so a reload or
   // device switch still recalls the full history). See inputHistory.ts.
   const inputHistoryRef = useRef<Record<string, HistoryState>>({});
+  const checking = useRef<symbol>();
   const queuedSave = useRef<Promise<boolean> | null>(null);
   // P02-02：创建进行中的可见状态（ref 只挡重复提交，不触发渲染）。幂等键的记忆
   // 放在 createKey 模块级（组件重挂载也不丢，见 takeCreateKey）。
   const [creating, setCreating] = useState(false);
-  const latestDraft = useRef({ sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, send });
-  latestDraft.current = { sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, send };
-  useEffect(() => () => { queuedSave.current = null; }, [session?.id]);
+  const latestDraft = useRef({ sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, sendDraft });
+  latestDraft.current = { sid: session?.id, pageRef, input, attachments, fileAttachments, target, delegatedQuotes, sendDraft };
+  useEffect(() => () => { queuedSave.current = null; checking.current = undefined; }, [session?.id, pageRef]);
 
   // Questions have a separate editor. Permissions and proposals retain the
   // original change-of-mind path (steering design §3.4).
@@ -180,6 +183,18 @@ export function useComposerSend({
   }
 
   function send() {
+    sendDraft();
+  }
+
+  // A completed async check can only resume the unchanged draft in this session.
+  function resumeDraft(sid: string, verified = false) {
+    const draft = latestDraft.current;
+    if (draft.sid === sid && curSessionIdRef.current === sid && draft.input === input && draft.pageRef === pageRef
+        && draft.attachments === attachments && draft.fileAttachments === fileAttachments
+        && draft.target === target && draft.delegatedQuotes === delegatedQuotes) draft.sendDraft(verified);
+  }
+
+  function sendDraft(verified = false) {
     // 显示形态 → 协议 token 还原（mention 选中后输入框存的是 emoji+名）。
     const text = materializeMentions(input.trim(), mentionDisplayMap);
     const readyFiles = fileAttachments.filter((f) => !f.uploading);
@@ -265,14 +280,24 @@ export function useComposerSend({
       void saving.then((saved) => {
         if (queuedSave.current !== saving) return;
         queuedSave.current = null;
-        const draft = latestDraft.current;
-        if (saved && draft.sid === sid && curSessionIdRef.current === sid && draft.input === input && draft.pageRef === pageRef
-            && draft.attachments === attachments && draft.fileAttachments === fileAttachments
-            && draft.target === target && draft.delegatedQuotes === delegatedQuotes) {
-          draft.send();
-        }
+        if (saved) resumeDraft(sid);
       });
       return;
+    }
+    if (diagram && !text.startsWith("/")) {
+      if (diagram.blocked || !pageRef) return;
+      if (!verified) {
+        if (checking.current) return;
+        const token = checking.current = Symbol();
+        void diagram.check().then(file => {
+          if (checking.current !== token) return;
+          checking.current = undefined;
+          if (!file) return;
+          if (file.mtime !== diagram.file?.mtime) return showComposerHint(tc("mcpApp.copyChanged"));
+          resumeDraft(sid, true);
+        });
+        return;
+      }
     }
     onSubmit();
     // attemptSend appends the local turn synchronously, even when delivery fails.

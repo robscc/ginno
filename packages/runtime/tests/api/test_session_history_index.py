@@ -606,3 +606,28 @@ def test_recovery_stale_v2_index_after_archived_rewind(client, patch_build_model
     assert history_index._store_meta_only("default", sid, stale)
     assert _ids(_history(client, sid, turns=1)["messages"])[0] == "u-0"
     assert history_index._load_meta("default", sid)["checkpoint_id"] == first
+
+
+def test_bundle_anchor_rebuilds_old_image_rows(client, patch_build_model, tmp_path, monkeypatch):
+    from ginno_runtime import history_index, history_index_db
+    from ginno_runtime.files import images
+
+    sid = _session(client, patch_build_model, tmp_path)
+    icon = tmp_path / 'Ginno.app/Contents/Resources/resources/runtime/_internal/extension_src/icons/128.png'
+    icon.parent.mkdir(parents=True)
+    icon.write_bytes(b'icon')
+    chart = tmp_path / 'dist/ginno-runtime/_internal/figures/128.png'
+    chart.parent.mkdir(parents=True)
+    chart.write_bytes(b'chart')
+    _save(sid, [HumanMessage(content='build'), AIMessage(content='done', additional_kwargs={
+        'ginno_images': [str(icon), str(chart)],
+    })])
+    with monkeypatch.context() as old:
+        old.setattr(history_index, 'FORMAT', 3)
+        old.setattr(history_index_db, 'FORMAT', 3)
+        old.setattr(images, 'is_bundled_image', lambda _: False)
+        blocks = _history(client, sid, turns=1)['messages'][-1]['blocks']
+        assert len([b for b in blocks if b['kind'] == 'image']) == 2
+    history_index_db._cache_drop('default', sid)
+    blocks = _history(client, sid, turns=1)['messages'][-1]['blocks']
+    assert len([b for b in blocks if b['kind'] == 'image']) == 1

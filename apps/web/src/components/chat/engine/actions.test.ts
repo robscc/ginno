@@ -14,7 +14,7 @@ vi.mock("@/lib/runtime", () => ({
   subagentPlanConfirmFrame: vi.fn(),
 }));
 
-import { retryFromCheckpoint } from "./actions";
+import { editResend, retryFromCheckpoint } from "./actions";
 import type { EngineCtx } from "./ctx";
 import type { ChatMsg } from "../streamCore";
 
@@ -40,6 +40,27 @@ function mkCtx(card: ChatMsg, sock: unknown = undefined) {
   };
   return ctx as unknown as EngineCtx;
 }
+
+describe("editResend deferred focus", () => {
+  it.each(["selected", "edited", "switched", "unchanged"])("respects a newer composer action: %s", mode => {
+    const ctx = mkCtx({ ...mkCard(), role: "user", status: "failed" });
+    let next!: () => void;
+    vi.stubGlobal("requestAnimationFrame", (fn: () => void) => { next = fn; });
+    const el = { value: "hi", focus: vi.fn(), setSelectionRange: vi.fn(),
+      ownerDocument: { activeElement: null as unknown } };
+    Object.assign(ctx, {
+      textareaRef: { current: el }, mentionsRef: { current: {} }, setInput: vi.fn(),
+      setAttachments: vi.fn(), setFileAttachments: vi.fn(), setTarget: vi.fn(), recomputeMenu: vi.fn(),
+    });
+    editResend(ctx, "card1");
+    if (mode === "selected") el.ownerDocument.activeElement = el;
+    if (mode === "edited") el.value = "draft";
+    if (mode === "switched") ctx.curSessionIdRef.current = "other";
+    next();
+    if (mode === "unchanged") expect(el.setSelectionRange).toHaveBeenCalledWith(2, 2);
+    else expect(el.setSelectionRange).not.toHaveBeenCalled();
+  });
+});
 
 const OPEN = 1;
 

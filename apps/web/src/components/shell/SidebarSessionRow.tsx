@@ -1,5 +1,6 @@
 "use client";
 
+import { openWaitingChild } from "@/components/shell/taskNavigation";
 import { useTranslations } from "next-intl";
 import { BotOff, Check, ChevronDown, CircleAlert, Hourglass, ListX, Square, SquareMinus, Trash2 } from "lucide-react";
 import { memo, useId, useState } from "react";
@@ -238,7 +239,10 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
   const expanded = treeCollapsed[s.id] === undefined
     ? !doneOnly || childRows.length === 1 || childRows.some(isCurrent) || selectMode || !!subGroupFold[`${s.id}:done`]
     : !treeCollapsed[s.id];
-  const summary = doneOnly ? `${subStatusLabel("done")} · ${childRows.length}`
+  const needsInput = (row: SessionMeta) => ["user_question", "permission_request", "ask_user"].includes(waitingMap?.[row.id] ?? "");
+  const pending = childRows.filter(needsInput).length;
+  const taskHint = needsInput(s) ? t("session.needsInput") : taskStatus === "waiting" ? t("session.waitKids") : "";
+  const summary = pending ? `${t("session.needsInput")} · ${pending}` : doneOnly ? `${subStatusLabel("done")} · ${childRows.length}`
     : activeKids ? t("session.activeKids", { count: activeKids }) : "";
   const toggleLabel = [expanded ? t("session.collapse") : t("session.expand"), summary].filter(Boolean).join(" · ");
   const openChild = () => {
@@ -247,6 +251,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
       onToggleSelect(s.id);
       return;
     }
+    if (isTask && taskStatus === "waiting") return openWaitingChild(s.id);
     onSelectSession(s.id);
   };
   // 递归子会话行：除 s/depth/childRows/dimmed 外沿用本行的全部上下文。
@@ -351,7 +356,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
               )}
               {isTask ? (
                 <span className={`shrink-0 self-start pt-1 ${taskColor}`}
-                  title={t("session.statusPrefix", { status: subStatusLabel(taskStatus) })}>
+                  title={t("session.statusPrefix", { status: taskHint || subStatusLabel(taskStatus) })}>
                   <StatusIcon aria-hidden className="h-3 w-3" />
                   <span className="sr-only">{subStatusLabel(taskStatus)}</span>
                 </span>
@@ -371,6 +376,7 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                 <span className="min-w-0 flex-1">
                   <SessionTitle title={taskTitle} task />
                   <span className={`${styles.details} flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted`}>
+                    {taskHint && <span className="truncate text-yellow" title={taskHint}>{taskHint}</span>}
                     {s.subagent?.mode === "fork" && (
                       <span className="truncate text-violet" title={subT("forkTitle")}>{subT("forkBadge")}</span>
                     )}
@@ -479,7 +485,8 @@ export function SidebarSessionRow(props: SidebarSessionRowProps) {
                   className="flex min-h-7 min-w-7 items-center justify-center gap-1 rounded px-1 text-xs tabular-nums text-muted hover:bg-card2 hover:text-txt focus-visible:ring-2 focus-visible:ring-violet"
                 >
                   {!expanded && childRows.some(isUnread) && unreadDot}
-                  {doneOnly ? <><Check aria-hidden className="h-3 w-3" />{childRows.length}</>
+                  {pending ? <><CircleAlert aria-hidden className="h-3 w-3 text-yellow" />{pending}</>
+                    : doneOnly ? <><Check aria-hidden className="h-3 w-3" />{childRows.length}</>
                     : activeKids > 0 && <><RunningPlayIcon className="h-3 w-3" />{activeKids}</>}
                   <ChevronDown
                     className={`h-3.5 w-3.5 transition-transform ${expanded ? "" : "-rotate-90"}`}

@@ -17,7 +17,7 @@ const SRC = readFileSync(
 );
 
 describe("ConfirmModal 对外 API 兼容（现有 20 处调用零改动）", () => {
-  it("props 签名保持 title/message/confirmLabel/onConfirm/onCancel", () => {
+  it("保留原有 props，允许选择草稿去向时指定取消文案", () => {
     const m = SRC.match(/export function ConfirmModal\(\{([\s\S]*?)\}: \{/);
     expect(m, "未找到 ConfirmModal 函数签名").toBeTruthy();
     const props = [...m![1].matchAll(/\b(\w+),/g)].map((x) => x[1]);
@@ -25,6 +25,7 @@ describe("ConfirmModal 对外 API 兼容（现有 20 处调用零改动）", () 
       "title",
       "message",
       "confirmLabel",
+      "cancelLabel",
       "onConfirm",
       "onCancel",
     ]);
@@ -32,7 +33,8 @@ describe("ConfirmModal 对外 API 兼容（现有 20 处调用零改动）", () 
 
   it("确认键默认仍取 ui.common.delete，取消键仍取 ui.common.cancel", () => {
     expect(SRC).toContain('t("common.delete")');
-    expect(SRC).toContain('t("common.cancel")');
+    expect(SRC).toContain("cancelLabel?: string");
+    expect(SRC).toContain('cancelLabel ?? t("common.cancel")');
   });
 
   it("覆盖层 mousedown 关闭 + 面板内 stopPropagation 的既有行为不变", () => {

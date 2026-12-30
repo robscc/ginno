@@ -1,5 +1,7 @@
 "use client";
 
+import { TaskReturnSource } from "./taskNavigation";
+import { captureReading, TaskReturn, useTaskReturn } from "./taskReturn";
 import Link from "next/link";
 import { Focus, PanelLeft, PanelRight } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -279,24 +281,6 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     setActiveSessionForNav(sid);
     if (window.location.pathname !== "/") router.push("/");
   }, [setActiveSessionForNav, router]);
-  useEffect(() => {
-    function onOpenSession(event: Event) {
-      const { id, messageId, fromTasks, waiting } = (event as CustomEvent<{
-        id: string; messageId?: string; fromTasks?: boolean; waiting?: boolean;
-      }>).detail;
-      if (fromTasks) {
-        // Only dismiss an overlay. Keep the desktop split and the user's tab preference.
-        setDrawerOpen(false);
-        setDetailsExpanded(false);
-        sessionWorkOrigin.current = null;
-        setSessionWorkTarget(null);
-      }
-      openSession(id, messageId, false, !!waiting);
-    }
-    window.addEventListener("ginno:open-session", onOpenSession);
-    return () => window.removeEventListener("ginno:open-session", onOpenSession);
-  }, [openSession]);
-
   const { setDraftAgentId, closeAgentHome, openAgentDraft: startDraft, openAgentHome: showAgentHome } = g;
   const goHome = useCallback(() => {
     // 全局新建/⌘N 以用户默认人为预选（P02）；入口指定的草稿人只在组名/＋进入时设置。
@@ -331,6 +315,14 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
   const {
     connectorDot, runningIds, compactingIds, blockedGoalIds, waitingMap, activityStatus, scheduleDot, scheduleRunning, scheduleUnseen,
   } = useShellActivity(g, router, pathname, openSession);
+  // A sidecar restart need not trigger a browser online event.
+  const lastActivity = useRef(activityStatus);
+  useEffect(() => {
+    if (lastActivity.current === "stale" && activityStatus === "ready" && g.sessionSync === "failed") {
+      void reloadSessions();
+    }
+    lastActivity.current = activityStatus;
+  }, [activityStatus, g.sessionSync, reloadSessions]);
 
   const onWorkspace = pathname === "/";
   // 窄屏的面板切换（会话 / 聊天 / 详情）在团队空间同样提供（P01-01：两个入口
@@ -366,6 +358,34 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sidebarSpace, narrowPane, onWorkspace, onTeamSpace, showSidebar, single]);
   const showRight = !focused && (single ? narrowPane === "details" : expanded || (drawer ? drawerOpen : g.rightPanelOpen));
+  const { origin, remember, restore } = useTaskReturn(g.activeSessionId);
+  useEffect(() => {
+    function onOpenSession(event: Event) {
+      const { id, messageId, fromTasks, waiting } = (event as CustomEvent<{
+        id: string; messageId?: string; fromTasks?: boolean; waiting?: boolean;
+      }>).detail;
+      if (fromTasks && waiting && session && session.id !== id && onWorkspace) {
+        remember({
+          source: session.id, project: session.project_slug ?? "default", title: session.title, target: id,
+          agentFilter, sessionsPane: single && narrowPane === "sessions", tab: g.rightTab,
+          open: g.rightPanelOpen, details: showRight, expanded, collapsed: sidebarCollapsed,
+          filter: sidebarFilter, anchor: captureReading(session.id), previous: origin,
+          trigger: document.activeElement instanceof HTMLButtonElement ? document.activeElement : null,
+        });
+      }
+      if (fromTasks) {
+        // Only dismiss an overlay. Keep the desktop split and the user's tab preference.
+        setDrawerOpen(false);
+        setDetailsExpanded(false);
+        sessionWorkOrigin.current = null;
+        setSessionWorkTarget(null);
+      }
+      openSession(id, messageId, false, !!waiting);
+    }
+    window.addEventListener("ginno:open-session", onOpenSession);
+    return () => window.removeEventListener("ginno:open-session", onOpenSession);
+  }, [openSession, session, onWorkspace, remember, g.rightTab, g.rightPanelOpen, showRight, expanded, sidebarCollapsed, sidebarFilter, origin, agentFilter, single, narrowPane]);
+
   const rightMax = Math.min(layout.rightMax, panelWidthMax(g.rightTab));
   const rightWidth = single || expanded ? layout.viewport
     : Math.min(g.rightPanelWidth, drawer ? layout.viewport - (showSidebar ? layout.left : 0) - 48 : rightMax);
@@ -657,7 +677,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             groupLabel={groupLabel}
             childrenOf={childrenOf}
             renderSessionRow={renderSessionRow}
-            ready={g.ready}
+            ready={g.ready && (sidebarTotal > 0 || !g.sessionSync || g.sessionSync === "idle" || g.sessionSync === "ready")}
             sessionsCount={sidebarTotal}
             visibleCount={visibleSessions.length}
             hasQuery={!!keyword}
@@ -670,6 +690,18 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             {archiveSlot}
           </SidebarSessionList>
         </SidebarHeader>
+
+        {g.sessionSync && g.sessionSync !== "idle" && !onTeamSpace && (
+          <div role="status" data-sidebar-sync={g.sessionSync}
+            className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-3 py-1 text-body text-muted">
+            {t(`session.sync.${g.sessionSync}`)}
+            {g.sessionSync === "failed" && (
+              <button className="ui-action text-violet" onClick={() => void reloadSessions()}>
+                {t("session.sync.retry")}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 批量动作提示 + 多选操作条（P1-4） */}
         <SidebarBulkBar
@@ -751,6 +783,29 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
             <div data-workspace-pane="chat" className={`min-h-0 min-w-0 flex-1 flex-col ${
               g.activeRunId || g.activeScheduleRunId || expanded || (single && narrowPane === "details") ? "hidden" : "flex"
             }`}>
+              {origin && onWorkspace && <TaskReturn entry={origin} key={`task-return-${origin.target}`} onReturn={() => {
+                restore(origin);
+                openSession(origin.source, undefined, true);
+                setSidebarFilter(origin.filter);
+                setAgentFilter(origin.agentFilter);
+                setSidebarCollapsed(origin.collapsed);
+                setFocusMode(false);
+                if (g.rightTab !== origin.tab) g.setRightTab(origin.tab, { manual: true });
+                if (g.rightPanelOpen !== origin.open) g.setRightPanelOpen(origin.open);
+                setDetailsExpanded(origin.expanded && !single);
+                setDrawerOpen(drawer && origin.details);
+                if (single && origin.details) setNarrowPane("details");
+                else if (single && origin.sessionsPane) setNarrowPane("sessions");
+              }} onUnavailable={() => {
+                pushNotice("warn", t("taskReturn.unavailable"), { inbox: false });
+                goHome();
+                setDrawerOpen(false);
+                setDetailsExpanded(false);
+                setFocusMode(false);
+                setSidebarCollapsed(false);
+                if (single) setNarrowPane("sessions");
+                void reloadSessions();
+              }} />}
               {runtimeStale && (
                 <div className="flex items-center gap-2 border-b border-red/40 bg-red/[0.04] px-4 py-2 text-xs">
                   <span className="selectable font-medium text-red">{t("runtimeStale.title")}</span>
@@ -781,6 +836,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 />
               )}
               {session && !delegated.surface.target && <SessionAppTabs key={session.id} />}
+              <TaskReturnSource.Provider value={origin?.source}>
               <div className={`${delegatedStyles.layout} relative flex min-h-0 min-w-0 flex-1`}>
                 <div className={`${delegated.surface.target ? delegatedStyles.covered : ""} flex min-h-0 min-w-0 flex-1`}>
                   <ChatStream
@@ -810,6 +866,7 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 </div>
                 <DelegatedPanel surface={delegated.surface} ownerTitle={session?.title ?? ""} onQuote={delegated.quote} />
               </div>
+              </TaskReturnSource.Provider>
             </div>
             {/* run 视图：workflow 运行的中央回看区（RunSubSessionView 自取数据） */}
             {g.activeRunId && onWorkspace && (

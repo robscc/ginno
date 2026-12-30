@@ -416,7 +416,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
     // Message reducers replace arrays and changed rows, so React can reuse the source.
     const history = historyRef.current.get(sid);
     setTranscript(sid, storeRef.current[sid] ?? EMPTY_MESSAGES,
-      history?.page ? HISTORY_READY : history?.initial ?? HISTORY_LOADING);
+      history?.page ? history.tailStatus ?? HISTORY_READY : history?.initial ?? HISTORY_LOADING);
     const runs = runsBySessionRef.current[sid] ?? EMPTY_RUNS;
     const previous = displayedRunsRef.current;
     // Run handlers replace the list for structural edits, but update activity timestamps in place.
@@ -669,7 +669,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
 
   // 会话历史操作（实现见 ./engine/sessionHistory.ts）。
   const {
-    loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, revalidateVisibleHistory, warmSessionHistory, retryInitialHistory,
+    loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, revalidateVisibleHistory, warmSessionHistory, retryInitialHistory, retryTailHistory,
   } = createSessionHistoryOps({
     ctx, missingSessionsRef, resourcesRef, resources, appendDevSwapResult, dropAbsorbedSteers,
     getCurrentCtx: () => currentCtx.current,
@@ -900,6 +900,6 @@ export function useChatStreamEngine(deps: EngineDeps) {
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
     retryFailed, editResend, dismissFailed, retryError, retryFromCheckpoint,
     sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
-    loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
+    loadHistory, retryInitialHistory, retryTailHistory, hasOlderHistory, historyRevision,
   };
 }

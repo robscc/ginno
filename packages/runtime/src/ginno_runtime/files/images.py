@@ -37,6 +37,20 @@ _MARKER_RE = re.compile(r"<!--ginno-images:(\[.*?\])-->", re.S)
 _SCAN_CAP = 20000
 
 
+# Require both a known bundle root and an exact dependency asset. Plain
+# dist/out/target trees and other images in the same bundle remain eligible.
+_BUNDLED_IMAGE = re.compile(
+    r"(?:^|/)(?:dist/ginno-runtime|apps/desktop/resources/runtime|"
+    r"[^/]+\.app/Contents/Resources/(?:resources/)?runtime)/_internal/"
+    r"(?:docx/templates/default-docx-template/docProps/thumbnail\.jpeg|"
+    r"extension_src/icons/(?:16|32|48|128)\.png)\Z"
+)
+
+
+def is_bundled_image(path: str) -> bool:
+    return bool(_BUNDLED_IMAGE.search(path.replace("\\", "/")))
+
+
 def snapshot_images(base_dir: Path) -> dict[str, int]:
     """Map ``{absolute_path: mtime_ns}`` for every image file under base_dir.
 

@@ -19,7 +19,7 @@ from . import paths
 
 _log = logging.getLogger("ginno.history_index")
 
-FORMAT = 3  # Discard heads indexed after a rewind beyond the tail window.
+FORMAT = 4  # Also rebuild pre-filter rows containing automatically captured build assets.
 _TAIL_SIG_BYTES = 4096
 _META_CACHE_MAX = 32
 _META_CACHE_BYTES_MAX = 8 * 1024 * 1024

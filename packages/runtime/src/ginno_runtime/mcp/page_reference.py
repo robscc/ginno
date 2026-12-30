@@ -2,6 +2,7 @@
 
 import html
 import re
+from pathlib import Path
 
 # The host sends one fixed, versioned element. Read only this grammar, never
 # arbitrary user XML, document types or external entities. See pageReference.ts.
@@ -30,11 +31,28 @@ def parse_page(line: str) -> dict[str, str] | None:
     return attributes
 
 
+def diagram_mtime(entry: dict, session_id: str) -> float | None:
+    """Check the same upload boundary for the composer and model context."""
+    import os
+
+    from .. import paths
+
+    if not session_id or entry.get("session_id") != session_id or entry.get("stale"):
+        return None
+    try:
+        path = Path(entry["path"])
+        uploads = paths.session_uploads_dir(entry["project_slug"], session_id)
+        if (path.suffix.lower() in {".drawio", ".dio"} and not path.is_symlink() and path.is_file()
+                and path.parent.resolve() == uploads.resolve() and os.access(path, os.R_OK)):
+            return path.stat().st_mtime
+    except (OSError, RuntimeError, KeyError):
+        return None
+    return None
+
+
 def local_diagram_note(page: dict, session_id: str) -> str:
     """Resolve only a session upload. A pasted page marker grants no file access."""
-    from pathlib import Path
-
-    from .. import files, jsonx, paths
+    from .. import files, jsonx
 
     missing = ("[Current MCP page] The local diagram is unavailable. Ask the user to reopen the file "
                "in this session. Do not search for other files or guess by name.")
@@ -43,13 +61,9 @@ def local_diagram_note(page: dict, session_id: str) -> str:
     if not session_id or not re.fullmatch(r"[a-f0-9]{10}", file_id) or not re.fullmatch(r"page-[1-9]\d{0,5}", view):
         return missing
     entry = files.get_by_id(file_id)
-    if not entry or entry.get("session_id") != session_id or entry.get("stale"):
+    if not entry or diagram_mtime(entry, session_id) is None:
         return missing
     path = Path(entry["path"])
-    uploads = paths.session_uploads_dir(entry["project_slug"], session_id)
-    if (path.suffix.lower() not in {".drawio", ".dio"} or path.is_symlink() or not path.is_file()
-            or path.parent.resolve() != uploads.resolve()):
-        return missing
     return (
         f"[Current MCP page] Local Draw.io session copy, file ID {file_id}, diagram {view[5:]} (one-based). "
         "Use normal permitted file tools to inspect this exact XML file. Decode compressed diagrams if needed. "

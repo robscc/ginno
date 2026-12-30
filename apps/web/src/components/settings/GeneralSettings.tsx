@@ -13,6 +13,7 @@ import { useLocaleCtx } from "@/i18n/provider";
 import type { LanguageSetting } from "@/i18n/config";
 import { readMermaidPref, writeMermaidPref } from "@/lib/mermaidPrefs";
 import { readThemePreference, setThemePreference, subscribeThemePreference, THEME_OPTIONS } from "@/lib/themeInit";
+import { isPreferenceInteger, subagentConcurrency } from "./numberPreferences";
 import { NumberPreference, PreferenceFeedback, usePreferenceSave, useStoredPreference } from "./PreferenceField";
 import { SettingsCard, SettingsGroup, SettingsRow, SettingsSwitchRow } from "./GeneralSettingsLayout";
 import styles from "./GeneralSettingsLayout.module.css";
@@ -514,7 +515,7 @@ function readRuntimePreferences(settings: Record<string, unknown>): RuntimePrefe
   const rtk = (settings.rtk as { enabled?: unknown })?.enabled;
   const recovery = (settings.devswap as { lastwords?: { mode?: unknown } })?.lastwords?.mode;
   return {
-    concurrency: typeof concurrency === "number" ? concurrency : 5,
+    concurrency: isPreferenceInteger(concurrency, subagentConcurrency) ? concurrency : subagentConcurrency.defaultValue,
     logDays: typeof logDays === "number" ? logDays : 7,
     rtk: rtk !== false,
     toolDisclosure: context?.tool_disclosure === "auto",
@@ -538,9 +539,9 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
       <NumberPreference
         id="subagent-max-concurrent"
         label={t("subLabel")}
-        help={t("subHelp")}
-        min={1}
-        max={16}
+        help={t("subHelp", subagentConcurrency)}
+        min={subagentConcurrency.min}
+        max={subagentConcurrency.max}
         preference={concurrency}
       />
       <NumberPreference

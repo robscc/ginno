@@ -406,6 +406,7 @@ export interface HistoryResult<Role extends string = "user" | "assistant" | "sys
 export type HistoryTarget = { id: string; block: number | null };
 
 export interface HistoryPage {
+  checkpoint?: string;
   mode: "replace" | "prepend" | "refresh" | "locate";
   tail: string | null;
   before: string | null;
@@ -431,17 +432,25 @@ export function getSessionHistoryIndex(id: string, revision?: string, signal?: A
   );
 }
 
-export function getSessionHistoryPage(
+export async function getSessionHistoryPage(
   id: string,
   options: Partial<Record<"before" | "refresh" | "coverage" | "revision" | "target", string | null>>,
   signal?: AbortSignal,
 ) {
   const query = new URLSearchParams({ turns: "40" });
   for (const [name, value] of Object.entries(options)) if (value) query.set(name, value);
-  return jsonStrict<HistoryResult & { page: HistoryPage }>(
-    `${BASE}/sessions/${encodeURIComponent(id)}/history?${query}`,
-    { signal, cache: "no-store" },
-  );
+  // The transport version is independent of the logical page revision. Log
+  // rotation can change the former while leaving the JSON exactly the same.
+  const response = await fetch(`${BASE}/sessions/${encodeURIComponent(id)}/history?${query}`, {
+    signal, cache: "no-store", headers: { "X-Ginno-Language": currentLocale() },
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error(`History HTTP ${response.status}`), { ginnoStatus: response.status });
+  }
+  const result = await response.json() as HistoryResult & { page: HistoryPage };
+  const checkpoint = response.headers.get("X-Ginno-Checkpoint");
+  if (checkpoint && result?.page && typeof result.page === "object") result.page.checkpoint = checkpoint;
+  return result;
 }
 
 export interface HistoryToolDetail {

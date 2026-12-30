@@ -121,7 +121,7 @@ interface SessionMeta {
   </ginno_subagent_brief>
   ```
 - persona 默认继承父 session 的 agent_id；subagent 类型注册表（V2）可指定不同 persona/工具白名单。
-- **并发硬上限 5**（`settings` 可调）：超限时 spawn 工具返回 `[error] 并发 subagent 已达上限，勿立即重试`，并附当前在跑清单（模仿 Claude Code 的明确不重试提示）。
+- **并发上限默认 5，设置范围 1–128。** 同一运行时内各项目和父会话共享额度，只统计运行中的子代理。有效的环境变量 `GINNO_SUBAGENT_MAX` 优先。调整上限影响后续调度，不会停止已运行的任务。达到上限后，直接派发会返回上限提示，清单中的待启动项等待下一次调度。单张任务清单仍最多 50 项。
 
 ### 5.4 人类介入（steering 模式）
 
