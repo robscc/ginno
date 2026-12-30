@@ -107,6 +107,39 @@ export async function exportProject(project_slug = "default") {
   });
 }
 
+export interface SessionRecap {
+  summary: string;
+  next_steps: string[];
+  generated_at: number;
+  trigger: "manual" | "auto";
+  covered_turn_ids?: string[];
+  last_turn_id?: string;
+  model?: string;
+}
+
+export interface SessionRecapResult {
+  ok: boolean;
+  outcome: string;
+  recap: SessionRecap | null;
+  cached?: boolean;
+}
+
+/** Session recap (docs: session recap card): cached read, no model call. */
+export async function getSessionRecap(session_id: string) {
+  return json<{ ok: boolean; recap: SessionRecap | null }>(
+    `${BASE}/sessions/${encodeURIComponent(session_id)}/recap`,
+  );
+}
+
+/** Generate (or reuse the cached) recap. Auto triggers are cached server-side. */
+export async function generateSessionRecap(session_id: string, trigger: "manual" | "auto" = "manual") {
+  return json<SessionRecapResult>(`${BASE}/sessions/${encodeURIComponent(session_id)}/recap`, {
+    method: "POST",
+    headers: H,
+    body: JSON.stringify({ trigger }),
+  });
+}
+
 export interface SessionSuggestion {
   id: string;
   severity: "high" | "medium" | "low";

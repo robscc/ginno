@@ -1,0 +1,123 @@
+"use client";
+
+// SessionRecapCard — expandable "where were we" recap above the composer.
+// Presentational: state/triggers live in useSessionRecap (ChatStream).
+// Follows the Ginno chat tokens (card / line / muted / violet accent).
+
+import { BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
+import { useTranslations } from "next-intl";
+import type { SessionRecapState } from "./useSessionRecap";
+
+function errorText(tc: ReturnType<typeof useTranslations>, error: string): string {
+  switch (error) {
+    case "model_unavailable":
+      return tc("recap.errorModel");
+    case "insufficient_context":
+      return tc("recap.errorEmpty");
+    case "network":
+      return tc("recap.errorNetwork");
+    default:
+      return tc("recap.errorFailed");
+  }
+}
+
+export function SessionRecapCard({
+  state,
+  onToggle,
+  onDismiss,
+  onGenerate,
+}: {
+  state: SessionRecapState;
+  onToggle: () => void;
+  onDismiss: () => void;
+  onGenerate: () => void;
+}) {
+  const tc = useTranslations("chat");
+  const { recap, loading, error, expanded, dismissedAt } = state;
+  const dismissed = recap ? dismissedAt === recap.generated_at : false;
+  if (!recap && !loading && !error) return null;
+  if (dismissed && !loading && !error) return null;
+
+  let time = "";
+  if (recap) {
+    const date = new Date(recap.generated_at * 1000);
+    time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+
+  return (
+    <div
+      role="region"
+      aria-label={tc("recap.title")}
+      data-testid="session-recap-card"
+      className="mb-2 rounded-lg border border-violet/25 bg-violet/[0.04] text-xs"
+    >
+      <div className="flex items-center gap-1.5 px-2.5 py-1.5">
+        <BookOpen size={14} aria-hidden className="shrink-0 text-violet" />
+        <span className="shrink-0 font-medium text-txt">{tc("recap.title")}</span>
+        {recap && (
+          <span className="min-w-0 flex-1 truncate text-muted" title={recap.summary}>
+            {expanded ? tc("recap.updatedAt", { time }) : recap.summary}
+          </span>
+        )}
+        {loading && (
+          <span className="flex min-w-0 flex-1 items-center gap-1 text-muted" role="status">
+            <Loader2 size={12} aria-hidden className="animate-spin" />
+            <span className="truncate">{tc("recap.loading")}</span>
+          </span>
+        )}
+        {!recap && !loading && error && (
+          <span className="min-w-0 flex-1 truncate text-muted">{errorText(tc, error)}</span>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          {!recap && !loading && (
+            <button
+              type="button"
+              onClick={onGenerate}
+              title={tc("recap.retry")}
+              aria-label={tc("recap.retry")}
+              className="rounded p-1 text-muted hover:bg-violet/10 hover:text-violet"
+            >
+              <RefreshCw size={13} aria-hidden />
+            </button>
+          )}
+          {recap && (
+            <button
+              type="button"
+              onClick={onToggle}
+              aria-expanded={expanded}
+              title={tc(expanded ? "recap.collapse" : "recap.expand")}
+              aria-label={tc(expanded ? "recap.collapse" : "recap.expand")}
+              className="rounded p-1 text-muted hover:bg-violet/10 hover:text-violet"
+            >
+              {expanded ? <ChevronUp size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onDismiss}
+            title={tc("recap.dismiss")}
+            aria-label={tc("recap.dismiss")}
+            className="rounded p-1 text-faint hover:bg-violet/10 hover:text-txt"
+          >
+            <X size={13} aria-hidden />
+          </button>
+        </div>
+      </div>
+      {recap && expanded && (
+        <div className="border-t border-violet/15 px-2.5 py-2 text-[12px] text-txt">
+          <p className="whitespace-pre-wrap leading-relaxed">{recap.summary}</p>
+          {recap.next_steps.length > 0 && (
+            <div className="mt-1.5">
+              <div className="mb-0.5 text-[11px] font-medium text-muted">{tc("recap.nextSteps")}</div>
+              <ol className="list-decimal space-y-0.5 pl-4">
+                {recap.next_steps.map((step, index) => (
+                  <li key={index} className="leading-relaxed">{step}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1611,6 +1611,22 @@
     },
     "correction": {
       "message": "[Course-correct] Regarding this subtask's goal \"{goal}\", its results have the following problems:"
+    },
+    "recap": {
+      "title": "Session recap",
+      "expand": "Expand recap",
+      "collapse": "Collapse recap",
+      "dismiss": "Dismiss recap",
+      "loading": "Recapping this session…",
+      "updatedAt": "Updated {time}",
+      "nextSteps": "Suggested next steps",
+      "retry": "Regenerate recap",
+      "entryTitle": "Generate a session recap (/recap)",
+      "entryAria": "Generate session recap",
+      "errorModel": "No model is available for this session, so no recap was generated",
+      "errorEmpty": "There is not enough conversation to recap yet",
+      "errorNetwork": "Network error: could not fetch the recap",
+      "errorFailed": "Recap generation failed — try again later"
     }
   }
 }
