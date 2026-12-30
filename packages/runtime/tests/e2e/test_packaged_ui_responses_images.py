@@ -344,7 +344,12 @@ def test_desktop_chat_image_save_selected_directory_and_conflicts(tmp_path, monk
             page.on("request", lambda req: legacy.append(req.url) if "save-to-downloads" in req.url else None)
             url = f"http://127.0.0.1:{port}/"
             page.goto(url)
-            page.locator(".nav-item.group", has_text=title).click()
+            with page.expect_response(lambda res: "/history?turns=" in res.url and res.ok) as first_history:
+                page.locator(".nav-item.group", has_text=title).click()
+            first_history.value.finished()
+            history_path = first_history.value.url.split("?")[0]
+            held = []
+            page.route(history_path + "?turns=*", lambda route: held.append(route), times=1)
             composer = page.locator("textarea").first
             composer.fill(PROMPT)
             composer.press("Enter")
@@ -371,6 +376,23 @@ def test_desktop_chat_image_save_selected_directory_and_conflicts(tmp_path, monk
             page.evaluate("window.imageSaveOldShell = false")
 
             thumb.press("Shift+F10")
+            expect(save_image).to_be_focused()
+            # Reconcile the live gallery while the keyboard menu is open. The
+            # checkpoint moves generated images after the answer's prose.
+            active = page.locator("[data-msg-id]").filter(has=image)
+            live_id = active.get_attribute("data-msg-id")
+            src = image.get_attribute("src")
+            if not held:
+                page.evaluate("window.dispatchEvent(new Event('focus'))")
+                for _ in range(100):
+                    if held:
+                        break
+                    page.wait_for_timeout(50)
+            assert held, "no history reconciliation observed"
+            held[0].continue_()
+            expect(active).not_to_have_attribute("data-msg-id", live_id)
+            expect(image).to_have_attribute("src", src)
+            expect(save_image).to_be_focused()
             save_image.click()
             expect(folder).to_contain_text("/fixture/Pictures")
             folder.click()
