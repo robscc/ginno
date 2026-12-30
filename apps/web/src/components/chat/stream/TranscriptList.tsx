@@ -5,7 +5,7 @@
 // 错误卡与 assistant 气泡的整段 map。委派卡折叠、handoff 分隔与「最后一条
 // 可重试」判定也随渲染段搬到这里（同一 render 期计算，行为不变）。
 
-import { Fragment, memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type ComponentProps, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { HistoryTarget } from "@/lib/api/sessions";
 import type { MutableRefObject, RefObject } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
@@ -40,6 +40,7 @@ import {
 import { recoveryGroups } from "./recoveryGroups";
 import type { ChatMsg } from "../streamCore";
 import { transcriptRowKeys } from "@/lib/sessionFind";
+import { transcriptRenderKeys } from "./transcriptReading";
 import type { DelegatedSnapshot } from "@/lib/api/delegatedChat";
 import type { SessionGuidance } from "../delegated/DelegatedGuideDialog";
 import { DelegatedMessageActions } from "../delegated/DelegatedMessageActions";
@@ -199,6 +200,7 @@ export function TranscriptList({
   const sendText = sendSessionText ? send : undefined;
   const { folded, rowKeys } = projection;
   const rows = folded.rows;
+  const renderKeys = useMemo(() => transcriptRenderKeys(messages, rowKeys, sid), [messages, rowKeys, sid]);
   const onInspectProcess = useCallback(() => {
     if (stickRef) stickRef.current = false;
   }, [stickRef]);
@@ -332,7 +334,7 @@ export function TranscriptList({
         const joined = group.length > 1;
         const segments = group.map(({ index: rowIndex, echo, receipt }, position) => {
           const m = rows[rowIndex];
-          return <TranscriptRow key={rowKeys[rowIndex]} m={m} rowKey={rowKeys[rowIndex]}
+          return <TranscriptRow key={renderKeys[rowIndex]} m={m} rowKey={rowKeys[rowIndex]}
             joined={joined} resumed={position > 0} receipt={receipt} handoff={handoffBefore[rowIndex]}
             echo={echo === undefined ? undefined : rows[echo]} echoKey={echo === undefined ? undefined : rowKeys[echo]}
             agent={agentById(m.agentId)} sessionId={sid} subagent={session?.type === "subagent" ? session : undefined}
@@ -346,7 +348,7 @@ export function TranscriptList({
             userId={userIdByTurn.get(m.turnId ?? "")} />;
         });
         return joined ? (
-          <div key={rowKeys[group[0].index]} data-message-bubble="assistant" data-recovery-group
+          <div key={renderKeys[group[0].index]} data-message-bubble="assistant" data-recovery-group
             className="min-w-0 rounded-xl border border-line bg-card px-3.5 py-2.5">
             {segments}
           </div>
@@ -690,7 +692,7 @@ const TranscriptRow = memo(function TranscriptRow({
       />
     </div>
   ) : (
-    <Fragment key={rowKey}>
+    <>
       {handoff && (
         <HandoffDivider agent={agent} agentName={m.agentName} />
       )}
@@ -751,6 +753,6 @@ const TranscriptRow = memo(function TranscriptRow({
       )}
       {m.id !== liveId && delegationActions && <DelegatedMessageActions {...delegationActions} message={m} />}
       </div>
-    </Fragment>
+    </>
   );
 });
