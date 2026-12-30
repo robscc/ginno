@@ -11,12 +11,17 @@ import { type Attachment, type FileAttachment } from "../streamCore";
 export function ComposerAttachmentRows({
   attachments,
   fileAttachments,
+  selectedImageIndex = null,
+  selectedFileIndex = null,
   uploadingLabel,
   onRemoveImage,
   onRemoveFile,
 }: {
   attachments: Attachment[];
   fileAttachments: FileAttachment[];
+  /** 空输入 Backspace 第一下选中的附件下标（色块垫在背后，第二下才删）。 */
+  selectedImageIndex?: number | null;
+  selectedFileIndex?: number | null;
   /** 上传中芯片的说明文案（会话内即时上传 vs 首页随首条消息上传）。 */
   uploadingLabel: string;
   onRemoveImage: (i: number) => void;
@@ -27,13 +32,28 @@ export function ComposerAttachmentRows({
     <>
       {attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2">
-          {attachments.map((a, i) => (
-            <div key={i} className="group relative">
+          {attachments.map((a, i) => {
+            const selected = selectedImageIndex === i;
+            return (
+            <div
+              key={i}
+              className="group relative"
+              data-attachment-selected={selected ? "true" : undefined}
+            >
+              {selected && (
+                <span
+                  aria-hidden="true"
+                  data-testid="attachment-selected-block"
+                  className="pointer-events-none absolute -inset-1.5 rounded-xl bg-violet/30"
+                />
+              )}
               <img
                 src={a.preview}
                 alt={a.name}
                 title={a.name}
-                className="h-14 w-14 rounded-lg border border-line object-cover"
+                className={`relative h-14 w-14 rounded-lg border object-cover ${
+                  selected ? "border-violet ring-2 ring-violet/70" : "border-line"
+                }`}
               />
               <button
                 onClick={() => onRemoveImage(i)}
@@ -43,15 +63,21 @@ export function ComposerAttachmentRows({
                 <X className="h-3 w-3" />
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
       {fileAttachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2">
-          {fileAttachments.map((f, i) => (
+          {fileAttachments.map((f, i) => {
+            const selected = selectedFileIndex === i;
+            return (
             <div
               key={f.id}
-              className="group relative flex items-center gap-1.5 rounded-lg border border-line bg-card2 px-2.5 py-1.5 text-xs text-txt"
+              data-attachment-selected={selected ? "true" : undefined}
+              className={`group relative flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs text-txt ${
+                selected ? "border-violet bg-violet/25 ring-2 ring-violet/60" : "border-line bg-card2"
+              }`}
             >
               <span>
                 <FileTypeIcon name={f.name} kind={f.kind} className="h-3.5 w-3.5" />
@@ -70,7 +96,8 @@ export function ComposerAttachmentRows({
                 <X className="h-3 w-3" />
               </button>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </>
