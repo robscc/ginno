@@ -42,6 +42,25 @@ def test_task_event_receipt_starts_new_bubble():
     assert all(b.get("kind") != "task_event" for b in bubbles[0]["blocks"])
 
 
+def test_autonomous_goal_has_own_turn_id_and_page_boundary():
+    from ginno_runtime.api.messages_ui import starts_ui_turn
+    from ginno_runtime.goals.templates import render_continuation, render_objective_updated
+
+    goal = {"objective": "Review the report"}
+    update = HumanMessage(id="edit", content=render_objective_updated(goal))
+    trigger = HumanMessage(id="keep_1", content=render_continuation(goal),
+                           response_metadata={"ginno_original_turn_id": "goal-turn"})
+    starts = set()
+    ui = _messages_to_ui([
+        HumanMessage(id="earlier", content="hello"), AIMessage(id="a0", content="same"),
+        update, trigger, AIMessage(id="a1", content="same"),
+        HumanMessage(id="later", content="more"), AIMessage(id="a2", content="same"),
+    ], None, turn_starts=starts)
+    assert [row.get("turnId") for row in _bubbles(ui)] == [None, "goal-turn", None]
+    assert starts_ui_turn(trigger) and not starts_ui_turn(update)
+    assert starts == {0, 3, 5}
+
+
 def test_mid_turn_task_receipt_preserves_order_and_index_boundary():
     from ginno_runtime.api.messages_ui import starts_ui_turn
     from ginno_runtime.server_shared import steer_messages

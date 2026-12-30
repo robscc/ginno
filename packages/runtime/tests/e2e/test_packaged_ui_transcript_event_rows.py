@@ -273,7 +273,22 @@ def test_goal_blocked_card_appears_live_and_can_resume(blocked_goal_reason, app,
         goal = goal_store.create_goal("default", sid, objective)
         composer.fill("Check the report again")
         composer.press("Enter")
-    expect(page.get_by_text("The goal is waiting for the report.", exact=True)).to_be_visible()
+    reply = page.get_by_text("The goal is waiting for the report.", exact=True)
+    expect(reply).to_be_visible()
+    if autonomous:
+        # Force the live → checkpoint handoff even on fast machines. Matching by
+        # the goal turn ID must retire the temporary row, not append a second one.
+        history_url = f"/api/sessions/{sid}/history?"
+        with page.expect_response(lambda r: history_url in r.url and r.ok, timeout=10_000) as read:
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        rows = read.value.json()["messages"]
+        answer = next(row for row in rows if row["role"] == "assistant" and any(
+            block.get("text") == "The goal is waiting for the report." for block in row["blocks"]
+        ))
+        expect(page.locator(f'[data-msg-id="{answer["id"]}"]').get_by_text(
+            "The goal is waiting for the report.", exact=True,
+        )).to_be_visible()
+        expect(reply).to_have_count(1)
     saved = harness._api(port, "GET", path)["goal"]
     assert saved["status"] == "blocked"
 

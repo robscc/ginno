@@ -112,6 +112,14 @@ Do not call goal_update unless the updated goal is actually complete."""
     return f"{GOAL_CONTEXT_PREFIX}\n{header}\n{_wrap(_KIND_OBJECTIVE_UPDATED, body)}"
 
 
+def is_continuation(content: str) -> bool:
+    """Only the continuation envelope starts its own autonomous turn."""
+    if not content.startswith(GOAL_CONTEXT_PREFIX + "\n"):
+        return False
+    lines = content.split("\n", 3)
+    return len(lines) == 4 and lines[2] == f'<ginno_goal kind="{_KIND_CONTINUATION}">'
+
+
 def context_row_text(content: str) -> str:
     """The short human-facing line for the history context row (first line
     after the prefix); falls back to a generic label."""

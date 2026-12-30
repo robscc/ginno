@@ -410,6 +410,8 @@ jobs:
           tests/e2e/test_packaged_ui_tool_disclosure.py
           tests/e2e/test_packaged_ui_delegated_chat*.py -q
 
+      # Keep the 100-session heap/anchor test on a dedicated browser runner.
+      # Serial execution also preserves pytest-timeout diagnostics on failure.
       - name: Check workspace recovery, task return and delivery (source sidecar)
         if: needs.web.outputs.smoke == 'true'
         working-directory: packages/runtime
@@ -417,7 +419,7 @@ jobs:
           GINNO_E2E_RUNTIME: source
           GINNO_E2E_STRICT: "1"
         run: >-
-          uv run --group test --extra docs pytest -q -n 2
+          uv run --group test --extra docs pytest -q --durations=5
           tests/e2e/test_packaged_ui_sidebar_reconcile.py
           tests/e2e/test_packaged_ui_task_return.py
           tests/e2e/test_packaged_ui_artifact_delivery.py
