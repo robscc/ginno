@@ -1,5 +1,6 @@
 "use client";
 
+import { openWaitingChild } from "@/components/shell/taskNavigation";
 import { createContext, useContext, useId, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight, ClipboardList } from "lucide-react";
@@ -100,6 +101,7 @@ export function SubagentSpawnCard({
       override.open(block.sessionId);
       return;
     }
+    if (status === "waiting") return openWaitingChild(block.sessionId);
     // 与通知点击同一条路径：切会话 + 落到最新消息。
     g.setActiveSession(block.sessionId);
     if (window.location.pathname !== "/") router.push("/");

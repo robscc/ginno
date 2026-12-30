@@ -286,7 +286,8 @@ def test_sessions_openapi_contract_snapshot() -> None:
     # 单窗口 Computer Use → 40。
     # 清除已结束子会话 POST /api/sessions/{id}/subsessions/clear → 41。
     # 会话回顾 GET /api/sessions/{id}/recap + POST 同名 → 43。
-    assert meta["endpoints"] == 43, f"sessions 端点数漂移: {meta['endpoints']}"
+    # 侧栏索引版本 HEAD /api/sessions → 44。
+    assert meta["endpoints"] == 44, f"sessions 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("sessions", contract, meta)
 
 

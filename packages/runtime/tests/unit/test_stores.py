@@ -143,3 +143,28 @@ def test_artifact_set_ref_in_place(isolated_home):
     assert len(art_store.list_artifacts("default")) == 1
     assert art_store.set_ref("default", "nope", "/x") is None
     assert art_store.set_ref("default", "", "/x") is None
+
+
+def test_image_delivery_versions_and_legacy(isolated_home, tmp_path):
+    icon = tmp_path / 'dist/ginno-runtime/_internal/extension_src/icons/128.png'
+    icon.parent.mkdir(parents=True)
+    icon.write_bytes(b'first')
+    args = ('default', 'image', icon.name, str(icon))
+    first = art_store.add_artifact(*args, 'one', automatic=True)
+    assert art_store.add_artifact(*args, 'one', automatic=True) == first
+    assert art_store.add_artifact(*args, 'two', automatic=True)['id'] != first['id']
+    icon.write_bytes(b'second')
+    second = art_store.add_artifact(*args, 'one', automatic=True)
+    assert second['version'] != first['version']
+    assert art_store.add_artifact(*args, 'one')['id'] == second['id']
+    assert art_store.add_artifact(*args, 'one', automatic=True)['source'] == 'explicit'
+    current, previous = art_store.list_artifacts('default', 'one')
+    assert current['source'] == 'explicit' and previous['previous']
+    assert icon.read_bytes() == b'second'
+    from ginno_runtime.artifacts import store
+
+    store._write('default', [
+        {'kind': 'image', 'ref': str(icon)}, {'kind': 'file', 'ref': str(icon)},
+        {'kind': 'image', 'ref': '/target/extension_src/icons/128.png'},
+    ])
+    assert [a.get('source') for a in store.list_artifacts('default')] == ['build', None, None]

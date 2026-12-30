@@ -86,6 +86,7 @@ import { DockedQuestionId } from "./AskUserCard";
 import type { QuestionDrafts } from "./stream/questionDraft";
 import type { QuestionBlock as PendingQuestion } from "./blocks/types";
 import { AppReference } from "./mcpApps/SessionAppTabs";
+import { isLocalDiagram } from "./mcpApps/workspace";
 import { pageReference } from "./mcpApps/pageReference";
 import { useMcpAppPreview, useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
@@ -324,7 +325,7 @@ export function ChatStream({
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
     retryFailed, editResend, dismissFailed, retryError, retryFromCheckpoint,
     sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
-    mapHistory, loadHistory, retryInitialHistory, hasOlderHistory, historyRevision,
+    mapHistory, loadHistory, retryInitialHistory, retryTailHistory, hasOlderHistory, historyRevision,
   } = useChatStreamEngine({
     g, steerQ, session, onUsageChange, onContextChange, permission, propose,
     input, attachments, fileAttachments, target,
@@ -484,12 +485,22 @@ export function ChatStream({
   const currentApp = sessionApps && preview?.sessionId === sessionId ? preview?.active : undefined;
   const attachApp = !!currentApp && !parked && !plazaTeam && !session?.channel && session?.type !== "delegation";
 
+  const draftSession = sessionApps && preview?.sessionId === sessionId ? preview?.draftSession : undefined;
+  const dirty = !!(input.trim() || attachments.length || fileAttachments.length || imagesReading);
+  useEffect(() => {
+    if (!draftSession || !sessionId || !dirty) return;
+    draftSession.current = sessionId;
+    return () => { draftSession.current = null; };
+  }, [draftSession, sessionId, dirty]);
+  const diagram = attachApp && !preview?.workspace.detached && isLocalDiagram(currentApp.target) ? preview?.copy : undefined;
+
   // The displayed session's queued steer entries, read live from the shared hook
   // (it re-renders this component whenever the queue changes).
   const steerItems = session ? steerQ.itemsFor(session.id) : [];
 
   // Composer 发送管线（输入历史 / parked 分派 / steering 排队 / 首页懒建）。
   const { send, historyFor, inputHistoryRef, creating: homeCreating } = useComposerSend({
+    diagram,
     pageRef: attachApp && !preview?.workspace.detached ? pageReference(currentApp.target, currentApp) : undefined,
     g, session, delegatedQuotes: delegated?.quotes, clearDelegatedQuotes: delegated?.clearQuotes, input, setInput, attachments, setAttachments,
     fileAttachments, setFileAttachments, target, setTarget, setMenu,
@@ -646,6 +657,7 @@ export function ChatStream({
       historyFor={historyFor}
       inputHistoryRef={inputHistoryRef}
       homeCreating={homeCreating}
+      referenceBlocked={diagram?.blocked}
       send={send}
       stopTurn={stopTurn}
       onRecap={recap.generateManual}
@@ -822,7 +834,7 @@ export function ChatStream({
         trackScrollPosition={trackScrollPosition} handleTranscriptScrollInput={handleTranscriptScrollInput}
         transcriptTouchY={transcriptTouchY} noteScrollInput={noteScrollInput}
         hasLater={hasLater} showJumpLatest={showJumpLatest} jumpToLatest={jumpToLatest}
-        historyStatus={historyStatus} sessionId={sessionId} retryInitialHistory={retryInitialHistory}
+        historyStatus={historyStatus} sessionId={sessionId} retryInitialHistory={retryInitialHistory} retryTailHistory={retryTailHistory}
         sourceMessages={sourceMessages} messages={messages} projection={projection} session={session}
         liveId={liveId} running={running} compacting={compacting} serverRunning={serverRunning}
         wsStatus={wsStatus} parked={parked} decideSubagentPlan={decideSubagentPlan}

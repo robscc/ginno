@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Link2, MessageSquare, Pin, PinOff, Plus, Puzzle, Search, X } from "lucide-react";
-import { useTranslations } from "next-intl";
+import { shortCopy } from "./diagramReference";
+import { useLocale, useTranslations } from "next-intl";
 import { readAppEntry, toolsWithUi } from "@/lib/api/mcpApps";
 import type { McpToolUiInfo } from "@/lib/mcpApps";
 import { useMcpAppPreview } from "./McpAppPreviewContext";
@@ -61,7 +62,9 @@ function OpenTabs() {
           const key = appKey(target);
           const { label, hint } = labels[index];
           const collision = labels.some((other, i) => i !== index && other.label === label);
-          const title = collision ? `${label} · ${target.instanceId || target.app.server}` : label;
+          const copy = isLocalDiagram(target) ? shortCopy(target.instanceId!, ws.tabs.map(tab => tab.target)) : "";
+          const suffix = copy && `${copy} · ${t("pageNumber", { page: target.view!.id.slice(5) })}`;
+          const title = copy ? `${label} ${suffix}` : collision ? `${label} · ${target.instanceId || target.app.server}` : label;
           const active = key === selected;
           return (
             <div key={key} draggable className={`flex shrink-0 items-center rounded-md ${active ? "bg-violet/10 text-violet" : "text-muted hover:bg-card2"}`}
@@ -75,7 +78,7 @@ function OpenTabs() {
                   const other = ws.tabs[index + (e.key === "ArrowLeft" ? -1 : 1)];
                   if (other) arrange(key, appKey(other.target));
                 }} onClick={() => activate(key)}>
-                <Puzzle size={14} /><span className="max-w-[12rem] truncate">{title}</span>
+                <Puzzle size={14} /><span className="max-w-[12rem] truncate">{copy ? label : title}</span>{suffix && <span>{suffix}</span>}
               </button>
               <button type="button" className={control} title={t(pinned ? "unpin" : "pin")}
                 aria-label={`${t(pinned ? "unpin" : "pin")} ${title}`} onClick={() => arrange(key)}>
@@ -206,13 +209,27 @@ export function AppReference() {
   const preview = useMcpAppPreview();
   const t = useTranslations("chat.mcpApp");
   const catalog = useMcpToolsWithUi();
+  const locale = useLocale();
   if (!preview?.active || !pageReference(preview.active.target)) return null;
   const attached = !preview.workspace.detached;
   const { label, source, hint } = referenceLabels(targetPage(preview.active.target), catalog);
-  return <button type="button" onClick={preview.toggleReference} aria-pressed={attached}
-    title={`${t(isLocalDiagram(preview.active.target) ? "localDiagramHint" : "referenceHint")} · ${hint}`} className={`${control} ui-action min-w-0 shrink`}>
-    <Link2 size={13} aria-hidden /><span>{t(attached ? "attached" : "attach")}</span>
-    <span className="truncate">· {source && `${source} › `}<bdi>{label}</bdi></span>
-    {attached && <X size={13} />}
-  </button>;
+  const { target } = preview.active;
+  const local = isLocalDiagram(target);
+  const { file, invalid, check } = preview.copy;
+  const number = local && shortCopy(target.instanceId!, preview.workspace.tabs.map(tab => tab.target));
+  const modified = local && file && new Date(file.mtime * 1000).toLocaleString(locale);
+  return <div className="min-w-0 flex-1">
+    <button type="button" onClick={preview.toggleReference} aria-pressed={attached}
+      title={`${t(local ? "localDiagramHint" : "referenceHint")} · ${hint}`} className={`${control} ui-action min-w-0 max-w-full shrink !h-auto min-h-7 flex-wrap`}>
+      <Link2 size={13} aria-hidden /><span>{t(attached ? "attached" : "attach")}</span>
+      <span className="max-w-full truncate">· {!local && source && `${source} › `}<bdi>{local && file ? file.name : label}</bdi></span>
+      {local && <span className="shrink-0">{number} · {t("pageNumber", { page: target.view!.id.slice(5) })}</span>}
+      {attached && <X size={13} />}
+    </button>
+    {attached && <div className="px-2 text-meta text-muted">
+      {local && invalid ? <span role="alert" className="text-body text-red">{t("copyUnavailable")}
+        <button type="button" className={control} onClick={() => void check()}>{t("retryCopy")}</button></span>
+        : <>{modified && <time>{t("modified", { time: modified })} · </time>}{t("unsynced")}</>}
+    </div>}
+  </div>;
 }

@@ -79,8 +79,8 @@ export function useArtifacts({
       // arrival. Diff + side effects stay OUTSIDE the setState updater:
       // StrictMode double-invokes updaters in dev and would double-count
       // badges/flashes.
-      const prevIds = new Set(artifactsListRef.current.map((a) => a.id));
-      const fresh = next.filter((a) => !prevIds.has(a.id));
+      const prevIds = new Set(artifactsListRef.current.filter((a) => a.source !== "build").map((a) => a.id));
+      const fresh = next.filter((a) => !a.previous && a.source !== "build" && !prevIds.has(a.id));
       const mine = fresh.filter(
         (a) => !a.session_id || a.session_id === handlesRef.current.activeSessionRef.current,
       );

@@ -253,6 +253,8 @@ app.add_middleware(
     allow_origin_regex=LOOPBACK_ORIGIN_RE.pattern,
     allow_methods=["*"],
     allow_headers=["*"],
+    # Split-origin dev clients compare these read-only validators during recovery.
+    expose_headers=["X-Session-Index", "X-Ginno-Checkpoint"],
 )
 
 

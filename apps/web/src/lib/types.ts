@@ -533,6 +533,10 @@ export interface WorkflowRunEvent {
 }
 
 export interface Artifact {
+  source?: "build" | "generated" | "explicit";
+  version?: string;
+  turn_id?: string;
+  previous?: boolean;
   id: string;
   kind: string;
   name: string;
@@ -635,6 +639,7 @@ export interface SkillSummary {
 }
 
 export interface FileEntry {
+  diagram_mtime?: number | null;
   id: string;
   name: string;
   path: string;

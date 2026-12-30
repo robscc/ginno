@@ -409,7 +409,18 @@ async def list_files_endpoint(
     project_slug: str = "default", session_id: str | None = None
 ) -> list[dict]:
     reg = files_mod.get_registry(project_slug)
-    return reg.list_session(session_id) if session_id else reg.list_all()
+    if not session_id:
+        return reg.list_all()
+    from ..mcp.page_reference import diagram_mtime
+
+    # The registry may predate a delete, replacement or permission change.
+    # Never change its stale flag for files outside the diagram upload scope.
+    entries = reg.list_session(session_id)
+    return [
+        {**entry, "diagram_mtime": diagram_mtime(entry, session_id)}
+        if entry.get("name", "").lower().endswith((".drawio", ".dio")) else entry
+        for entry in entries
+    ]
 
 
 @router.post("/api/files/attach-path")
@@ -525,11 +536,15 @@ async def resolve_session_image_endpoint(
             return missing
         if not target.is_file():
             return missing
-        if entry is None:
+        # A Markdown citation can explicitly deliver an already captured asset.
+        from ..files.images import is_bundled_image
+
+        if entry is None or is_bundled_image(str(target)):
             artifact = art_store.add_artifact(slug, "image", target.name, str(target), session_id)
-            entry = registry.register(
-                target.name, target, session_id=session_id, artifact_id=artifact["id"], require_file=True,
-            )
+            if entry is None or entry.get("artifact_id") != artifact["id"]:
+                entry = registry.register(
+                    target.name, target, session_id=session_id, artifact_id=artifact["id"], require_file=True,
+                )
         return {"ok": True, "fileId": entry["id"], "name": entry["name"], "mtime": target.stat().st_mtime}
     except (OSError, RuntimeError, ValueError):
         # Files can disappear, or a reference can contain a bad symlink.

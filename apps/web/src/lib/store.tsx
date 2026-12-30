@@ -152,6 +152,7 @@ interface GinnoState {
   reloadAgents: () => Promise<void>;
   reloadSkills: (scope?: ChatSkillScope) => Promise<void>;
   reloadMemoryBadge: () => Promise<void>;
+  sessionSync: ReturnType<typeof useSessions>["sync"];
   reloadSessions: () => Promise<void>;
   reloadProviders: () => Promise<void>;
   reloadWorkflows: () => Promise<void>;
@@ -408,7 +409,8 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
   } = sessionApi;
 
   const { notifySubagentSpawned, notifySubagentStatus } = useSubagents({
-    sessions,
+    removed: sessionApi.removed,
+    reloadSessions,
     sessionsRef,
     setSessions,
     markSessionUnread,
@@ -674,6 +676,7 @@ export function GinnoProvider({ children }: { children: ReactNode }) {
     reloadAgents,
     reloadSkills,
     reloadMemoryBadge,
+    sessionSync: sessionApi.sync,
     reloadSessions,
     reloadProviders,
     reloadWorkflows,

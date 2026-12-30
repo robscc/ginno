@@ -381,7 +381,13 @@ export function ArtifactsPanel() {
       .sort((a, b) => (b.created ?? 0) - (a.created ?? 0))
       .map((a) => scopedById.get(a.id) ?? a);
   }, [g.projectArtifacts, g.artifacts]);
-  const displayed = scope === "current" ? currentItems : allItems;
+  const scoped = scope === "current" ? currentItems : allItems;
+  const [recordsFor, setRecordsFor] = useState<string | null>(null);
+  const viewKey = `${scope}/${g.activeSessionId ?? ""}`;
+  const showRecords = recordsFor === viewKey;
+  const displayed = useMemo(() => showRecords ? scoped : scoped.filter(
+    (a) => a.source !== "build" && !a.previous,
+  ), [showRecords, scoped]);
 
   // 产物过滤（2026-11-18 旅程走查 P1-2）：1673 项/单组 493 项的规模下，
   // 分组折叠不够用——scope 切换下方常驻轻量过滤框，标题打分（contains >
@@ -544,7 +550,13 @@ export function ArtifactsPanel() {
       const meta = await resolveArtifactFile(a);
       if (meta && !meta.ok) throw new Error(meta.error || "Artifact lookup failed");
       const entry = meta?.file;
-      if (entry) {
+      if (entry && meta?.exists !== false) {
+        setFailedIds((prev) => {
+          if (!prev.has(a.id)) return prev;
+          const next = new Set(prev);
+          next.delete(a.id);
+          return next;
+        });
         // Remember the reverse mapping so FILE_MISSING_EVENT can dim this row.
         fileToArtifactRef.current.set(entry.id, a.id);
         g.openPreview({ id: entry.id, name: entry.name, path: entry.path, kind: entry.kind, mtime: entry.mtime });
@@ -560,11 +572,13 @@ export function ArtifactsPanel() {
         });
         return;
       }
-      pushNotice("error", t("unregisteredFile", { name: a.name, path: a.ref }), {
+      setFailedIds((prev) => new Set(prev).add(a.id));
+      pushNotice("error", entry ? tf("fileMoved") : t("unregisteredFile", { name: a.name, path: a.ref }), {
         dedupeKey: `artifact-preview:${a.id}`,
         inbox: false,
       });
     } catch (error) {
+      setFailedIds((prev) => new Set(prev).add(a.id));
       const key = error instanceof TypeError ? "connectionFailed" : "fileLookupFailed";
       pushNotice("error", t(key, { name: a.name }), {
         dedupeKey: `artifact-preview:${a.id}`,
@@ -629,14 +643,14 @@ export function ArtifactsPanel() {
   };
 
   // Shared row renderer for both views — hover card / preview / download /
-  // delete behave identically; only the P3-2 dim + 已失效 chip is extra.
+  // delete behave identically. Retry only resolves the stored reference.
   const renderRow = (a: Artifact) => {
     const Ic = ICON[a.kind] || FileText;
     const clickable = (a.kind === "file" || a.kind === "image") && !!a.ref;
     const failed = failedIds.has(a.id);
-    return (
+    const row = (
       <div
-        key={a.id}
+        data-source={a.source}
         data-artifact-row={a.id}
         onClick={(e) => {
           if (clickable) {
@@ -684,11 +698,6 @@ export function ArtifactsPanel() {
         {a.origin === "remote" && (
           <span className="shrink-0 rounded-full bg-violet/10 px-1.5 py-0.5 text-[10px] text-violet">
             {t("remoteBadge")}
-          </span>
-        )}
-        {failed && (
-          <span className="shrink-0 rounded-full bg-yellow/15 px-1.5 py-0.5 text-[10px] text-yellow">
-            {t("invalid")}
           </span>
         )}
         <span className={`${rowStyles.actions} ml-auto flex shrink-0 items-center gap-0.5`}>
@@ -766,6 +775,24 @@ export function ArtifactsPanel() {
             <Trash2 className="h-3.5 w-3.5" />
           </button>
         </span>
+      </div>
+    );
+    return (
+      <div key={a.id} className="min-w-0">
+        {row}
+        {((showRecords && (a.version || a.source === "build")) || failed) && (
+          <div className="select-text break-all px-2 pb-2 text-meta text-muted">
+            {[
+              a.source === "build" && t("buildResource"),
+              a.previous && t("previousVersion"), a.turn_id, a.version, a.ref,
+            ].filter(Boolean).join(" · ")}
+            {failed && (
+              <button type="button" className="ui-action text-yellow" onClick={() => void openArtifact(a)}>
+                {t("retryRead")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
     );
   };
@@ -855,6 +882,15 @@ export function ArtifactsPanel() {
             {t("scope.all")}
           </button>
         </div>
+        <div className="mt-1 flex flex-wrap gap-1">
+          {([false, true] as const).map((all) => (
+            <button key={String(all)} type="button" aria-pressed={showRecords === all}
+              onClick={() => setRecordsFor(all ? viewKey : null)}
+              className={`ui-action text-body ${showRecords === all ? "bg-violet/10 text-violet" : "text-muted"}`}>
+              {t(all ? "records" : "deliveries")}
+            </button>
+          ))}
+        </div>
         {/* P1-2 产物过滤：标题/拼音首字母/kind 打分匹配，scope 范围内生效。 */}
         <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-line bg-card/40 px-2 py-1">
           <Search className="h-3.5 w-3.5 shrink-0 text-faint" />
@@ -922,6 +958,7 @@ export function ArtifactsPanel() {
           <div className="px-1 py-6 text-center text-xs text-faint">
             {artifactQuery.trim()
               ? t("noMatch", { q: artifactQuery.trim() })
+              : scoped.length > 0 ? t("recordsOnly")
               : scope === "current"
                 ? t("emptyCurrent")
                 : t("empty")}

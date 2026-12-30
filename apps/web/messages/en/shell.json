@@ -1,5 +1,10 @@
 {
   "shell": {
+    "taskReturn": {
+      "back": "Back to source",
+      "unavailable": "Source session deleted, archived or inaccessible. Choose a session from the list.",
+      "retry": "Could not verify the source session. Try again."
+    },
     "betaBadge": "Beta",
     "remote-badge": "Remote · {name}",
     "remote-badge-title": "This session runs on remote node {name} ({endpoint}) with the node's own models and memory — the executor cannot be switched mid-session.",
@@ -96,6 +101,15 @@
       "statusPrefix": "Status: {status}",
       "modelBadge": "Actual model: {model}",
       "moreNested": "{count} more nested subtasks",
+      "sync": {
+        "reading": "Reading sessions…",
+        "failed": "Could not refresh sessions",
+        "denied": "Sessions unavailable",
+        "ready": "Sessions updated",
+        "retry": "Retry loading sessions"
+      },
+      "needsInput": "Needs input",
+      "waitKids": "Waiting for subtasks",
       "activeKids": "{count} subtasks/runs in progress",
       "collapse": "Collapse subtasks",
       "expand": "Expand subtasks",

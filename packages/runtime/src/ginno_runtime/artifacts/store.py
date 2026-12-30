@@ -52,9 +52,24 @@ def list_artifacts(slug: str, session_id: str | None = None) -> list[dict[str, A
     """
     items = _read(slug)
     items.sort(key=lambda a: a.get("created", 0), reverse=True)
-    if session_id is None:
-        return items
-    return [a for a in items if a.get("session_id") == session_id]
+    from ..files.images import is_bundled_image
+
+    if session_id is not None:
+        items = [a for a in items if a.get("session_id") == session_id]
+    latest = set()
+    for item in items:
+        ref = item.get("ref") or ""
+        if item.get("origin") == "remote":
+            continue
+        # Legacy bash captures used kind=image, attach_ref used kind=file.
+        if item.get("kind") == "image" and not item.get("source") and is_bundled_image(ref):
+            item["source"] = "build"
+        if item.get("version"):
+            key = (item.get("session_id"), ref)
+            if key in latest:
+                item["previous"] = True
+            latest.add(key)
+    return items
 
 
 def add_artifact(
@@ -64,6 +79,9 @@ def add_artifact(
     ref: str = "",
     session_id: str | None = None,
     origin: str = "",
+    *,
+    automatic: bool = False,
+    turn_id: str = "",
 ) -> dict[str, Any]:
     """Register an artifact; ``origin="remote"`` marks a remote-peer ref.
 
@@ -72,11 +90,50 @@ def add_artifact(
     must not drop it and the UI degrades the click to a remote notice.
     """
     items = _read(slug)
-    # de-dup by (kind, ref or name)
-    key = (kind, ref or name)
-    for it in items:
-        if (it.get("kind"), it.get("ref") or it.get("name")) == key:
-            return it
+    from ..files.images import IMAGE_EXTS, is_bundled_image
+
+    # The registry tracks a mutable path. Keep a separate record per observed
+    # image revision, including when attach_ref uses kind=file for that image.
+    image = not origin and (
+        kind == "image" or (kind == "file" and Path(ref or "").suffix.lower() in IMAGE_EXTS)
+    )
+    version = ""
+    if image and ref and Path(ref).is_absolute():
+        try:
+            stat = Path(ref).stat()
+            version = f"{stat.st_mtime_ns}-{stat.st_size}"
+        except (OSError, ValueError):
+            pass
+    source = "explicit"
+    if automatic:
+        source = "build" if is_bundled_image(ref) else "generated"
+    for it in reversed(items):
+        if (it.get("ref") or it.get("name")) != (ref or name):
+            continue
+        if (it.get("origin") or "") != origin:
+            continue
+        if not image:
+            if it.get("kind") == kind:
+                return it
+            continue
+        if it.get("session_id") != session_id:
+            continue
+        if it.get("kind") not in ("file", "image"):
+            continue
+        if version and it.get("version") and it["version"] != version:
+            continue
+        # Adopt the first observable revision on legacy rows, without
+        # downgrading an explicit file reference to an automatic capture.
+        changed = False
+        if version and not it.get("version"):
+            it["version"] = version
+            changed = True
+        if not automatic and it.get("source") != "explicit":
+            it.update(source="explicit", name=name, kind=kind)
+            changed = True
+        if changed:
+            _write(slug, items)
+        return it
     item = {
         "id": uuid.uuid4().hex[:10],
         "kind": kind,
@@ -85,6 +142,12 @@ def add_artifact(
         "session_id": session_id,
         "created": time.time(),
     }
+    if image:
+        item["source"] = source
+        if version:
+            item["version"] = version
+        if turn_id:
+            item["turn_id"] = turn_id
     if origin:
         item["origin"] = origin
     items.append(item)

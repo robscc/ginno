@@ -11,7 +11,7 @@ _NS = sys.modules[__package__]  # package namespace: all former module globals
 
 
 def max_concurrent() -> int:
-    """The live concurrency cap: settings ``subagent.max_concurrent`` (1-16),
+    """The live concurrency cap: settings ``subagent.max_concurrent`` (1-128),
     overridden by ``GINNO_SUBAGENT_MAX`` (highest priority — tests). Read on
     every call so a settings write takes effect without a restart."""
     raw: str | None = _NS.os.environ.get("GINNO_SUBAGENT_MAX")

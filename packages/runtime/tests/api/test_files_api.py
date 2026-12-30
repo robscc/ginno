@@ -660,3 +660,43 @@ def test_relink_registry_write_failure_restores_old_ref(client, sid, tmp_path, m
     assert reg.find_by_path(old)["id"] == file_id
     assert reg.find_by_path(target) is None
     assert target.read_bytes() == b"original"
+
+
+def test_markdown_promotes_already_captured_build_image(client, sid):
+    from ginno_runtime import artifacts, files, paths
+
+    image = paths.session_files_dir('default', sid) / 'dist/ginno-runtime/_internal/extension_src/icons/16.png'
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b'fixture')
+    art = artifacts.add_artifact('default', 'image', image.name, str(image), sid, automatic=True)
+    entry = files.get_registry('default').register(image.name, image, session_id=sid, artifact_id=art['id'])
+    assert art['source'] == 'build'
+    response = client.post('/api/files/resolve-image', json={'session_id': sid, 'src': str(image)})
+    assert response.json()['fileId'] == entry['id']
+    promoted, = artifacts.list_artifacts('default', sid)
+    assert promoted['id'] == art['id'] and promoted['source'] == 'explicit'
+
+
+def test_diagram_reference_uses_live_upload_mtime_and_rejects_redirects(client, sid, tmp_path):
+    import os
+
+    entry = client.post(
+        "/api/files", data={"session_id": sid},
+        files={"file": ("sample.drawio", b"<mxGraphModel/>", "application/xml")},
+    ).json()["file"]
+    path = Path(entry["path"])
+
+    def modified():
+        entries = client.get(f"/api/files?session_id={sid}").json()
+        return next(e["diagram_mtime"] for e in entries if e["id"] == entry["id"])
+
+    assert modified() == path.stat().st_mtime
+    changed = int(entry["mtime"]) - 60
+    os.utime(path, (changed, changed))
+    assert modified() == changed
+    path.unlink()
+    assert modified() is None
+    outside = tmp_path / "sample.drawio"
+    outside.write_text("<mxGraphModel/>")
+    path.symlink_to(outside)
+    assert modified() is None

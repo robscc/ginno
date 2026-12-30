@@ -89,8 +89,8 @@ function splitDrawioPages(xml: string): { name: string; shell: string }[] {
 
 /** .drawio preview: fetch the raw XML via the download URL and render it
  *  with the embedded GraphViewer inside a sandboxed srcdoc iframe. */
-export function DrawioFrame({ file, onError, selectedPage, onSelect }: {
-  file: PreviewFile; onError: () => void; selectedPage?: number; onSelect?: (index: number) => void;
+export function DrawioFrame({ file, onError, onReady, selectedPage, onSelect }: {
+  file: PreviewFile; onError: () => void; onReady?: (pages: number) => void; selectedPage?: number; onSelect?: (index: number) => void;
 }) {
   const t = useTranslations("composer");
   const [doc, setDoc] = useState<string | null>(null);
@@ -112,6 +112,7 @@ export function DrawioFrame({ file, onError, selectedPage, onSelect }: {
         if (!alive) return;
         const ps = splitDrawioPages(xml);
         if (selectedPage !== undefined && selectedPage >= ps.length) return onError();
+        onReady?.(ps.length);
         if (ps.length > 1) setPages(ps);
         else setDoc(ps[0].shell);
       })

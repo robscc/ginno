@@ -17,7 +17,7 @@ import uuid
 from contextlib import AsyncExitStack
 from typing import Literal
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ... import context_folders as cf
@@ -40,6 +40,7 @@ from ...service_tier import ServiceTier, local_chat, model_service_tiers
 from ...server_shared import _SESSIONS, _log
 from ...session_meta import (
     _find_meta,
+    _index_version,
     _resolve_session_meta,
     _session_meta_list,
     _session_meta_patch,
@@ -563,11 +564,34 @@ async def replace_session_mcp(session_id: str, req: session_mcp.SessionMCPUpdate
         return scope.status()
 
 
+def _list_version(slug: str) -> str:
+    if slug in {".", ".."} or "/" in slug or "\\" in slug:
+        raise HTTPException(400, "Invalid project")
+    try:
+        version = _index_version(paths.session_index_path(slug).stat())
+    except FileNotFoundError:
+        return "absent"
+    # Opaque validator for the atomic project index, not for tags or peer names.
+    return hashlib.sha256(repr(version).encode()).hexdigest()
+
+
+@router.head("/api/sessions", response_class=Response)
+async def session_index_head(project_slug: str | None = None) -> Response:
+    return Response(headers={
+        "X-Session-Index": _list_version(project_slug or "default"), "Cache-Control": "no-store",
+    })
+
+
 @router.get("/api/sessions")
-async def list_sessions(project_slug: str | None = None) -> list[dict]:
+async def list_sessions(response: Response, project_slug: str | None = None) -> list[dict]:
     slug = project_slug or "default"
-    on_disk = _session_meta_list(slug)
-    if on_disk:
+    # Sample before reading. A concurrent replace can only cause an extra refresh,
+    # never label old rows with a newer version. An existing empty index wins.
+    version = _list_version(slug)
+    response.headers["X-Session-Index"] = version
+    response.headers["Cache-Control"] = "no-store"
+    if version != "absent":
+        on_disk = _session_meta_list(slug, strict=True)
         # unread 装饰：服务端收件箱语义（session_unread），侧栏紫点的单一事实源
         ctx = _ListDecor()
         return [

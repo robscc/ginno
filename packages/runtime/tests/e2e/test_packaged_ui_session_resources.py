@@ -26,6 +26,19 @@ _ROWS = 60
 _HEAVY = "H" * 50_000
 
 
+def _freeze_sidebar(page, sessions, fail_probe=False):
+    # The stale snapshot includes a validator for both GET and HEAD. Exercise a
+    # failing sidebar separately, without mistaking its retry for a reply retry.
+    def respond(route):
+        headers = {"X-Session-Index": "frozen"}
+        if route.request.method == "HEAD":
+            route.fulfill(status=503 if fail_probe else 200, headers=headers)
+        else:
+            route.fulfill(json=sessions, headers=headers)
+
+    page.route("**/api/sessions?project_slug=*", respond)
+
+
 def _messages(sid: str) -> list[dict]:
     rows = []
     for i in range(_ROWS):
@@ -347,7 +360,8 @@ def test_packaged_ui_dormant_session_wakes_on_global_activity(tmp_path, offline)
 
 @pytest.mark.parametrize("gap", [
     "reconnect", "focus", "question", "settled", "end_only", "missing_text",
-    "switch", "resume", "initial", "retry",
+    "switch", "resume", "initial", "retry", "silent", "silent_retry", "silent_manual", "silent_switch", "silent_online",
+    "silent_both",
 ])
 def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
     """A second client runs a turn while this window misses both WS channels."""
@@ -380,11 +394,11 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
             browser, page = smoke._new_page(pw)
             try:
                 capture_socket(page)
-                if gap in ("switch", "resume", "initial", "retry"):
+                if gap.startswith("silent") or gap in ("switch", "resume", "initial", "retry"):
                     # Keep the sidebar snapshot stale, as when its request races
                     # completion. Only the history response can reveal the gap.
                     sessions = smoke._api(port, "GET", "/api/sessions")
-                    page.route("**/api/sessions?project_slug=*", lambda route: route.fulfill(json=sessions))
+                    _freeze_sidebar(page, sessions, fail_probe=gap == "silent_both")
                 if gap == "initial":
                     # Hold the original empty response until settlement has arrived.
                     page.add_init_script("""
@@ -397,13 +411,22 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
                           return res;
                         };
                     """)
+                if gap.startswith("silent"):
+                    page.clock.install()
                 page.add_init_script("""
+                    window.invokes = 0;
+                    window.pongs = 0;
                     window.WebSocket = class extends WebSocket {
+                      send(data) {
+                        if (typeof data === 'string' && JSON.parse(data).type === 'invoke') window.invokes++;
+                        super.send(data);
+                      }
                       constructor(...args) {
                         super(...args);
                         this.addEventListener('message', e => {
+                          const {event, checkpoint} = JSON.parse(e.data);
+                          if (event === 'pong' && checkpoint) { window.pongs++; return; }
                           if (!window.missFrames) return;
-                          const event = JSON.parse(e.data).event;
                           if (['settled', 'initial', 'retry'].includes(window.missFrames) &&
                               event === 'session.activity.changed') { window.settledSeen = true; return; }
                           if (window.missFrames === 'end_only' && event === 'message.end') return;
@@ -434,6 +457,23 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
                     ).map(ws => new Promise(resolve => {
                         ws.addEventListener('close', () => resolve(true), {once:true}); ws.close();
                     })))""", sid)
+                if gap == "silent_manual":
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    with page.expect_response(lambda res: res.url.endswith("/api/files")) as upload:
+                        page.locator('input[type="file"]').first.set_input_files({
+                            "name": "unsent-note.txt", "mimeType": "text/plain", "buffer": b"draft attachment",
+                        })
+                    assert upload.value.ok
+                    expect(page.get_by_text("unsent-note.txt", exact=True).first).to_be_visible()
+                if gap.startswith("silent"):
+                    reads = []
+                    page.on("request", lambda req: reads.append(req.url) if f"/{sid}/history?" in req.url else None)
+                    failures = {"silent": 0, "silent_retry": 1}.get(gap, 3)
+                    if failures:
+                        page.route(f"**/api/sessions/{sid}/history?*", lambda route: route.fulfill(status=503), times=failures)
+                    page.clock.fast_forward(21_000)
+                    page.wait_for_function("window.pongs >= 1", timeout=4000)
+                    assert not reads
                 page.evaluate("mode => { window.missFrames = mode; }", gap)
                 with connect(f"ws://127.0.0.1:{port}/api/ws/sessions/{sid}", proxy=None) as ws:
                     ws.send(json.dumps({"type": "invoke", "message": "external request"}))
@@ -442,7 +482,31 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
                         assert event != "error"
                         if event == ("user.question" if gap == "question" else "message.end"):
                             break
-                if gap == "switch":
+                if gap.startswith("silent"):
+                    page.clock.fast_forward(21_000)
+                    if failures == 3:
+                        retry = page.get_by_role("button", name="Retry loading reply", exact=True)
+                        expect(retry).to_be_visible(timeout=8000)
+                        assert len(reads) == 3
+                        expect(box).to_have_value("keep this draft")
+                        page.clock.fast_forward(21_000)
+                        page.wait_for_function("window.pongs >= 3", timeout=4000)
+                        assert len(reads) == 3
+                        if gap == "silent_both":
+                            sidebar_retry = page.get_by_role("button", name="Retry loading sessions", exact=True)
+                            expect(sidebar_retry).to_be_visible()
+                        if gap == "silent_switch":
+                            page.evaluate("window.missFrames = false")
+                            page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+                            wait_for_session_socket(page, other, require_turn_state=True)
+                            expect(retry).to_have_count(0)
+                            page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
+                        elif gap == "silent_online":
+                            page.evaluate("window.dispatchEvent(new Event('online'))")
+                        else:
+                            retry.click()
+                        expect(retry).to_have_count(0)
+                elif gap == "switch":
                     page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
                 elif gap == "resume":
                     reads = []
@@ -478,6 +542,19 @@ def test_cached_session_recovers_a_missed_turn(tmp_path, gap):
                 expect(box).to_have_value("keep this draft")
                 if gap == "resume":
                     assert len(reads) == 1
+                if gap.startswith("silent"):
+                    expect(page.get_by_text(reply, exact=True)).to_have_count(1)
+                    pongs = page.evaluate("window.pongs")
+                    page.clock.fast_forward(21_000)
+                    page.wait_for_function("n => window.pongs > n", arg=pongs, timeout=4000)
+                    if gap == "silent_both":
+                        expect(sidebar_retry).to_be_visible()
+                        sidebar_retry.click()
+                        expect(sidebar_retry).to_have_count(0)
+                    assert len(reads) == failures + 1
+                    assert page.evaluate("window.invokes") == 0
+                    if gap == "silent_manual":
+                        expect(page.get_by_text("unsent-note.txt", exact=True).first).to_be_visible()
             finally:
                 browser.close()
     finally:
@@ -503,7 +580,7 @@ def test_active_turn_recovers_a_truncated_reply_without_reload(tmp_path):
         with sync_playwright() as pw:
             browser, page = smoke._new_page(pw)
             try:
-                page.route("**/api/sessions?project_slug=*", lambda route: route.fulfill(json=sessions))
+                _freeze_sidebar(page, sessions)
                 page.add_init_script("""
                     window.WebSocket = class extends WebSocket {
                       constructor(...args) {

@@ -3,11 +3,20 @@ from threading import Barrier
 
 import pytest
 
-from ginno_runtime import paths, settings_store
+from ginno_runtime import paths, settings_store, subagent_scheduler
 
 pytestmark = pytest.mark.api
 
 _URL = "/api/settings"
+
+
+def test_subagent_cap_round_trips_and_applies_immediately(client, monkeypatch):
+    monkeypatch.delenv("GINNO_SUBAGENT_MAX", raising=False)
+    for cap in (1, 16, 17, 128):
+        response = client.patch(_URL, json={"subagent_max_concurrent": cap})
+        assert response.status_code == 200, response.text
+        assert client.get(_URL).json()["subagent"]["max_concurrent"] == cap
+        assert subagent_scheduler.max_concurrent() == cap
 
 
 def test_concurrent_patches_keep_other_fields_and_nested_siblings(client):
@@ -60,6 +69,10 @@ def test_explicit_zero_disables_log_cleanup_and_duplicate_patch_does_not_write(c
     {"log_retention_days": False},
     {"log_retention_days": 91},
     {"subagent_max_concurrent": 0},
+    {"subagent_max_concurrent": 129},
+    {"subagent_max_concurrent": True},
+    {"subagent_max_concurrent": 17.5},
+    {"subagent_max_concurrent": "128"},
     {"bypass_permissions": "false"},
     {"restart_recovery": "incorrect"},
     {"tool_output_offload": "yes"},

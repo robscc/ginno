@@ -39,12 +39,14 @@ export function ConfirmModal({
   title,
   message,
   confirmLabel,
+  cancelLabel,
   onConfirm,
   onCancel,
 }: {
   title: string;
   message: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -162,7 +164,7 @@ export function ConfirmModal({
             onClick={onCancel}
             className="rounded-lg border border-line2 px-3 py-1.5 text-xs text-muted hover:text-txt focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
-            {t("common.cancel")}
+            {cancelLabel ?? t("common.cancel")}
           </button>
           <button onClick={onConfirm} className={confirmBtnCls}>
             {confirmText}

@@ -273,6 +273,8 @@ def _gen_image_blocks(
     from .. import artifacts as art_store
     from .. import files as files_mod
 
+    from ..files.images import is_bundled_image
+
     blocks: list[dict] = []
     if not slug or not paths_list:
         return blocks
@@ -284,11 +286,13 @@ def _gen_image_blocks(
         norm = files_mod.norm_path(str(pp))
         entry = reg.find_by_path(norm)
         if entry is None:
-            art = art_store.add_artifact(slug, "image", pp.name, norm, session_id or "")
+            art = art_store.add_artifact(slug, "image", pp.name, norm, session_id or "", automatic=True)
             entry = reg.register(
                 pp.name, str(pp), kind="image", session_id=session_id or "",
                 artifact_id=art.get("id"),
             )
+        if is_bundled_image(norm):
+            continue
         fid = entry.get("id")
         if not fid or fid in seen:
             continue

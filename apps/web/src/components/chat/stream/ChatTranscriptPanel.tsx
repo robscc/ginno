@@ -32,7 +32,7 @@ export function ChatTranscriptPanel({
   sessionFind, scrollRef, innerRef, stickRef, resetTranscriptWindowRef, transcriptScrollInputRef,
   trackScrollPosition, handleTranscriptScrollInput, transcriptTouchY, noteScrollInput,
   hasLater, showJumpLatest, jumpToLatest,
-  historyStatus, sessionId, retryInitialHistory, sourceMessages, messages, projection, session,
+  historyStatus, sessionId, retryInitialHistory, retryTailHistory, sourceMessages, messages, projection, session,
   liveId, running, compacting, serverRunning, wsStatus, parked,
   decideSubagentPlan, answerQuestion, editResend, dismissFailed, retryFailed, retryError,
   retryFromCheckpoint, dismissContextChip, onWindowEndChange, hasOlderHistory, loadHistory,
@@ -55,6 +55,7 @@ export function ChatTranscriptPanel({
   historyStatus: HistoryLoadStatus;
   sessionId: string | undefined;
   retryInitialHistory: (sid: string) => void;
+  retryTailHistory: (sid: string) => void;
   sourceMessages: ChatMsg[];
   messages: TL["messages"];
   projection: TL["projection"];
@@ -154,7 +155,7 @@ export function ChatTranscriptPanel({
               </button>
             </div>
           )}
-          {historyStatus.kind === "ready" && sourceMessages.length === 0 && (
+          {historyStatus.kind === "ready" && !historyStatus.tail && sourceMessages.length === 0 && (
             <div className="py-16 text-center text-sm text-faint">
               {tc("empty.start")}
             </div>
@@ -192,6 +193,18 @@ export function ChatTranscriptPanel({
               guide: (selection) => setGuidance({ client: delegatedClient, selection }),
             } : undefined}
           />
+
+          {historyStatus.kind === "ready" && historyStatus.tail && !running && !liveId && (
+            <div className="flex flex-wrap items-center justify-center gap-2 text-body text-muted">
+              <span role="status">{tc(`history.${historyStatus.tail}`)}</span>
+              {historyStatus.tail === "failed" && (
+                <button type="button" onClick={() => { if (sessionId) retryTailHistory(sessionId); }}
+                  className="shrink-0 rounded-md border border-line2 px-2 py-1 text-txt hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet">
+                  {tc("history.retryTail")}
+                </button>
+              )}
+            </div>
+          )}
 
           {delegatedClient && delegated && <DelegatedFeedbackCards snapshots={delegated.surface.state.mandates}
             client={delegatedClient} pending={delegated.surface.state.pending} error={Boolean(delegated.surface.state.error)} />}

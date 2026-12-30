@@ -99,6 +99,25 @@ def test_list_sessions_prefers_disk_index(client, patch_build_model):
     assert [(s["id"], s["title"]) for s in rows if s["id"] == sid] == [(sid, "disk-title")], rows
 
 
+def test_sidebar_index_version_is_project_scoped_and_empty_index_wins(client, patch_build_model):
+    patch_build_model(script(text="ok"))
+    sid = _post_session(client).json()["id"]
+    path = "/api/sessions?project_slug=default"
+    initial = client.get(path).headers["X-Session-Index"]
+    head = client.head(path, headers={"Origin": "http://127.0.0.1:3000"})
+    # Split-origin dev builds need to read both recovery validators.
+    exposed = head.headers["access-control-expose-headers"].lower()
+    assert "x-session-index" in exposed and "x-ginno-checkpoint" in exposed
+    assert head.status_code == 200 and head.content == b""
+    assert head.headers["X-Session-Index"] == initial
+    assert client.head("/api/sessions?project_slug=other").headers["X-Session-Index"] == "absent"
+    assert client.head("/api/sessions?project_slug=../other").status_code == 400
+    paths.session_index_path("default").write_text("[]")
+    assert sid in server._SESSIONS
+    assert client.head(path).headers["X-Session-Index"] != initial
+    assert client.get(path).json() == []
+
+
 def test_get_session(client, patch_build_model):
     patch_build_model(script(text="ok"))
     sid = _post_session(client).json()["id"]

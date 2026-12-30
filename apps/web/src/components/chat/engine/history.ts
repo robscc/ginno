@@ -14,7 +14,8 @@ type HistoryFailure =
   | { kind: "invalidResponse" };
 
 type InitialHistoryStatus = { kind: "loading" } | { kind: "failed"; error: HistoryFailure };
-export type HistoryLoadStatus = InitialHistoryStatus | { kind: "ready" };
+type ReadyStatus = { kind: "ready"; tail?: "checking" | "reading" | "failed" | "recovered" };
+export type HistoryLoadStatus = InitialHistoryStatus | ReadyStatus;
 
 export const HISTORY_LOADING: InitialHistoryStatus = { kind: "loading" };
 export const HISTORY_READY: HistoryLoadStatus = { kind: "ready" };
@@ -27,11 +28,15 @@ export function historyFailure(error: unknown): HistoryFailure {
 }
 
 export interface HistoryState {
+  // The last accepted snapshot and a newer heartbeat must stay distinct.
+  checkpoint?: string;
+  observedCheckpoint?: string;
+  tailStatus?: ReadyStatus;
   relay?: RelayIndex;
   page?: HistoryPage;
   pending?: Promise<unknown>;
   /** Bursts of completion hints during a read need only one trailing refresh. */
-  refresh?: { again: boolean };
+  refresh?: { again: boolean; ended?: boolean };
   initial?: InitialHistoryStatus;
   refreshAfterInitial?: boolean;
 }
@@ -39,6 +44,7 @@ export interface HistoryState {
 export interface HistoryReadOptions {
   indexRevision?: string;
   signal?: AbortSignal;
+  accept?: (page: HistoryPage) => boolean;
 }
 
 function isHistoryRow(row: HistoryResult["messages"][number]): boolean {
@@ -69,7 +75,7 @@ export function readHistory(
   action: HistoryAction,
   commit: (rows: ChatMsg[], live: ChatMsg[]) => void,
   target?: string,
-  { indexRevision, signal }: HistoryReadOptions = {},
+  { indexRevision, signal, accept }: HistoryReadOptions = {},
 ): Promise<HistoryTarget | null> {
   let entry = ctx.historyRef.current.get(sid);
   if (!entry) ctx.historyRef.current.set(sid, entry = {});
@@ -93,6 +99,11 @@ export function readHistory(
         current.some((row) => row.id === target)) return { id: target, block: null };
     if (action === "older" && !prior?.before) return null;
     let response;
+    let timedOut = false;
+    const timeout = action === "latest" && prior ? setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15000) : undefined;
     try {
       response = await getSessionHistoryPage(sid, {
         before: action === "latest" ? null : prior?.before,
@@ -104,11 +115,15 @@ export function readHistory(
     } catch (error) {
       // Sleep/evict/purge aborts are expected: a late response must not mark
       // the freshly released history as failed or write stale rows back.
+      if (timedOut) throw new TypeError("History read timed out");
       if (stale()) return null;
       throw error;
+    } finally {
+      clearTimeout(timeout);
     }
     if (stale()) return null;
     validateHistory(response, action, prior);
+    if (accept && !accept(response.page)) return null;
     mergeContextActivity(sid, response.context_activity);
     updateToolDisclosure(sid, response.tool_disclosure);
     const page = response.page;
@@ -143,6 +158,10 @@ export function readHistory(
         if (activeIndex >= 0) rows[activeIndex] = { ...active, history: true };
         else if (!live.some((row) => row.id === liveId)) live.push({ ...active, history: false });
       }
+    }
+    if (action === "latest") {
+      state.checkpoint = page.checkpoint;
+      delete state.observedCheckpoint;
     }
     state.page = page;
     const reconciled = reconcileRelayHistory(ctx, sid, rows, live);

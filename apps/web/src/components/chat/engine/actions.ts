@@ -46,7 +46,10 @@ export function editResend(ctx: EngineCtx, msgId: string) {
   ctx.syncDisplay(sid);
   requestAnimationFrame(() => {
     const el = ctx.textareaRef.current;
-    if (el) {
+    // The user may have switched sessions, started typing or already selected
+    // text before this frame. Never collapse their selection to the old end.
+    if (!el || ctx.curSessionIdRef.current !== sid || el.value !== body) return;
+    if (el.ownerDocument.activeElement !== el) {
       el.focus();
       el.setSelectionRange(body.length, body.length);
     }

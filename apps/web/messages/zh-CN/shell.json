@@ -1,5 +1,10 @@
 {
   "shell": {
+    "taskReturn": {
+      "back": "返回原会话",
+      "unavailable": "原会话已删除、已归档或无权访问，请从列表选择会话。",
+      "retry": "暂时无法检查原会话，请重试。"
+    },
     "remote-badge": "远端 · {name}",
     "betaBadge": "测试版",
     "remote-badge-title": "本会话在远端节点 {name}（{endpoint}）上执行，使用对端的模型与记忆体系，中途不可切换执行方。",
@@ -96,6 +101,15 @@
       "statusPrefix": "状态：{status}",
       "modelBadge": "实际模型：{model}",
       "moreNested": "还有 {count} 个更深层子任务",
+      "sync": {
+        "reading": "正在读取会话…",
+        "failed": "会话读取失败",
+        "denied": "会话不可访问",
+        "ready": "会话已更新",
+        "retry": "重试读取会话列表"
+      },
+      "needsInput": "待处理",
+      "waitKids": "等待子任务",
       "activeKids": "{count} 个子任务/运行进行中",
       "collapse": "收起子任务",
       "expand": "展开子任务",

@@ -127,6 +127,7 @@ export function restoreLayout(sid: string, raw: string | null): Workspace {
           || (instanceId !== undefined && typeof instanceId !== "string")
           || (view !== undefined && !validView(view))) continue;
       const target = { sessionId: sid, app: { server, tool, resourceUri }, instanceId, view };
+      if (tool === LOCAL_DRAWIO.tool && !isLocalDiagram(target)) continue;
       if (!tabs.some(t => appKey(t.target) === appKey(target))) tabs.push({ target, pinned: value.pinned === true });
     }
     return { tabs, selected: tabs.some(t => appKey(t.target) === data.selected) ? data.selected : null,

@@ -220,6 +220,62 @@ describe("history reads under resource generations", () => {
     expect(c.storeRef.current.s1).toMatchObject([user, { id: "a", blocks: [file] }]);
   });
 
+  it("does not acknowledge an old page or overwrite a newer completed turn", async () => {
+    const { c, refreshSessionHistory } = warmSession();
+    const state = c.historyRef.current.get("s1")!;
+    state.checkpoint = "before";
+    state.observedCheckpoint = "after";
+    const old = response([]);
+    Object.assign(old.page, { checkpoint: "before" });
+    getSessionHistoryPage.mockResolvedValueOnce(old);
+    refreshSessionHistory("s1");
+    await state.pending;
+    expect(state.observedCheckpoint).toBe("after");
+    expect(c.noteHistoryCommitted).not.toHaveBeenCalled();
+    const late = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(late.promise);
+    refreshSessionHistory("s1");
+    await Promise.resolve();
+    c.storeRef.current.s1 = [{ id: "newer", role: "assistant", blocks: [], history: true }];
+    const newer = response([]);
+    Object.assign(newer.page, { checkpoint: "after" });
+    late.resolve(newer);
+    await state.pending;
+    expect(c.storeRef.current.s1[0].id).toBe("newer");
+    expect(state.checkpoint).toBe("before");
+    expect(c.noteHistoryCommitted).not.toHaveBeenCalled();
+  });
+
+  it("does not commit a late idle snapshot across a newer send before its history is stored", async () => {
+    const { c, revalidateVisibleHistory } = warmSession();
+    const late = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(late.promise);
+    revalidateVisibleHistory("s1");
+    await Promise.resolve();
+    c.sendSeqRef.current.s1 = 7;
+    c.storeRef.current.s1 = [{ ...reply, turnId: "t", blocks: [file] }];
+    late.resolve(response([user, reply]));
+    await c.historyRef.current.get("s1")!.pending;
+    expect(c.noteHistoryCommitted).not.toHaveBeenCalled();
+    expect(c.storeRef.current.s1).toEqual([{ ...reply, turnId: "t", blocks: [file] }]);
+  });
+
+  it("scopes retry to the failed session and coalesces duplicate clicks", async () => {
+    const { c, retryTailHistory } = warmSession();
+    const state = c.historyRef.current.get("s1")!;
+    state.tailStatus = { kind: "ready", tail: "failed" };
+    c.curSessionIdRef.current = "s2";
+    retryTailHistory("s1");
+    expect(state.pending).toBeUndefined();
+    c.curSessionIdRef.current = "s1";
+    getSessionHistoryPage.mockResolvedValueOnce(response([]));
+    retryTailHistory("s1");
+    retryTailHistory("s1");
+    await state.pending;
+    expect(state.tailStatus?.tail).toBe("recovered");
+    expect(getSessionHistoryPage).toHaveBeenCalledTimes(1);
+  });
+
   it("combines overlapping completion hints into one trailing read", async () => {
     const { c, refreshSessionHistory } = warmSession();
     const first = deferred<ReturnType<typeof response>>();

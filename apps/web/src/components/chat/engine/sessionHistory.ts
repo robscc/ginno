@@ -127,7 +127,7 @@ export function createSessionHistoryOps({
    * Leave failed cold loads and streaming turns to their own recovery paths. */
   function revalidateVisibleHistory(sid: string) {
     const state = historyRef.current.get(sid);
-    if (curSessionIdRef.current !== sid || !state?.page || !idle(sid)) return;
+    if (curSessionIdRef.current !== sid || !state?.page || state.refresh || !idle(sid)) return;
     refreshSessionHistory(sid, 0, false);
   }
 
@@ -152,38 +152,90 @@ export function createSessionHistoryOps({
     const liveAtStart = liveBySessionRef.current[sid];
     const revision = state.page.revision;
     const sent = ctx.sendSeqRef.current[sid];
-    const refresh = { again: false };
+    const refresh = { again: false, ended: state.tailStatus?.tail === "reading" };
     state.refresh = refresh;
     const epoch = resourceEpochRef.current[sid];
     const current = () => historyRef.current.get(sid) === state && epoch === resourceEpochRef.current[sid];
+    const wasIdle = idle(sid);
+    const startRows = storeRef.current[sid];
+    const visible = () => current() && curSessionIdRef.current === sid && idle(sid);
+    const checking = () => {
+      if (visible() && state.refresh === refresh) {
+        state.tailStatus = { kind: "ready", tail: refresh.ended ? "reading" : "checking" };
+        syncDisplay(sid);
+      }
+    };
+    const recovering = !!state.tailStatus && state.tailStatus.tail !== "recovered";
+    if (recovering) checking();
+    const progress = setTimeout(checking, 1000);
+    let committed = false;
     const work = readHistory(getCurrentCtx(), sid, "latest", (mapped, live) => {
       commitHistory(sid, mapped, live, liveAtStart);
+      committed = true;
+      delete state.tailStatus;
       syncDisplay(sid);
+    }, undefined, {
+      // An idle response must not rewind either a new stream or a completed
+      // turn. A stale snapshot also cannot acknowledge a newer heartbeat.
+      accept: page => {
+        if (state.observedCheckpoint && page.checkpoint !== state.observedCheckpoint) return false;
+        if (!wasIdle) return true;
+        if (!idle(sid) || ctx.sendSeqRef.current[sid] !== sent) return false;
+        const rows = storeRef.current[sid];
+        if (rows === startRows) return true;
+        // A new persisted row supersedes this read. Local-only deliveries and
+        // unsent drafts must still be merged with the saved user message.
+        const before = startRows?.filter(row => row.history) ?? [];
+        const now = rows?.filter(row => row.history) ?? [];
+        return now.length === before.length && now.every((row, i) => row === before[i]);
+      },
     });
     const pending = state.pending;
-    const finish = (retry: boolean) => {
+    const finish = (failed: boolean, retry = false) => {
+      clearTimeout(progress);
       if (state.refresh !== refresh) return;
       delete state.refresh;
       if (!current()) return;
       if (refresh.again) {
         refreshSessionHistory(sid);
-      } else if (retry && attempt < 2 && curSessionIdRef.current === sid) {
-        // A settled, fully connected tab may never get another event. Retry
-        // only this read, never an invoke, and yield to a newer read or turn.
+      } else if (retry && attempt < 2 && visible()) {
+        // Retry only this read, yielding to a newer read or turn.
         setTimeout(() => {
-          if (current() && ctx.sendSeqRef.current[sid] === sent && state.pending === pending &&
-              curSessionIdRef.current === sid && idle(sid)) {
+          if (visible() && ctx.sendSeqRef.current[sid] === sent && state.pending === pending) {
             refreshSessionHistory(sid, attempt + 1, expectChange);
+          } else if (current() && !state.refresh && state.tailStatus?.tail !== "failed") {
+            delete state.tailStatus;
+            syncDisplay(sid);
           }
         }, attempt ? 1800 : 450);
+      } else if (failed && visible()) {
+        state.tailStatus = { kind: "ready", tail: "failed" };
+        syncDisplay(sid);
+      } else if (committed && recovering && visible()) {
+        const restored = { kind: "ready", tail: "recovered" } as const;
+        state.tailStatus = restored;
+        syncDisplay(sid);
+        setTimeout(() => {
+          if (current() && state.tailStatus === restored) {
+            delete state.tailStatus;
+            syncDisplay(sid);
+          }
+        }, 2000);
+      } else if (state.tailStatus?.tail === "checking" || state.tailStatus?.tail === "reading") {
+        delete state.tailStatus;
+        syncDisplay(sid);
       }
     };
     // A terminal notification can precede checkpoint publication. Ordinary
     // cached-tab reads have no reason to expect a different revision.
     void work.then(
-      () => finish(expectChange && state.page?.revision === revision),
-      (error: unknown) => finish(retryable(historyFailure(error))),
+      () => finish(false, committed && expectChange && state.page?.revision === revision),
+      (error: unknown) => finish(true, retryable(historyFailure(error))),
     );
+  }
+
+  function retryTailHistory(sid: string) {
+    if (historyRef.current.get(sid)?.tailStatus?.tail === "failed") revalidateVisibleHistory(sid);
   }
 
   /** Background warm-up for a cold session (manager concurrency-limited). */
@@ -201,5 +253,5 @@ export function createSessionHistoryOps({
     }
   }
 
-  return { loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, revalidateVisibleHistory, warmSessionHistory, retryInitialHistory };
+  return { loadInitialHistory, confirmBackgroundRows, refreshSessionHistory, revalidateVisibleHistory, warmSessionHistory, retryInitialHistory, retryTailHistory };
 }

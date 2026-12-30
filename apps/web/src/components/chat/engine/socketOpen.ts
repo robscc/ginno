@@ -150,7 +150,9 @@ export function createOpenSessionSocketNow({
         if (socketGenRef.current[sid] !== generation) return;
         const s = socketsRef.current[sid];
         if (s?.readyState === WebSocket.OPEN) {
-          try { s.send(JSON.stringify({ type: "ping" })); } catch { /* ignore */ }
+          const check = curSessionIdRef.current === sid && !document.hidden && historyRef.current.get(sid)?.page;
+          try { s.send(JSON.stringify({ type: "ping", ...(check && { check_history: true }) })); }
+          catch { /* ignore */ }
         }
       }, 20000);
       watchTimerRef.current[sid] = setInterval(() => {
@@ -178,7 +180,7 @@ export function createOpenSessionSocketNow({
       try {
         const ev = JSON.parse(e.data) as {
           event: string; frame_session?: string; stage?: string; code?: string; turn_id?: string;
-          compaction_outcome?: string; running?: boolean; text?: string;
+          checkpoint?: string; compaction_outcome?: string; running?: boolean; text?: string;
         };
         if (ev.frame_session && sid && ev.frame_session !== sid) {
           console.warn(
@@ -213,6 +215,17 @@ export function createOpenSessionSocketNow({
           }
           sock.close();
           syncDisplay(sid);
+          return;
+        }
+        if (ev.event === "pong" && typeof ev.checkpoint === "string") {
+          const state = historyRef.current.get(sid);
+          if (curSessionIdRef.current === sid && !document.hidden && state?.page && state.checkpoint !== ev.checkpoint &&
+              !liveBySessionRef.current[sid] && !busyBySessionRef.current[sid] &&
+              !serverRunningRef.current[sid] && !compactionRef.current[sid]) {
+            const changed = state.observedCheckpoint !== ev.checkpoint;
+            state.observedCheckpoint = ev.checkpoint;
+            if (!state.refresh && (changed || state.tailStatus?.tail !== "failed")) refreshSessionHistory(sid);
+          }
           return;
         }
         if (ev.event === "session.activity.changed") {
@@ -275,8 +288,11 @@ export function createOpenSessionSocketNow({
           }
         }
         handle(sid, ev);
-        if (refresh) refreshSessionHistory(sid);
-        else if (ev.event === "message.end" && curSessionIdRef.current !== sid) confirmBackgroundRows(sid);
+        if (refresh) {
+          refreshSessionHistory(sid);
+          const read = historyRef.current.get(sid)?.refresh;
+          if (terminal && read) read.ended = true;
+        } else if (ev.event === "message.end" && curSessionIdRef.current !== sid) confirmBackgroundRows(sid);
         if (SESSION_ACTIVITY_EVENTS.has(ev.event) ||
             (ev.event === "context.compacting" && ev.stage !== "writing") ||
             changesHistory) {

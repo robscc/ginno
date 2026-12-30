@@ -238,7 +238,17 @@ async def run_receive_loop(conn: WsConn) -> None:
                     _log.debug("mod.ui.answer dropped session=%s: %s", session_id, e)
         elif kind == "ping":
             try:
-                await ws.send_text(_ev("pong", {}))
+                payload = {}
+                if msg.get("check_history") is True and session_id not in _RUNNING_TURNS:
+                    from ...sessions.history import checkpoint_version
+
+                    try:
+                        version = await asyncio.to_thread(checkpoint_version, conn.session["project_slug"], session_id)
+                        if version and session_id not in _RUNNING_TURNS:
+                            payload["checkpoint"] = version
+                    except OSError:
+                        _log.debug("heartbeat_stat_failed session=%s", session_id, exc_info=True)
+                await ws.send_text(_ev("pong", payload))
             except Exception:
                 return  # socket died between recv and send
         elif kind == "client_diag":

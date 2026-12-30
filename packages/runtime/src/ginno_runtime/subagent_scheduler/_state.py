@@ -14,12 +14,12 @@ import asyncio
 # depth check below is defense for sessions built before that rule.
 SUBAGENT_MAX_DEPTH = 2
 # P3 contract 3: the concurrency cap is now a SETTING (subagent.max_concurrent,
-# 1-16, default below), read dynamically on every spawn/validate; the env var
+# 1-128, default below), read dynamically on every spawn/validate; the env var
 # GINNO_SUBAGENT_MAX overrides with the highest priority (tests). This module
 # constant survives only as the documented default.
 SUBAGENT_MAX_CONCURRENT = 5
 SUBAGENT_MIN_CONCURRENT = 1
-SUBAGENT_MAX_CONCURRENT_LIMIT = 16
+SUBAGENT_MAX_CONCURRENT_LIMIT = 128
 
 # One-shot wrap-up instruction for a subagent whose turn died on the LangGraph
 # recursion limit (engine.py turn_recursion_limit): salvage a final report from
