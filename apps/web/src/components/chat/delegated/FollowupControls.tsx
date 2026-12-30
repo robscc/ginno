@@ -36,6 +36,9 @@ function ReminderForm({ snapshot, client, pending }: Props) {
   const [amount, setAmount] = useState(String(currentAmount));
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
+  // The session publishes an action error before awaiting a fresh snapshot.
+  // Only the form which initiated the pending action should surface it here.
+  const saveFailed = failed || (saving && pending && !!client.get().error);
   const seconds = reminderSeconds(amount, unit);
   const unchanged = !fired && seconds === followup?.remind_after;
   const interval = t(`interval.${currentUnit}`, { count: currentAmount });
@@ -53,7 +56,7 @@ function ReminderForm({ snapshot, client, pending }: Props) {
   return <fieldset disabled={pending || saving} className="min-w-0 border-t border-line pt-2">
     <legend className="pr-2 font-medium text-txt">{t("title")}</legend>
     <div className="grid gap-2">
-      <p role="status" className="text-txt">{saving ? t("saving") : !followup ? t("off")
+      <p role="status" className="text-txt">{saving && !saveFailed ? t("saving") : !followup ? t("off")
         : t(followup.pending ? "due" : fired ? "fired" : "armed", { interval })}</p>
       <p className="leading-relaxed text-muted">{t("hint")} {snapshot.contacts && t("shared")}</p>
       <div className="grid grid-cols-2 gap-2">
@@ -68,7 +71,7 @@ function ReminderForm({ snapshot, client, pending }: Props) {
         </label>
       </div>
       {seconds === null && <p role="alert" className="text-red">{t("invalid")}</p>}
-      {failed && <p role="alert" className="text-red">{t("failed")}</p>}
+      {saveFailed && <p role="alert" className="text-red">{t("failed")}</p>}
       <div className={actions}>
         <button type="button" className={primary} disabled={seconds === null || unchanged}
           onClick={() => seconds !== null && void save(seconds)}>{t(!followup ? "enable" : fired ? "again" : "adjust")}</button>
