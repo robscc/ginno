@@ -400,3 +400,36 @@ def test_product_features_without_chat(monkeypatch):
     data = usage_store.aggregate_product(14)
     assert data["totals"] == dict(active_days=0, sessions=0, turns=0, requests=0)
     assert data["sources"] == [dict(source=s, active_days=1, requests=1) for s in sorted(features)]
+
+
+def test_aggregate_cache_isolated_and_cleared_by_record(isolated_home):
+    _record(input_tokens=100, output_tokens=10)
+    ov = usage_store.aggregate_overview(7)
+    assert ov["totals"]["calls"] == 1
+    # callers may mutate the returned dict; the cached copy must stay intact
+    ov["totals"]["calls"] = 999
+    assert usage_store.aggregate_overview(7)["totals"]["calls"] == 1
+    # a new record invalidates the aggregate cache immediately
+    _record(input_tokens=100, output_tokens=10)
+    assert usage_store.aggregate_overview(7)["totals"]["calls"] == 2
+
+
+def test_aggregate_sessions_reuses_base_rows_across_sorts(monkeypatch, isolated_home):
+    _record(session_id="a", input_tokens=1000, output_tokens=1)
+    _record(session_id="b", input_tokens=10, output_tokens=2000)
+    calls: list[str] = []
+
+    real_load = usage_store.load_day
+
+    def track(day: str):
+        calls.append(day)
+        return real_load(day)
+
+    monkeypatch.setattr(usage_store, "load_day", track)
+    by_total = usage_store.aggregate_sessions(None, None, sort="total")
+    after_first = len(calls)
+    assert [r["session_id"] for r in by_total] == ["b", "a"]
+    by_input = usage_store.aggregate_sessions(None, None, sort="input")
+    assert [r["session_id"] for r in by_input] == ["a", "b"]
+    # re-sorting reuses the cached per-session aggregate (no second full scan)
+    assert len(calls) == after_first
