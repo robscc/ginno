@@ -1067,7 +1067,8 @@
       "confirmOrphans": "This deletes {n} file directories left by deleted sessions ({size} total). This cannot be undone. Active sessions are untouched.",
       "cleanupDone": "Cleaned {n} directories, freed {size}",
       "cleanupPartial": "Cleaned {ok} directories; {failed} failed (see the runtime log)",
-      "cleanupNothing": "Nothing to clean — no deleted-session files"
+      "cleanupNothing": "Nothing to clean — no deleted-session files",
+      "loading": "Scanning session files…"
     },
     "devices": {
       "title": "Devices & sync",
