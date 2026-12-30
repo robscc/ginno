@@ -35,6 +35,9 @@ export function useSessionSync(apply: (rows: SessionMeta[]) => void, revision: {
   const [sync, setSync] = useState<SessionSync>("idle");
   const request = useRef<(probe?: boolean) => Promise<void>>(async () => {});
   const reloadSessions = useCallback(() => request.current(), []);
+  // The home race refreshes more frequently than the sidebar. Share the
+  // in-flight read and probe the index before downloading rows there too.
+  const probeSessions = useCallback(() => request.current(true), []);
   useEffect(() => {
     let disposed = false, dirty = false, blocked = false;
     let version: string | null = null;
@@ -115,5 +118,5 @@ export function useSessionSync(apply: (rows: SessionMeta[]) => void, revision: {
       document.removeEventListener("visibilitychange", resume);
     };
   }, [apply, revision, reloadSessions]);
-  return { sync, reloadSessions };
+  return { sync, reloadSessions, probeSessions };
 }

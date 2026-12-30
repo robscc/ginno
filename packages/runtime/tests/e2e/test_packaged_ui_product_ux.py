@@ -146,7 +146,7 @@ def test_subagent_status_recovers_without_a_finish_event(app):
     })
     cases = [
         ("Running child", "running", "done", "Running", "Completed"),
-        ("Waiting child", "waiting", "failed", "Waiting for your answer", "Failed"),
+        ("Waiting child", "waiting", "failed", "Waiting for subtasks", "Failed"),
         ("Finished child", "done", "done", "Completed", "Completed"),
     ]
     children = {}
@@ -170,6 +170,8 @@ def test_subagent_status_recovers_without_a_finish_event(app):
     def record_read(request):
         if request.method == "GET" and request.url in urls:
             reads[urls[request.url]] += 1
+        if request.url.split("?")[0] == base + "/api/sessions":
+            reads[request.method] += 1
 
     page.on("request", record_read)
     page.on("framenavigated", lambda frame: navigations.append(frame.url) if frame == page.main_frame else None)
@@ -179,7 +181,10 @@ def test_subagent_status_recovers_without_a_finish_event(app):
     for title, _, _, initial_label, _ in cases:
         row = page.locator(".nav-item").filter(has=page.get_by_text(title, exact=True))
         expect(row.get_by_title(f"Status: {initial_label}", exact=True)).to_be_visible()
-    assert not reads
+    waiting = page.locator(".nav-item").filter(has=page.get_by_text("Waiting child", exact=True))
+    expect(waiting.get_by_role("button").first).to_have_accessible_name(re.compile("Waiting for subtasks"))
+    assert not any(reads[name] for name in children)
+    initial_reads = reads.copy()
     initial_navigations = list(navigations)
 
     # Commit server-side results without broadcasting subagent.status.
@@ -198,11 +203,16 @@ def test_subagent_status_recovers_without_a_finish_event(app):
     for title, _, _, _, terminal_label in cases:
         row = page.locator(".nav-item").filter(has=page.get_by_text(title, exact=True))
         expect(row.get_by_title(f"Status: {terminal_label}", exact=True)).to_be_visible()
-    assert reads == {"Running child": 1, "Waiting child": 1}
+    # A single changed index refreshes both children without polling each ID.
+    assert reads["HEAD"] > initial_reads["HEAD"]
+    assert reads["GET"] == initial_reads["GET"] + 1
+    assert not any(reads[name] for name in children)
     assert navigations == initial_navigations
 
-    page.clock.fast_forward(20_000)
-    assert reads == {"Running child": 1, "Waiting child": 1}
+    with page.expect_response(lambda r: r.request.method == "HEAD" and r.url.split("?")[0] == base + "/api/sessions"):
+        page.clock.fast_forward(20_000)
+    assert reads["GET"] == initial_reads["GET"] + 1
+    assert not any(reads[name] for name in children)
 
 
 def test_manual_archive_moves_a_recent_session_out_of_today(app):
@@ -743,11 +753,20 @@ def test_moved_artifact_requires_explicit_relink(app, tmp_path):
     assert hover.value.json()['file']['id'] == file_id
     assert hover.value.json()['exists'] is False
 
-    with page.expect_response(lambda res: urlsplit(res.url).path == preview_url) as preview:
+    # A missing file stays in the panel. Check its registration and offer a
+    # read-only retry without opening a broken preview or choosing a new path.
+    previews = []
+    page.on("request", lambda req: previews.append(req.url) if urlsplit(req.url).path == preview_url else None)
+    with page.expect_response(lambda res: urlsplit(res.url).path == artifact_url + '/metadata') as checked:
         name_label.click()
-    assert preview.value.status == 404
-    unchanged('preview')
-    page.keyboard.press('Escape')
+    assert checked.value.json()['exists'] is False
+    retry = page.get_by_role('button', name='Retry reading', exact=True)
+    expect(retry).to_be_visible()
+    with page.expect_response(lambda res: urlsplit(res.url).path == artifact_url + '/metadata') as retried:
+        retry.click()
+    assert retried.value.json()['exists'] is False
+    assert previews == []
+    unchanged('read-only retry')
 
     row = page.locator(f'[data-artifact-row="{artifact["id"]}"]')
     row.get_by_role('button', name='Artifact details', exact=True).click()
@@ -770,6 +789,7 @@ def test_moved_artifact_requires_explicit_relink(app, tmp_path):
     assert writes == [{'relink': {
         'path': str(target.resolve()), 'expected_ref': str(source), 'expected_file_id': file_id,
     }}]
+    expect(retry).to_have_count(0)
     expect(row.get_by_text(str(target.resolve()), exact=True)).to_be_visible()
     card.get_by_title('Close', exact=True).click()
 

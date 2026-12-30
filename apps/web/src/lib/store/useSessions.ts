@@ -222,7 +222,7 @@ export function useSessions({
     }
     setUnreadMap(next);
   }, [setActiveSession, setSessions, setUnreadMap, watchingSession]);
-  const { sync, reloadSessions } = useSessionSync(applySnapshot, revision);
+  const { sync, reloadSessions, probeSessions } = useSessionSync(applySnapshot, revision);
 
   const creatingRef = useRef(false);
   const newSession = useCallback(
@@ -522,6 +522,7 @@ export function useSessions({
     watchingSession,
     setActiveSession,
     reloadSessions,
+    probeSessions,
     newSession,
     removeSession,
     clearSubSessions,
