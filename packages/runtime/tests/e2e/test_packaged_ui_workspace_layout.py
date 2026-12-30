@@ -127,6 +127,52 @@ def test_long_session_title_and_touch_targets(app, tmp_path):
         touch.close()
 
 
+def test_chat_width_tracks_the_pane_and_preserves_draft(app):
+    from langchain_core.messages import AIMessage, HumanMessage
+    from test_packaged_ui_transcript_event_rows import save_messages
+
+    page, port, sid = app
+    save_messages(sid, [
+        HumanMessage(id="q", content="Show counts"),
+        AIMessage(id="a", content="```bash\nmake loc " + "x" * 240 + "\n```\n\n| Files | Lines |\n|---|---|\n| 30 | 120 |"),
+    ])
+    _set_width(page, 1440)
+    _skin(page, "light", artifacts=380)
+    open_session(page, port, sid)
+    area = page.locator(f'[data-chat-session="{sid}"]')
+    col = area.locator('[data-chat-scroll] > div').first
+    composer = area.locator('[data-chat-composer]')
+    expect(col.locator('pre').first).to_be_visible()
+    expect(col.locator('table')).to_be_visible()
+    draft = composer.locator('textarea')
+    draft.fill('Keep this draft')
+
+    def check_alignment():
+        page.wait_for_function("""sid => {
+            const pane = document.querySelector(`[data-chat-session="${sid}"]`);
+            const column = pane.querySelector('[data-chat-scroll] > div').getBoundingClientRect();
+            const input = pane.querySelector('[data-chat-composer]').getBoundingClientRect();
+            const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+            const width = Math.min(80 * rem, pane.clientWidth - 3 * rem);
+            return Math.abs(column.width - width) < 1 && Math.abs(column.left - input.left) < 1 &&
+                Math.abs(column.right - input.right) < 1;
+        }""", arg=sid, timeout=5000)
+        assert area.evaluate("node => node.scrollWidth <= node.clientWidth")
+        expect(draft).to_have_value('Keep this draft')
+
+    focus = page.get_by_role('button', name='Focus on chat')
+    focus.click()
+    expect(page.locator(_SESSIONS)).to_be_hidden()
+    expect(page.locator(_DETAILS)).to_be_hidden()
+    for width in (1237, 1440, 1920, 390, 1440):
+        _set_width(page, width)
+        check_alignment()
+    focus.click()
+    expect(page.locator(_SESSIONS)).to_be_visible()
+    expect(page.locator(_DETAILS)).to_be_visible()
+    check_alignment()
+
+
 def test_resize_collapse_focus_and_expand_workspace(app):
     page, port, sid = app
     _set_width(page, 1440)
