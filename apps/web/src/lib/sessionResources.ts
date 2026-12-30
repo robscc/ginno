@@ -405,14 +405,16 @@ export class SessionResourceManager {
 
   /** Sidecar restarted: reset backoff and retry every necessary session in batches of 2. */
   onTransportReset(): void {
-    this.reconnectQueue = [];
+    if (this.destroyed) return;
 
     for (const session of this.knownSessions) {
       const sid = session.id;
       if (this.isConnectionProtected(sid)) {
         const state = this.state(sid);
-        this.cancelRetry(state);
         state.socketOpen = this.probe.isSocketOpen?.(sid) ?? false;
+        // A flapping activity channel must not postpone an imminent retry.
+        if (!state.socketOpen && state.retryTimer && state.retryAttempt === 1) continue;
+        this.cancelRetry(state);
         if (state.socketOpen) continue;
         state.retryAttempt = 0;
         if (!this.reconnectQueue.includes(sid)) this.reconnectQueue.push(sid);
@@ -638,23 +640,21 @@ export class SessionResourceManager {
 
   // ── purge / destroy ──────────────────────────────────────────────────────
   purge(sid: string): void {
-    const state = this.states.get(sid);
-    if (state) {
-      this.cancelSleep(state);
-      this.cancelRetry(state);
-      state.generation += 1;
-      state.purged = true;
-      state.awake = false;
-      state.socketOpen = false;
-      state.cached = false;
-    }
+    const state = this.state(sid);
+    this.cancelSleep(state);
+    this.cancelRetry(state);
+    state.generation += 1;
+    state.purged = true;
+    state.awake = false;
+    state.socketOpen = false;
+    state.cached = false;
     this.warmQueue = this.warmQueue.filter((job) => job.sid !== sid);
     this.reconnectQueue = this.reconnectQueue.filter((id) => id !== sid);
     clearReadingAnchor(sid);
     this.probe.abortPending(sid);
     if (this.probe.purgeSession) this.probe.purgeSession(sid);
     else {
-      this.probe.sleepSocket(sid, state?.generation ?? 0);
+      this.probe.sleepSocket(sid, state.generation);
       this.probe.replaceMessages(sid, [], "purge");
     }
     this.probe.notify?.({ type: "purge", sid });

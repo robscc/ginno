@@ -45,6 +45,27 @@ _stopping_code_mode: set[str] = set()
 _approval_expiry: dict[str, asyncio.TimerHandle] = {}
 
 
+def bind_decision(sid: str, *, replay_to=None) -> str:
+    """One ID per ordinary approval/proposal, shared by live peers and reconnects.
+
+    It identifies a UI decision, not an execution turn. A cold restart issues a
+    fresh ID so a buffered pre-restart click cannot settle the restored prompt.
+    """
+    session = shared._SESSIONS.get(sid)
+    current = session.get("_decision_id") if session is not None and replay_to is not None else None
+    decision_id = current or uuid.uuid4().hex
+    if session is not None:
+        session["_decision_id"] = decision_id
+    peers = (replay_to,) if replay_to is not None else shared._SESSION_WS.get(sid, ())
+    for peer in peers:
+        # A legacy socket stays bound to its oldest unanswered prompt.
+        # A response on another socket must never advance this binding.
+        state = getattr(peer, "state", None)
+        if state is not None and not hasattr(state, "legacy_decision_id"):
+            state.legacy_decision_id = decision_id
+    return decision_id
+
+
 def has_approval_target(value: dict) -> bool:
     return any(key in value for key in _APPROVAL_FIELDS)
 
@@ -406,6 +427,8 @@ def resume_pending_interrupt(
     # Accept: clear the park BEFORE spawning so a second answer is rejected.
     _PENDING_RESUME.discard(session_id)
     _PENDING_KIND.pop(session_id, None)
+    if pending_kind in _DECISION_KINDS and (session := shared._SESSIONS.get(session_id)) is not None:
+        session.pop("_decision_id", None)
     _spawn_resume_task(session_id, resume_value, base_config)
     return True
 

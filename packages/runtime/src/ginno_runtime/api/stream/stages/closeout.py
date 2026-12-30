@@ -9,6 +9,8 @@ finalize 阶段；拆开只为满足「每文件 ≤600 行」的模块预算。
 
 from __future__ import annotations
 
+import asyncio
+
 from .. import engine as eng
 from ..outcome import TurnOutcome
 from .ctx import StreamTurnCtx
@@ -51,9 +53,13 @@ async def handle_turn_stopped(ctx: StreamTurnCtx) -> None:
         )
 
 
-async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
+async def handle_turn_error(
+    ctx: StreamTurnCtx, e: Exception, tool_ids: frozenset[str]
+) -> TurnOutcome:
     """Persist a failure or return the outcome of a continuation attempt."""
-    import asyncio
+    if ctx.stop_evt.is_set():
+        await handle_turn_stopped(ctx)
+        return TurnOutcome.STOPPED
 
     # A turn the USER steered mid-flight outran the budget it was sized
     # for: resume from the checkpoint with a fresh budget instead of
@@ -114,6 +120,7 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                     input_state=None,
                     command=None,
                     prior_stats=(ctx._mods_t0, ctx._turn_usage),
+                    prior_tool_ids=tool_ids,
                 )
     # Transient provider/network failure (SSL drop, connection error,
     # 429/5xx, stall watchdog): auto-retry from the latest checkpoint with
@@ -159,7 +166,13 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                     },
                 )
             )
-            await asyncio.sleep(_backoff)
+            # Race the timer against the same cooperative stop as chunked_stream.
+            timer = asyncio.create_task(asyncio.sleep(_backoff))
+            try:
+                await asyncio.wait({timer, ctx.stop_waiter}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                timer.cancel()
+                await asyncio.gather(timer, return_exceptions=True)
             if not ctx.stop_evt.is_set():
                 _retry_conf = {
                     **ctx.config,
@@ -187,7 +200,24 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                     _has_ckpt = bool(getattr(_snap, "values", None) or {})
                 except Exception:
                     _has_ckpt = False
-                if _has_ckpt or ctx.input_state is not None:
+                # A committed tool call may already have side effects. Never
+                # restart its input or resume at a pending tool/permission node.
+                if tool_ids:
+                    can_retry = (
+                        _has_ckpt
+                        and getattr(_snap, "next", ()) == ("agent",)
+                        and tool_ids <= {
+                            getattr(msg, "tool_call_id", None)
+                            for msg in _snap.values.get("messages") or []
+                            if getattr(msg, "type", None) == "tool"
+                        }
+                    )
+                else:
+                    pending = getattr(_snap, "next", ()) if _has_ckpt else ()
+                    can_retry = (_has_ckpt or ctx.input_state is not None) and not any(
+                        node in ("tools", "permission", "permission_wait", "code_mode_batch") for node in pending
+                    )
+                if can_retry and not ctx.stop_evt.is_set():
                     from .run import stream_graph_staged
 
                     return await stream_graph_staged(
@@ -196,7 +226,11 @@ async def handle_turn_error(ctx: StreamTurnCtx, e: Exception) -> TurnOutcome:
                         input_state=None if _has_ckpt else ctx.input_state,
                         command=None,
                         prior_stats=(ctx._mods_t0, ctx._turn_usage),
+                        prior_tool_ids=tool_ids,
                     )
+            if ctx.stop_evt.is_set():
+                await handle_turn_stopped(ctx)
+                return TurnOutcome.STOPPED
     eng._log.error(
         "turn_error session=%s turn=%s", ctx.session_id, ctx.turn_id, exc_info=e
     )

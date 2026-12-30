@@ -397,6 +397,7 @@ const TranscriptRow = memo(function TranscriptRow({
   dismissFailed, retryFailed, retryError, retryFromCheckpoint, delegationActions, remember, userId,
 }: RowProps) {
   const actionMessage = useMemo(() => messageForActions(m), [m]);
+  const unconfirmed = m.failReason === "unconfirmed";
   const bubbleBlocks = useMemo(() => receipt ? m.blocks.slice(1) : m.blocks, [receipt, m.blocks]);
   const tc = useTranslations("chat");
   const router = useRouter();
@@ -575,7 +576,7 @@ const TranscriptRow = memo(function TranscriptRow({
                 </button>
               </>
             )}
-            {retryable ? (
+            {retryable && !unconfirmed ? (
               <button
                 onClick={() => retryFailed(m.id)}
                 title={tc("sendFailed.titleRetry", { reason: failText(m.failReason) })}
@@ -585,7 +586,7 @@ const TranscriptRow = memo(function TranscriptRow({
                 <AlertCircle className="h-[18px] w-[18px] text-red" />
               </button>
             ) : (
-              <span title={tc("sendFailed.title", { reason: failText(m.failReason) })}>
+              <span title={unconfirmed ? tc("sendFailed.unconfirmed") : tc("sendFailed.title", { reason: failText(m.failReason) })}>
                 <AlertCircle className="h-[18px] w-[18px] shrink-0 text-red/50" />
               </span>
             )}
@@ -608,8 +609,10 @@ const TranscriptRow = memo(function TranscriptRow({
       {delegationActions && <DelegatedMessageActions {...delegationActions} message={actionMessage} align="right" />}
       {m.status === "failed" && (
         <div className="selectable text-[10px] text-red/80">
-          {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
-          {retryable && tc("sendFailed.retryHint")}
+          {unconfirmed ? tc("sendFailed.unconfirmed") : <>
+            {tc("sendFailed.label")}{m.failReason ? `: ${failText(m.failReason)}` : ""}
+            {retryable && tc("sendFailed.retryHint")}
+          </>}
         </div>
       )}
       {/* AgentTeam 投递回执 sysline（backlog P1-1）。三态语义严格区分：

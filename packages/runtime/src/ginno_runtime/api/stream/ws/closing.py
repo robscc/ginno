@@ -24,9 +24,13 @@ def close_connection(ws: WebSocket, session_id: str, conn: WsConn) -> None:
     conn.watcher_task.cancel()
     # Drop this socket from the broadcast registry (a dead entry would
     # otherwise linger until the next send attempt pruned it).
-    _SESSION_WS[session_id] = [
+    remaining = [
         w for w in (_SESSION_WS.get(session_id) or []) if w is not ws
     ]
+    if remaining:
+        _SESSION_WS[session_id] = remaining
+    else:
+        _SESSION_WS.pop(session_id, None)
     from .... import cua_wait
 
     if (wait := cua_wait.waiting.get(session_id)) and not wait.attached():

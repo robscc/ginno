@@ -83,6 +83,8 @@ async def run_receive_loop(conn: WsConn) -> None:
         try:
             msg = json.loads(raw)
         except json.JSONDecodeError:
+            msg = None
+        if not isinstance(msg, dict):
             await ws.send_text(
                 _ev(
                     "error",
@@ -92,6 +94,20 @@ async def run_receive_loop(conn: WsConn) -> None:
             continue
 
         kind = msg.get("type")
+        # A failed broadcast can prune this socket before transport close finishes.
+        # Transport pings carry no session data. A subscriber can still drain
+        # already published receipts while the runtime rebuilds its session.
+        if kind != "ping" and not conn.is_current():
+            from ....server_shared import _SESSIONS, _close_dropped_socket
+            from ....session_meta import _find_meta
+            from .handshake import unknown_session_frame
+
+            # Preserve the deleted-session response for an unaccepted invoke.
+            if kind == "invoke" and session_id not in _SESSIONS and _find_meta(session_id) is None:
+                await ws.send_text(unknown_session_frame(session_id, turn_id=msg.get("turn_id")))
+            else:
+                await _close_dropped_socket(ws)
+            return
         if kind == "invoke":
             await handle_invoke(conn, msg)
         elif kind == "btw":

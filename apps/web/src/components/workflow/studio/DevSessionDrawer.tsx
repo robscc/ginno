@@ -32,6 +32,7 @@ import { mapHistoryToMsgs, type SessionMsg } from "@/components/session/sessionB
 import { useSessionTurn } from "@/components/session/useSessionTurn";
 
 interface VersionPropose {
+  decisionId?: string;
   workflow_id: string;
   from_version: number;
   diff: string;
@@ -175,6 +176,7 @@ function DrawerStream({
         case "version.propose":
           // The whole point of the drawer: the dev agent's DSL edit proposal.
           setPropose({
+            decisionId: typeof ev.decisionId === "string" ? ev.decisionId : undefined,
             workflow_id: ev.workflow_id as string,
             from_version: (ev.from_version as number) ?? 0,
             diff: (ev.diff as string) ?? "",
@@ -234,11 +236,8 @@ function DrawerStream({
     });
   }
 
-  /** Exact ChatStream wire format (ChatStream.tsx respondPropose): the plain
-   *  permission_response channel with no propose_id — the server tracks the
-   *  pending proposal interrupt per session and resumes it with {decision}. */
   function respondPropose(decision: "allow" | "deny") {
-    respond(decision);
+    if (!propose || !respond(decision, propose.decisionId)) return;
     const p = propose;
     setPropose(null);
     if (p) {

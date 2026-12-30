@@ -162,9 +162,8 @@ def _steer_inject(session_id: str, text: str, payload: dict) -> None:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return  # 非 asyncio 上下文（不该发生）：放弃补投，steer 仍会被活 turn 吸收
-    if session_id in _STEER_WATCHERS:
-        return
-    _STEER_WATCHERS[session_id] = loop.create_task(_rescue_steer(session_id, steer_id))
+    # Each watcher checks one steer_id, even when several tasks finish in the same turn.
+    _STEER_WATCHERS[steer_id] = loop.create_task(_rescue_steer(session_id, steer_id))
 
 
 async def _rescue_steer(session_id: str, steer_id: str) -> None:
@@ -188,7 +187,7 @@ async def _rescue_steer(session_id: str, steer_id: str) -> None:
                 _queue_injection(session_id, entry.get("text") or "", payload)
                 return
     finally:
-        _STEER_WATCHERS.pop(session_id, None)
+        _STEER_WATCHERS.pop(steer_id, None)
 
 
 # --------------------------------------------------------------------------- #

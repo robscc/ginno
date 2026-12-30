@@ -541,3 +541,68 @@ def test_segmented_history_page_and_append(client, patch_build_model, tmp_path, 
     updated = _history(client, sid, turns=2)
     assert _ids(updated["messages"])[-2:] == ["u-6", "tool-6"]
     assert updated == _original(monkeypatch, client, sid, turns=2)
+
+
+def test_recovery_rewind_outside_tail_before_rerun(
+    client, patch_build_model, tmp_path, monkeypatch
+):
+    from ginno_runtime import checkpointer
+
+    sid = _session(client, patch_build_model, tmp_path)
+    first = _save(sid, [*_turn(0), *_turn(1)])["configurable"]["checkpoint_id"]
+    expected = _history(client, sid, turns=1)
+    _save(sid, _turn(2))
+    _save(sid, _turn(3))
+    cp = FileCheckpointer("default")
+    assert cp.truncate_to(sid, first)
+    path = checkpointer.checkpoint_path("default", sid)
+    lines = path.read_bytes().split(b"\n")
+    monkeypatch.setattr(checkpointer, "_TAIL_WINDOW_MIN_B", len(b"\n".join(lines[-3:])) + 10)
+    assert _history(client, sid, turns=1) == expected
+    assert history_index._load_meta("default", sid)["checkpoint_id"] == first
+    params = {
+        "turns": 1,
+        "before": expected["page"]["before"],
+        "revision": expected["page"]["revision"],
+    }
+    assert _ids(_history(client, sid, **params)["messages"])[0] == "u-0"
+
+
+def test_recovery_append_during_index_build(client, patch_build_model, tmp_path, monkeypatch):
+    sid = _session(client, patch_build_model, tmp_path)
+    _save(sid, _turn(0))
+    original = FileCheckpointer.get_tuple
+    appended = []
+
+    def read_then_append(self, config):
+        result = original(self, config)
+        if not appended and config["configurable"]["thread_id"] == sid:
+            appended.append(_save(sid, [*_turn(0), *_turn(1)])["configurable"]["checkpoint_id"])
+        return result
+
+    monkeypatch.setattr(FileCheckpointer, "get_tuple", read_then_append)
+    page = _history(client, sid, turns=1)
+    assert _ids(page["messages"])[0] == "u-1"
+    assert history_index._load_meta("default", sid)["checkpoint_id"] == appended[0]
+    assert page == _original(monkeypatch, client, sid, turns=1)
+
+
+def test_recovery_stale_v2_index_after_archived_rewind(client, patch_build_model, tmp_path):
+    from ginno_runtime.checkpoint_segment import apply_segment, plan_segment
+    from ginno_runtime.checkpointer import checkpoint_path
+
+    sid = _session(client, patch_build_model, tmp_path)
+    first = _save(sid, _turn(0))["configurable"]["checkpoint_id"]
+    _save(sid, _turn(1))
+    path = checkpoint_path("default", sid)
+    plan = plan_segment(path, keep_mb=0.001)
+    assert plan and plan.archive_bytes > 0
+    apply_segment(plan, backup="first")
+    assert _ids(_history(client, sid, turns=1)["messages"])[0] == "u-1"
+    stale = dict(history_index._load_meta("default", sid))
+    assert FileCheckpointer("default").truncate_to(sid, first)
+    # Previous readers could store the discarded turn under the post-rewind signature.
+    stale.update(format=2, source=history_index._source_sig(path), indexed_size=path.stat().st_size)
+    assert history_index._store_meta_only("default", sid, stale)
+    assert _ids(_history(client, sid, turns=1)["messages"])[0] == "u-0"
+    assert history_index._load_meta("default", sid)["checkpoint_id"] == first

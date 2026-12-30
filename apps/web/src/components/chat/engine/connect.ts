@@ -8,11 +8,12 @@ import {
   foldTaskEventBlocks,
   type Block,
 } from "@/components/chat/blocks";
-import { mid, payloadFromBlocks, type ChatMsg } from "../streamCore";
+import { isReplyPlaceholder, mid, payloadFromBlocks, type ChatMsg } from "../streamCore";
 import type { EngineCtx } from "./ctx";
 import { dropAbsorbedSteers } from "./steer";
 
 export function armSocketReady(ctx: EngineCtx, sid: string) {
+  ctx.socketReadyRef.current[sid]?.reject(new Error("socket replaced"));
   let resolve!: () => void;
   let reject!: (e: unknown) => void;
   const promise = new Promise<void>((res, rej) => {
@@ -28,38 +29,37 @@ export function waitForSocketOpen(ctx: EngineCtx, sid: string, timeoutMs = 8000)
   const sock = ctx.socketsRef.current[sid];
   if (sock?.readyState === WebSocket.OPEN) return Promise.resolve(true);
   const entry = ctx.socketReadyRef.current[sid];
-  if (!entry) return Promise.resolve(false);
-  return Promise.race([
-    entry.promise.then(
-      () => true,
-      () => false,
-    ),
-    new Promise<boolean>((res) => setTimeout(() => res(false), timeoutMs)),
-  ]);
+  if (!entry || !sock || sock.readyState !== WebSocket.CONNECTING) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    const finish = () => {
+      clearTimeout(timer);
+      resolve(ctx.socketsRef.current[sid] === sock && sock.readyState === WebSocket.OPEN);
+    };
+    entry.promise.then(finish, finish);
+  });
 }
 
-function disconnected(ctx: EngineCtx, sid: string, row: ChatMsg): ChatMsg {
+function disconnected(ctx: EngineCtx, sid: string, row: ChatMsg, failReason = "connLost"): ChatMsg {
   if ((ctx.session?.id === sid && ctx.session.type === "team") ||
       ctx.g.sessions?.find((s) => s.id === sid)?.type === "team") {
     return applyTeamReceipts(row, [{ receipt: "stalled", reason: "unconfirmed" }]);
   }
-  return { ...row, status: "failed", failReason: "connLost" };
+  return { ...row, status: "failed", failReason };
 }
 
 // Abandon an in-flight turn after a socket drop that the server cannot
 // answer for (legacy fallback): the user bubble keeps its retry payload.
 export function abandonLiveTurn(ctx: EngineCtx, sid: string) {
+  const live = ctx.liveBySessionRef.current[sid];
   ctx.liveBySessionRef.current[sid] = null;
   ctx.streamAgentRef.current[sid] = null;
   ctx.busyBySessionRef.current[sid] = false;
   ctx.serverRunningRef.current[sid] = false;
-  ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).map((m) =>
-    m.role === "user" && m.status === "sending"
-      ? // failReason 存稳定 key（渲染时经 chat.sendFailed.* 翻译），避免把
-        // 成品文案烤进状态——语言切换后历史气泡仍能跟上。
-        disconnected(ctx, sid, m)
-      : m,
-  );
+  ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? [])
+    .filter(m => m.id !== live || m.role !== "assistant" || !isReplyPlaceholder(m.blocks))
+    .map(m => m.role === "user" && m.status === "sending"
+      ? disconnected(ctx, sid, m, "unconfirmed") : m);
   ctx.syncDisplay(sid);
 }
 
@@ -183,20 +183,16 @@ export function reconcileTurnFromHistory(ctx: EngineCtx, sid: string): Promise<v
     // the socket drop that caused this reconcile — drop those entries instead
     // of re-sending them (design §3.3, exactly-once).
     dropAbsorbedSteers(ctx, sid, mapped);
-    // 压缩信号（2026-11-06 /compact 实案）：摘要消息以 "[conversation
-    // summary]" 开头随历史下发。压缩会把早于摘要的消息整体抹掉——此刻
-    // 仍在 "sending" 的气泡（WS 已发出、只是断线没等到 message.end）若
-    // 未出现在历史里，大概率不是"没送达"而是"被压缩吃掉了"（用户实测
-    // /compact 成功但气泡被误标「未送达」）。此时按已送达静默收口：直接
-    // 丢弃占位气泡，不标 failed、不诱导重发（重发 /compact 无害但误导）。
+    // An older summary cannot acknowledge an unrelated new user message.
+    // Only /compact itself can intentionally disappear into that summary.
     const compactedAway = mapped.some(
       (m) => m.role === "user" && textOf(m).startsWith("[conversation summary]"),
     );
     for (const p of pending) {
       const delivered = mapped.some(
-        (m) => m.role === "user" && (m.teamDelivery && p.turnId ? m.turnId === p.turnId : textOf(m) === textOf(p)),
+        (m) => m.role === "user" && (p.turnId ? m.turnId === p.turnId : textOf(m) === textOf(p)),
       );
-      if (!delivered && !compactedAway) {
+      if (!delivered && !(compactedAway && /^\/compact(?:\s|$)/.test(textOf(p)))) {
         mapped.push(disconnected(ctx, sid, p));
       }
     }
@@ -209,10 +205,6 @@ export function reconcileTurnFromHistory(ctx: EngineCtx, sid: string): Promise<v
     .then(() => undefined)
     .catch(() => {
       if (newerTurn()) return;
-      // 历史拉取失败也要解除 busy——否则 reconcile 之后永远「运行中」。
-      ctx.liveBySessionRef.current[sid] = null;
-      ctx.streamAgentRef.current[sid] = null;
-      ctx.busyBySessionRef.current[sid] = false;
-      ctx.syncDisplay(sid);
+      abandonLiveTurn(ctx, sid);
     });
 }

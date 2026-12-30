@@ -6,7 +6,7 @@
 - 热更新：有会话归属的本地 shell 用 FIFO 交接，保留原进程和日志（tasks/swap.py）。
 - 普通退出：清理 shell 进程组，重启对账标 interrupted（D4）。
 - detached（P2）：start_new_session 独立进程组 + wrapper 把退出码落盘到
-  exit_code 文件；sidecar 死后进程继续跑，重启按 exit 文件/pid 存活认领。
+  exit_code 文件；sidecar 死后进程继续跑，重启按 exit 文件或已核实的 FIFO wrapper 认领。
 
 注入（完成/healthy/watch）由 inject 模块在 reaper 的 asyncio 上下文里触发
 ——registry 只管进程与状态机，消息怎么进 session 是 inject 的事。
@@ -123,8 +123,9 @@ class Task:
         self.last_watch_at = 0.0
         self.watch_events = 0
         self.watch_muted = record.get("watch_muted") or False
+        self.transition = threading.Lock()
         self.pending_stop = False
-        # detached 认领：非子进程，只能轮询 exit 文件 + pid 存活
+        # FIFO 认领后通过 exit_code 和 wrapper 身份确认退出。
         self.adopted = False
         self.stopping = False
         # remove() 置位：reader 见此旗即停，避免给已删目录重建 spool
@@ -148,30 +149,39 @@ class TaskRegistry:
 
     def start(self) -> None:
         """lifespan 启动：载入索引 + detached 认领 + 起 reaper。"""
+        if self.started:
+            return
         records = store.read_index()
         changed = store.startup_migrate(records)
         streams = {}
         for tid, _ in changed:
             rec = records[tid]
             handoff = rec.pop("swap_pending", False)
-            if not rec.get("swap_token") or not (handoff or rec.get("detached")):
-                continue
-            rec["adoptable"] = False
-            try:
-                stream = swap.attach(rec)
-                if stream is not None:
-                    streams[tid] = stream
-                    rec.update(status=store.STATUS_RUNNING, ended_at=None, interrupted_note="")
-            except OSError:
-                _log.exception("task_reattach_failed task=%s", tid)
-            if tid not in streams:
-                # A very short command can finish before its owner changes.
+            rec.pop("adoptable", None)
+            if rec.get("swap_token") and (handoff or rec.get("detached")):
                 try:
-                    rec.update(status=store.STATUS_FINISHED, exit_code=int(store.exit_code_path(tid).read_text()))
+                    stream = swap.attach(rec)
+                    if stream is not None:
+                        streams[tid] = stream
+                        rec.update(status=store.STATUS_RUNNING, ended_at=None, interrupted_note="")
+                except OSError:
+                    _log.exception("task_reattach_failed task=%s", tid)
+            if tid not in streams and (handoff or rec.get("detached")):
+                # A persisted PID alone cannot distinguish the original process from reuse.
+                try:
+                    code = int(store.exit_code_path(tid).read_text())
                 except (ValueError, OSError):
-                    rec["interrupted_note"] = "task handoff unavailable"
-            store.write_meta(tid, rec)
-        self._adopt_detached(records)
+                    rec["interrupted_note"] = "task ownership or exit unavailable"
+                else:
+                    ended = rec["ended_at"]
+                    rec.update(status=store.STATUS_FINISHED, exit_code=code, interrupted_note="",
+                               dur=_fmt_dur(ended - (rec.get("started_at") or ended)))
+        store.write_index(records)
+        for tid, _ in changed:
+            try:
+                store.write_meta(tid, records[tid])
+            except OSError:
+                _log.exception("task_meta_write_failed task=%s", tid)
         if changed:
             try:
                 from ..lastwords import REASON_RUNNING, record_background_tasks
@@ -184,7 +194,7 @@ class TaskRegistry:
             for tid, rec in records.items():
                 if rec.get("status") == store.STATUS_RUNNING:
                     t = Task(rec)
-                    t.adopted = bool(rec.get("detached")) or tid in streams
+                    t.adopted = tid in streams
                     if tid in streams:
                         for watch, fired in zip(t.watches, rec.get("watch_fired", [])):
                             watch.fired = fired
@@ -201,45 +211,6 @@ class TaskRegistry:
 
         resume_remote_tasks(self, records.values())
         _log.info("tasks_registry_started live=%d", len(self._tasks))
-
-    def _adopt_detached(self, records: dict[str, dict]) -> None:
-        """P2 认领：adoptable（detached 且重启前 running）按事实翻状态。"""
-        now = time.time()
-        for tid, rec in list(records.items()):
-            if not rec.get("adoptable"):
-                continue
-            exit_code: int | None = None
-            try:
-                raw = store.exit_code_path(tid).read_text().strip()
-                exit_code = int(raw)
-            except (OSError, ValueError):
-                pass
-            pid = rec.get("pid")
-            alive = False
-            if pid:
-                try:
-                    os.kill(int(pid), 0)
-                    alive = True
-                except (ProcessLookupError, PermissionError, ValueError, TypeError):
-                    alive = False
-            if exit_code is not None:
-                rec["status"] = store.STATUS_FINISHED
-                rec["exit_code"] = exit_code
-                rec["ended_at"] = rec.get("ended_at") or now
-                rec["dur"] = _fmt_dur((rec["ended_at"] or now) - (rec.get("started_at") or now))
-                rec["adoptable"] = False
-            elif alive:
-                # 进程还在跑：翻回 running，reaper 轮询 exit 文件收尾。
-                rec["status"] = store.STATUS_RUNNING
-                rec["interrupted_note"] = ""
-                _log.info("task_adopted task=%s pid=%s", tid, pid)
-            else:
-                # 进程没了且没留退出码（被 SIGKILL / 机器重启）：保持
-                # interrupted，但注明不是本次 app quit 杀的。
-                rec["adoptable"] = False
-                rec["interrupted_note"] = "process gone (no exit code recorded)"
-            store.write_meta(tid, rec)
-        store.write_index(records)
 
     def _handoff(self, tasks: list[Task]) -> list[Task]:
         """Stop old readers before publishing the handoff to a new runtime."""
@@ -346,6 +317,8 @@ class TaskRegistry:
     def update_external(self, task_id: str, **fields: Any) -> None:
         task = self._get(task_id)
         with self._lock:
+            if task.removed or task.record["status"] != store.STATUS_RUNNING:
+                return
             records = store.read_index()
             updated = {**task.record, **fields}
             records[task_id] = updated
@@ -353,16 +326,8 @@ class TaskRegistry:
             task.record = updated
 
     def finish_external(self, task_id: str, status: str, result: str, *, failed: bool = False) -> None:
-        task = self._get(task_id)
-        if task.removed or task.record["status"] != store.STATUS_RUNNING:
-            return
-        if result:
-            store.append_log(task_id, result + "\n")
-        now = time.time()
-        self.update_external(task_id, status=status, result_summary=result[:12000],
-                             exit_code=1 if failed else 0 if status == store.STATUS_FINISHED else None,
-                             ended_at=now, dur=_fmt_dur(now - task.record["started_at"]))
-        self._emit_event(task, status)
+        code = 1 if failed else 0 if status == store.STATUS_FINISHED else None
+        self._finalize(self._get(task_id), status, code, result=result)
 
     def external_stop_requested(self, task_id: str) -> bool:
         return bool(self._get(task_id).record.get("cancel_requested"))
@@ -382,8 +347,7 @@ class TaskRegistry:
             if record.get("source") == "shell_handoff":
                 self._shell_handoffs[tid][0].set()
             elif (task.proc is not None and task.proc.poll() is None) or (task.adopted and record.get("swap_token")):
-                task.pending_stop = "user"
-                self._signal_stop(task)
+                self.stop(tid)
             # A signal/event is a request. Only the collector or reaper confirms exit.
             try:
                 async with asyncio.timeout(STOP_GRACE_S + 3):
@@ -394,8 +358,6 @@ class TaskRegistry:
                 raise
 
         task.lease = Lease(owner, "shell", tid, stop_owned)
-        if task.adopted and not record.get("swap_token"):
-            task.lease.fail("重启后只剩进程号，无法核实所有权。请在任务面板核对进程。", retry=False)
 
     def adopt_shell(self, record: dict, stop: threading.Event, worker: asyncio.Task) -> dict:
         """The original collector retains the pipes, deadline and process ownership."""
@@ -637,18 +599,12 @@ class TaskRegistry:
             if rec.get("status") != store.STATUS_RUNNING:
                 self._drain_watch_events(t, inject=False)
                 continue
-            # 超时（bg_run 显式 timeout=null → timeout_s None → 永不超时）。
-            # 只发一次信号，随后照常走 _poll_exit——否则每轮 continue 会让
-            # 已杀进程永远轮不到终结（首轮测试实测踩中）。
-            timeout_s = rec.get("timeout_s")
-            if (
-                timeout_s is not None
-                and not t.pending_stop
-                and now - (rec.get("started_at") or now) > float(timeout_s)
-            ):
-                t.pending_stop = "timeout"
-                self._signal_stop(t)
-            exited, exit_code = self._poll_exit(t)
+            with t.transition:
+                exited, exit_code = self._poll_exit(t)
+                timeout_s = rec.get("timeout_s")
+                if (not exited and not t.pending_stop and timeout_s is not None
+                        and now - (rec.get("started_at") or now) > float(timeout_s)):
+                    self._request_stop(t, "timeout")
             if exited:
                 status = (
                     store.STATUS_STOPPED
@@ -674,20 +630,6 @@ class TaskRegistry:
             if t.reader:
                 t.reader.join(timeout=2)
             return True, code
-        if t.adopted:
-            # 认领的 detached 进程：非子进程不能 waitpid——exit 文件优先，
-            # pid 消失次之（SIGKILL 不会有 exit 文件，退出码未知）。
-            try:
-                raw = store.exit_code_path(t.record["id"]).read_text().strip()
-                return True, int(raw)
-            except (OSError, ValueError):
-                pass
-            pid = t.record.get("pid")
-            try:
-                os.kill(int(pid), 0)  # type: ignore[arg-type]
-                return False, None
-            except (ProcessLookupError, TypeError, ValueError):
-                return True, None
         if t.proc is None:
             return True, t.record.get("exit_code")
         rc = t.proc.poll()
@@ -755,29 +697,43 @@ class TaskRegistry:
     # 终态
     # ------------------------------------------------------------------ #
 
-    def _finalize(self, t: Task, status: str, exit_code: int | None) -> None:
+    def _finalize(self, t: Task, status: str, exit_code: int | None, *, result: str | None = None) -> None:
         now = time.time()
-        rec = t.record
+        with self._lock:
+            rec = t.record
+            if t.removed or rec["status"] != store.STATUS_RUNNING:
+                return
+            final = dict(rec, status=status, exit_code=exit_code, ended_at=now,
+                         dur=_fmt_dur(now - (rec.get("started_at") or now)))
+            if result is not None:
+                final["result_summary"] = result[:12000]
+            records = store.read_index()
+            records[rec["id"]] = final
+            store.write_index(records)
+            rec.update(final)
+            if result:
+                try:
+                    store.append_log(rec["id"], result + "\n")
+                except OSError:
+                    _log.exception("task_result_log_failed task=%s", rec["id"])
+            try:
+                store.write_meta(rec["id"], rec)
+            except OSError:
+                _log.exception("task_meta_write_failed task=%s", rec["id"])
         if t.lease:
             if status == store.STATUS_INTERRUPTED:
                 t.lease.fail("任务监控已中断，无法确认进程退出。请在系统中核对任务。", retry=False)
             else:
                 t.lease.finish()
-        rec["status"] = status
-        rec["exit_code"] = exit_code
-        rec["ended_at"] = now
-        rec["dur"] = _fmt_dur(now - (rec.get("started_at") or now))
-        with self._lock:
-            records = store.read_index()
-            records[rec["id"]] = rec
-            store.write_index(records)
-        store.write_meta(rec["id"], rec)
         _log.info(
             "task_finalized task=%s status=%s exit=%s dur=%s",
             rec["id"], status, exit_code, rec["dur"],
         )
         if rec.get("swap_token"):
-            (store.task_dir(rec["id"]) / "stream").unlink(missing_ok=True)
+            try:
+                (store.task_dir(rec["id"]) / "stream").unlink(missing_ok=True)
+            except OSError:
+                _log.exception("task_stream_cleanup_failed task=%s", rec["id"])
         self._emit_event(t, status)
 
     # ------------------------------------------------------------------ #
@@ -785,21 +741,30 @@ class TaskRegistry:
     # ------------------------------------------------------------------ #
 
     def _signal(self, t: Task, sig: int) -> None:
-        # 整组投递：detached 与非 detached 现在都是独立进程组（start_new_
-        # session），killpg 覆盖整棵命令树——旧实现对非 detached 只
-        # send_signal 顶层 shell，`a && b` 复合命令的孙进程漏杀。pid 缺失
-        # （极旧记录）回退只杀进程本体。
+        # Only a verified wrapper or our own still-live session leader may be signalled.
+        pid = t.record.get("pid")
+        if type(pid) is not int or not 1 < pid <= 2**31 - 1 or t.record["status"] != store.STATUS_RUNNING:
+            return
         try:
-            if t.adopted and t.record.get("swap_token"):
-                if swap.owns_group(t.record):
-                    os.killpg(t.record["pid"], sig)
+            if t.adopted:
+                if not swap.owns_group(t.record):
+                    return
+            elif t.proc is None or t.proc.pid != pid or t.proc.poll() is not None or os.getpgid(pid) != pid:
                 return
-            if t.record.get("pid"):
-                os.killpg(os.getpgid(int(t.record["pid"])), sig)
-            elif t.proc is not None:
-                t.proc.send_signal(sig)
-        except (ProcessLookupError, PermissionError, OSError):
+            os.killpg(pid, sig)
+        except (OSError, OverflowError):
             pass
+
+    def _request_stop(self, t: Task, reason: str) -> None:
+        # Called under t.transition. A failed dispatch must leave a release
+        # retry possible and must not turn a later natural exit into a stop.
+        t.pending_stop = reason
+        try:
+            self._signal_stop(t)
+        except Exception:
+            t.pending_stop = False
+            t.stopping = False
+            raise
 
     def _signal_stop(self, t: Task) -> None:
         if t.stopping:
@@ -835,8 +800,10 @@ class TaskRegistry:
             if handoff := self._shell_handoffs.get(task_id):
                 handoff[0].set()
             return dict(t.record)
-        t.pending_stop = "user"
-        self._signal_stop(t)
+        with t.transition:
+            if t.pending_stop or t.record["status"] != store.STATUS_RUNNING or self._poll_exit(t)[0]:
+                return dict(t.record)
+            self._request_stop(t, "user")
         _log.info("task_stop_requested task=%s", task_id)
         return dict(t.record)
 
@@ -848,17 +815,20 @@ class TaskRegistry:
         if current and current.get("source") == "shell_handoff" and current.get("status") == store.STATUS_RUNNING:
             raise ValueError("Stop the shell task before removing it")
         with self._lock:
+            records = store.read_index()
+            if task_id not in records and task_id not in self._tasks:
+                raise KeyError(f"unknown task: {task_id}")
+            records.pop(task_id, None)
+            store.write_index(records)
             t = self._tasks.pop(task_id, None)
+            if t is not None:
+                t.removed = True
         if t is not None:
-            t.removed = True
             if t.lease:
                 t.lease.finish("任务记录已移除，请在系统中核实退出状态。")
             if t.record.get("status") == store.STATUS_RUNNING:
                 t.pending_stop = "user"
                 self._signal_stop(t)
-        records = store.read_index()
-        records.pop(task_id, None)
-        store.write_index(records)
         store.remove_task_dir(task_id)
         _log.info("task_removed task=%s", task_id)
 

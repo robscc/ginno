@@ -89,7 +89,7 @@ jobs:
           CHANGED="$(git diff --name-only "$BASE_SHA...HEAD")"
           echo "$CHANGED"
           TRANSCRIPT=false
-          if grep -Eq '(^packages/runtime/tests/e2e/test_packaged_ui_(transcript_event_rows|stream_display|inline_image|plan_dag)\.py$)|(^apps/web/src/components/chat/(ChatStream\.tsx$|Markdown(Image)?\.tsx$|liveTyping\.ts$|typingPace\.ts$|blocks\.tsx$|blocks/(chips|sources|subagentCards|reportFold|ProcessFold)\.(ts|tsx)$|stream/(FindBar|TranscriptList|findHighlight|useSessionFind|useTranscriptViewport|useChatEventBridge)\.(ts|tsx)$))|(^apps/web/src/lib/(sessionFind(\.test)?|contextActivity)\.ts$)|(^apps/web/src/components/(FloatingPane|chat/(TaskCard|CommandPreview)|shell/ContextActivityButton)\.tsx$)' <<< "$CHANGED"; then
+          if grep -Eq '(^packages/runtime/tests/e2e/test_packaged_ui_(transcript_event_rows|stream_display|inline_image|plan_dag|chaos_recovery)\.py$)|(^apps/web/src/components/chat/(ChatStream\.tsx$|engine/(activityChannel|connect|history|sessionHistory|socketOpen)\.ts$|Markdown(Image)?\.tsx$|liveTyping\.ts$|typingPace\.ts$|blocks\.tsx$|blocks/(chips|sources|subagentCards|reportFold|ProcessFold)\.(ts|tsx)$|stream/(FindBar|TranscriptList|findHighlight|useSessionFind|useTranscriptViewport|useChatEventBridge)\.(ts|tsx)$))|(^apps/web/src/lib/(sessionFind(\.test)?|contextActivity)\.ts$)|(^apps/web/src/components/(FloatingPane|chat/(TaskCard|CommandPreview)|shell/ContextActivityButton)\.tsx$)' <<< "$CHANGED"; then
             TRANSCRIPT=true
           fi
           echo "transcript=$TRANSCRIPT" >> "$GITHUB_OUTPUT"
@@ -398,6 +398,7 @@ jobs:
           tests/e2e/test_packaged_ui_cua_profile_activity.py
           tests/e2e/test_packaged_ui_pending_tasks.py
           tests/e2e/test_packaged_ui_session_race.py
+          tests/e2e/test_packaged_ui_chaos_recovery.py
           tests/e2e/test_packaged_ui_compaction.py
           tests/e2e/test_packaged_ui_rainbow_edge.py
           tests/e2e/test_packaged_ui_responses_images.py

@@ -94,3 +94,31 @@ def test_allowed_tool_needs_no_permission(create_session, ws_conv):
     assert "permission.request" not in names
     assert "tool.end" in names
     assert "message.end" in names
+
+
+def test_stale_decision_cannot_authorize_second_write(create_session, ws_conv):
+    """The same visible turn pauses twice. B's delayed click must not write b.txt."""
+    sid = create_session([
+        script(tool_calls=[script_tool_call("write_file", {"path": name, "content": name})])
+        for name in ("a.txt", "b.txt")
+    ] + [script(text="finished")])
+    with ws_conv(sid) as a, ws_conv(sid) as b:
+        a.invoke("two writes")
+        first = a.recv_until("permission.request", "error")[-1]
+        assert first["event"] == "permission.request"
+        first_id = first.get("decisionId", "stale")
+        assert b.recv_until("permission.request", "error")[-1].get("decisionId", "stale") == first_id
+        a.send({"type": "permission_response", "decision": "allow", "decisionId": first_id})
+        second = b.recv_until("permission.request", "error", "message.end")[-1]
+        assert second["event"] == "permission.request", second
+        assert first["turn_id"] == second["turn_id"]
+        b.send({"type": "permission_response", "decision": "allow", "decisionId": first_id})
+        b.respond_permission("allow")  # An ambiguous untagged decision from the other window.
+        b.send({"type": "ping"})
+        assert b.recv_until("pong", "error", "message.end")[-1]["event"] == "pong"
+        b.send({"type": "permission_response", "decision": "deny", "decisionId": second.get("decisionId")})
+        assert b.recv_until("message.end", "error")[-1]["event"] == "message.end"
+    root = paths.session_files_dir("default", sid)
+    assert (root / "a.txt").read_text() == "a.txt"
+    assert not (root / "b.txt").exists()
+    assert first["decisionId"] and second["decisionId"] != first["decisionId"]

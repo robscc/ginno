@@ -4,6 +4,7 @@ import { readingMessageId, readingRowKey } from "../stream/transcriptReading";
 import type { HistoryPage } from "@/lib/api/sessions";
 import type { EngineCtx } from "./ctx";
 import { mergeSettledHistory, readHistory } from "./history";
+import { reconcileTurnFromHistory } from "./connect";
 import { createSessionHistoryOps } from "./sessionHistory";
 
 const getSessionHistoryPage = vi.fn();
@@ -33,10 +34,12 @@ function ctx(): EngineCtx {
     historyRef: { current: new Map() },
     storeRef: { current: {} },
     curSessionIdRef: { current: "s1" },
+    sendSeqRef: { current: {} },
     busyBySessionRef: { current: {} },
     serverRunningRef: { current: {} },
     compactionRef: { current: {} },
     liveBySessionRef: { current: {} },
+    streamAgentRef: { current: {} },
     orphanStreamRef: { current: {} },
     syncDisplay: vi.fn(),
     resourceEpochRef: { current: {} },
@@ -64,6 +67,158 @@ describe("history reads under resource generations", () => {
     });
     return { c, ...ops };
   }
+
+  const text = (text: string) => ({ kind: "text" as const, text });
+  const user = { id: "t", role: "user" as const, blocks: [text("same")] };
+  const reply = { id: "a", role: "assistant" as const, blocks: [text("answer")] };
+  const file = { kind: "file" as const, fileId: "f", name: "report" };
+
+  it.each(["same text", "past compaction", "persisted turn", "read failure"])("reconnect matches pending user by turn: %s", async mode => {
+    const { c } = warmSession();
+    const pending = { ...user, id: "local", status: "sending" as const, turnId: "new" };
+    c.storeRef.current.s1 = [pending, { ...reply, blocks: [], turnId: "new" }];
+    c.liveBySessionRef.current.s1 = reply.id;
+    c.busyBySessionRef.current.s1 = true;
+    const prior = mode === "past compaction" ? { ...user, blocks: [text("[conversation summary] previous")] } : user;
+    if (mode === "read failure") getSessionHistoryPage.mockRejectedValueOnce(new TypeError("offline"));
+    else getSessionHistoryPage.mockResolvedValueOnce(response(mode === "persisted turn"
+      ? [prior, { ...user, id: "new", blocks: [text("normalized")] }] : [prior]));
+    await reconcileTurnFromHistory(c, "s1");
+    const rows = c.storeRef.current.s1;
+    expect(c.busyBySessionRef.current.s1).toBe(false);
+    expect(rows.filter(row => row.turnId === "new")).toHaveLength(1);
+    if (mode === "persisted turn") expect(rows.at(-1)?.id).toBe("new");
+    else expect(rows.at(-1)).toMatchObject({ ...pending, status: "failed",
+      failReason: mode === "read failure" ? "unconfirmed" : "connLost" });
+    if (mode === "read failure") {
+      const reconciled = mergeSettledHistory([{ ...user, id: "saved", turnId: "new" }], rows);
+      expect(reconciled.map(m => m.id)).toEqual(["saved"]);
+    }
+  });
+
+  it.each(["active", "ended", "hint before load completes"])("cold send racing history: %s", async phase => {
+    const { c, loadInitialHistory, refreshSessionHistory } = warmSession();
+    c.historyRef.current.clear();
+    const read = deferred<ReturnType<typeof response>>();
+    const checkpoint = response([{ ...user, id: "previous" }, { ...reply, id: "previous-a" }, user, reply]);
+    getSessionHistoryPage.mockReturnValueOnce(read.promise).mockResolvedValue(checkpoint);
+    loadInitialHistory("s1");
+    await Promise.resolve();
+    c.storeRef.current.s1 = [
+      { ...user, id: "local-u", turnId: "t" },
+      { ...reply, id: "local-a", turnId: "t", blocks: [text("answer"), file] },
+    ];
+    if (phase === "active") c.liveBySessionRef.current.s1 = "local-a";
+    if (phase === "hint before load completes") refreshSessionHistory("s1");
+    read.resolve(checkpoint);
+    await c.historyRef.current.get("s1")!.pending;
+    await c.historyRef.current.get("s1")!.pending;
+    const rows = c.storeRef.current.s1;
+    expect(rows.map(r => r.turnId)).toEqual(["previous", "previous", "t", "t"]);
+    expect(rows.at(-1)?.blocks).toEqual([text("answer"), file]);
+    if (phase === "active") expect(rows.at(-1)?.id).toBe(c.liveBySessionRef.current.s1);
+  });
+
+  it.each(["ended", "stopped", "failed"])("late cached read preserves %s content and retry state", async phase => {
+    const { c, revalidateVisibleHistory } = warmSession();
+    const read = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(read.promise);
+    revalidateVisibleHistory("s1");
+    await Promise.resolve();
+    const local = { ...reply, id: "live", turnId: "t", blocks: [text("answer extended"), file],
+      stopped: phase === "stopped", failed: phase === "failed" };
+    const draft = { ...user, id: "retry", status: "failed" as const, blocks: [file] };
+    c.storeRef.current.s1 = [local, draft];
+    read.resolve(response([user, reply]));
+    await c.historyRef.current.get("s1")!.pending;
+    expect(c.storeRef.current.s1).toMatchObject([user, { blocks: local.blocks, failed: local.failed, stopped: local.stopped }, draft]);
+  });
+
+  it.each([429, 503, "unchanged"])("recovers a missed completion after %s", async fault => {
+    vi.useFakeTimers();
+    try {
+      const { c, refreshSessionHistory } = warmSession();
+      if (fault === "unchanged") getSessionHistoryPage.mockResolvedValueOnce(response([]));
+      else getSessionHistoryPage.mockRejectedValueOnce(Object.assign(new Error(), { ginnoStatus: fault }));
+      const next = response([user, reply]);
+      next.page.revision = "rev2";
+      getSessionHistoryPage.mockResolvedValue(next);
+      refreshSessionHistory("s1");
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(getSessionHistoryPage).toHaveBeenCalledTimes(2);
+      expect(c.storeRef.current.s1).toMatchObject([user, reply]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each(["passive", "newer send finished", "unchanged", "switched away"])("limits stale reads: %s", async mode => {
+    vi.useFakeTimers();
+    try {
+      const { c, revalidateVisibleHistory, refreshSessionHistory } = warmSession();
+      getSessionHistoryPage.mockResolvedValue(response([]));
+      if (mode === "passive") revalidateVisibleHistory("s1");
+      else refreshSessionHistory("s1");
+      await c.historyRef.current.get("s1")!.pending;
+      if (mode === "newer send finished") c.sendSeqRef.current.s1 = 1;
+      if (mode === "switched away") c.curSessionIdRef.current = "s2";
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(getSessionHistoryPage).toHaveBeenCalledTimes(mode === "unchanged" ? 3 : 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([429, 503, 404])("coalesces hints during a cold HTTP %i failure", async status => {
+    const { c, loadInitialHistory, refreshSessionHistory } = warmSession();
+    c.historyRef.current.clear();
+    getSessionHistoryPage.mockRejectedValueOnce(Object.assign(new Error(), { ginnoStatus: status }))
+      .mockResolvedValueOnce(response([user, reply]));
+    loadInitialHistory("s1");
+    for (let i = 0; i < 8; i++) refreshSessionHistory("s1");
+    await c.historyRef.current.get("s1")!.pending;
+    await c.historyRef.current.get("s1")!.pending;
+    expect(getSessionHistoryPage).toHaveBeenCalledTimes(status === 404 ? 1 : 2);
+    if (status === 404) expect(c.historyRef.current.get("s1")!.initial?.kind).toBe("failed");
+    else expect(c.storeRef.current.s1).toMatchObject([user, reply]);
+  });
+
+  it("keeps the interrupted reply separate from a late persisted error", async () => {
+    const { c, revalidateVisibleHistory } = warmSession();
+    const interrupted = { ...reply, turnId: "t", failed: true, blocks: [file] };
+    const error = { ...reply, turnId: "t", id: "err", error: true, blocks: [text("failure")] };
+    c.storeRef.current.s1 = [interrupted, error];
+    getSessionHistoryPage.mockResolvedValue({ ...response([user]), last_error: { turn_id: "t", message: "failure" } });
+    revalidateVisibleHistory("s1");
+    await c.historyRef.current.get("s1")!.pending;
+    const rows = c.storeRef.current.s1;
+    expect(rows.filter(row => row.error)).toHaveLength(1);
+    expect(rows).toMatchObject([user, interrupted, { error: true }]);
+  });
+
+  it("preserves a file only once on repeated orphan adoption", async () => {
+    const { c, refreshSessionHistory } = warmSession();
+    c.orphanStreamRef.current.s1 = true;
+    c.liveBySessionRef.current.s1 = "live";
+    c.storeRef.current.s1 = [{ ...reply, turnId: "t", id: "live", blocks: [file] }];
+    getSessionHistoryPage.mockResolvedValue(response([user, { ...reply, blocks: [file] }]));
+    for (let i = 0; i < 3; i++) {
+      refreshSessionHistory("s1");
+      await c.historyRef.current.get("s1")!.pending;
+      expect(c.storeRef.current.s1).toMatchObject([user, { id: "a", blocks: [file] }]);
+    }
+  });
+
+  it("keeps an adopted live row if the turn ends before an older read returns", async () => {
+    const { c, refreshSessionHistory } = warmSession();
+    const read = deferred<ReturnType<typeof response>>();
+    getSessionHistoryPage.mockReturnValueOnce(read.promise);
+    c.storeRef.current.s1 = [{ ...user, history: true }, { ...reply, turnId: "t", history: true }];
+    c.liveBySessionRef.current.s1 = "a";
+    refreshSessionHistory("s1");
+    await Promise.resolve();
+    c.liveBySessionRef.current.s1 = null;
+    c.storeRef.current.s1[1] = { ...c.storeRef.current.s1[1], ts: 123, blocks: [file] };
+    read.resolve(response([user]));
+    await c.historyRef.current.get("s1")!.pending;
+    expect(c.storeRef.current.s1).toMatchObject([user, { id: "a", blocks: [file] }]);
+  });
 
   it("combines overlapping completion hints into one trailing read", async () => {
     const { c, refreshSessionHistory } = warmSession();

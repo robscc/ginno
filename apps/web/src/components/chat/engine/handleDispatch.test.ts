@@ -105,7 +105,7 @@ import { ReplyMergeWindow } from "@/lib/notifyHub";
 import { createDisplayScheduler, handle } from "@/components/chat/engine/handle";
 import type { EngineCtx } from "@/components/chat/engine/ctx";
 
-import { respond } from "./actions";
+import { respond, respondPropose } from "./actions";
 
 const SID = "s1";
 type AnyRec = Record<string, unknown>;
@@ -1025,6 +1025,36 @@ it("sends one targeted approval, ignores stale clicks, and restores the same pen
   handle(bag.ctx, SID, { event: "permission.request", tool: "bash" });
   respond(bag.ctx, "deny");
   expect(JSON.parse(send.mock.calls.at(-1)![0])).toEqual({ type: "permission_response", decision: "deny" });
+});
+
+it.each(["permission.request", "version.propose"])("%s sends only the rendered decision and retains it on send failure", event => {
+  vi.stubGlobal("WebSocket", { OPEN: 1 });
+  vi.stubGlobal("window", { setTimeout: vi.fn() });
+  const send = vi.fn();
+  const socket = { send, readyState: 1 } as unknown as WebSocket;
+  const { ctx } = makeBag({ curSessionIdRef: { current: SID }, socketsRef: { current: { [SID]: socket } } });
+  ctx.steerQ.onResume = vi.fn();
+  ctx.setProposeResult = vi.fn();
+  const render = () => {
+    ctx.permission = ctx.permsRef.current[SID];
+    ctx.propose = ctx.proposeRef.current[SID];
+  };
+  const click = () => event === "permission.request" ? respond(ctx, "allow") : respondPropose(ctx, "allow");
+  const frame = { event, tool: "write_file", workflow_id: "w", turn_id: "same" };
+  handle(ctx, SID, { ...frame, decisionId: "old" });
+  render();
+  handle(ctx, SID, { ...frame, decisionId: "current" });
+  click();
+  expect(send).not.toHaveBeenCalled();
+  render();
+  send.mockImplementationOnce(() => { throw new Error("closed"); });
+  click();
+  expect(ctx.setProposeResult).not.toHaveBeenCalled();
+  click();
+  click();
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(send.mock.calls.at(-1)![0])).toEqual({ type: "permission_response", decision: "allow", decisionId: "current" });
+  vi.unstubAllGlobals();
 });
 
 it("retires an unanswered approval only when its own native parent finishes", () => {

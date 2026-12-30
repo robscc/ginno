@@ -111,6 +111,7 @@ export interface EngineDeps {
   session: SessionMeta | null;
   onUsageChange?: (u: SessionUsage) => void;
   onContextChange?: (c: ContextState) => void;
+  permission: PermissionPrompt | null;
   propose: VersionPropose | null;
   input: string;
   attachments: Attachment[];
@@ -184,7 +185,7 @@ const EMPTY_RUNS: WorkflowRun[] = [];
 
 export function useChatStreamEngine(deps: EngineDeps) {
   const {
-    g, steerQ, session, onUsageChange, onContextChange, propose,
+    g, steerQ, session, onUsageChange, onContextChange, permission, propose,
     input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,
@@ -454,7 +455,7 @@ export function useChatStreamEngine(deps: EngineDeps) {
 
   // 子模块共用的 ctx：每 render 组装一次，闭包语义与拆分前逐 render 重建一致。
   const ctx: EngineCtx = {
-    g, steerQ, session, onUsageChange, onContextChange, propose,
+    g, steerQ, session, onUsageChange, onContextChange, permission, propose,
     input, attachments, fileAttachments, target,
     setTranscript, setRuns, setLiveId, setWsStatus, setPermission, setPropose,
     setStreamAgent, setServerRunning, setCompaction, setInput, setAttachments, setTarget, setMenu,

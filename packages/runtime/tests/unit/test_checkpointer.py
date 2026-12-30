@@ -489,9 +489,9 @@ def test_tail_window_no_anchor_falls_back(monkeypatch, isolated_home):
     calls = {"n": 0}
     real = ck._read_log
 
-    def spy(p):
+    def spy(p, **kwargs):
         calls["n"] += 1
-        return real(p)
+        return real(p, **kwargs)
 
     monkeypatch.setattr(ck, "_read_log", spy)
     monkeypatch.setattr(ck, "_TAIL_WINDOW_MIN_B", 64)
@@ -547,3 +547,101 @@ def test_fork_only_reads_active_chain(isolated_home, monkeypatch):
     monkeypatch.setattr(ck, "_TAIL_WINDOW_MAX_B", 254)
     monkeypatch.setattr(ck, "_read_log", lambda *_: pytest.fail("read entire log"))
     assert [m.id for m in cp.fork_messages("s1")] == ["summary", "keep", "mid"]
+
+
+def test_recovery_complete_event_without_newline(isolated_home):
+    cp = FileCheckpointer("p")
+    first = empty_checkpoint()
+    cp.put(_cfg(), first, {}, {})
+    log = _log(isolated_home)
+    original = log.read_bytes()
+    log.write_bytes(original[:-1])
+    assert cp.get_tuple(_cfg()).checkpoint["id"] == first["id"]
+    cp.put(_cfg(), empty_checkpoint(), {}, {})
+    cp._drop_caches("s1")
+    assert log.read_bytes().startswith(original)
+    assert FileCheckpointer("p").get_tuple(_cfg(checkpoint_id=first["id"])) is not None
+
+
+def test_recovery_binary_tail_and_unicode_separator(isolated_home):
+    cp = FileCheckpointer("p")
+    cp.put(_cfg(), empty_checkpoint(), {}, {"messages": "v\u20281"})
+    log = _log(isolated_home)
+    with log.open("ab") as stream:
+        stream.write(b'{"op":"cp","id":"\xe4\xb8')
+    assert load_entries(log)[0]["channel_versions"]["messages"] == "v\u20281"
+    assert cp.get_tuple(_cfg()) is not None
+    cp.put(_cfg(), empty_checkpoint(), {}, {})
+    assert len(load_entries(log)) == 2
+
+
+@pytest.mark.parametrize("operation", ["ftruncate", "replace"])
+def test_recovery_failed_repair_or_migration_stops_append(isolated_home, monkeypatch, operation):
+    import os
+
+    cp = FileCheckpointer("p")
+    cp.put(_cfg(), empty_checkpoint(), {}, {})
+    log = _log(isolated_home)
+    if operation == "replace":
+        source = log.with_suffix(".json")
+        source.write_text(json.dumps({"checkpoints": load_entries(log)}))
+        log.unlink()
+    else:
+        source = log
+        with log.open("ab") as stream:
+            stream.write(b'{"op":')
+    original = source.read_bytes()
+
+    def fail(*args):
+        raise OSError("injected failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, operation, fail)
+        if operation == "ftruncate":
+            patch.setattr(os, "truncate", fail)
+        with pytest.raises(OSError, match="injected failure"):
+            cp.put(_cfg(), empty_checkpoint(), {}, {})
+    assert source.read_bytes() == original
+    assert not list(log.parent.glob("*.tmp"))
+    assert log.exists() == (source == log)
+    cp.put(_cfg(), empty_checkpoint(), {}, {})
+    assert len(load_entries(log)) == 2
+
+
+def test_recovery_partial_append_failure(isolated_home, monkeypatch):
+    from ginno_runtime import checkpointer
+
+    cp = FileCheckpointer("p")
+    first = empty_checkpoint()
+    cp.put(_cfg(), first, {}, {})
+    log = _log(isolated_home)
+    prefix = log.read_bytes()
+
+    class PartialWrite:
+        def __init__(self, path, mode, **kwargs):
+            self.stream = open(path, mode, **kwargs)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.stream.close()
+
+        def __getattr__(self, name):
+            return getattr(self.stream, name)
+
+        def write(self, data):
+            self.stream.write(data[:12])
+            raise OSError("injected partial write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checkpointer, "open", PartialWrite, raising=False)
+        with pytest.raises(OSError, match="injected partial write"):
+            cp.put(_cfg(), empty_checkpoint(), {}, {})
+    assert log.read_bytes().startswith(prefix) and log.stat().st_size == len(prefix) + 12
+    cp._drop_caches("s1")
+    restarted = FileCheckpointer("p")
+    assert restarted.get_tuple(_cfg()).checkpoint["id"] == first["id"]
+    last = empty_checkpoint()
+    restarted.put(_cfg(), last, {}, {})
+    assert [e["checkpoint_id"] for e in load_entries(log)] == [first["id"], last["id"]]

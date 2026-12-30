@@ -89,6 +89,7 @@ from .checkpoint_log import (  # noqa: F401  (re-export: moved log helpers/const
     _INTERRUPT_CHANNEL,
     _LOG_VERSION,
     _MESSAGES_CHANNEL,
+    _MissingTruncateTarget,
     _PATH_LOCKS,
     _PATH_LOCKS_GUARD,
     _msg_id,
@@ -117,7 +118,10 @@ from .checkpoint_log import (  # noqa: F401  (re-export: moved log helpers/const
 _log = logging.getLogger(__name__)
 
 
-def _read_log(path: Path, *, cache_signature: tuple[int, ...] | None = None) -> list[dict]:
+def _read_log(
+    path: Path, *, cache_signature: tuple[int, ...] | None = None,
+    early_out: dict[str, list] | None = None,
+) -> list[dict]:
     """Fold the whole event log into the entry list (see module docstring).
 
     2026-11-08 切分感知：主文件首部 seg 事件引用的归档段（<sid>.seg.N.
@@ -127,8 +131,9 @@ def _read_log(path: Path, *, cache_signature: tuple[int, ...] | None = None) -> 
     A ``cache_signature`` allows limited listings to retain a bounded suffix
     when the fold used only the main file and its signature stayed stable.
     """
-    text = path.read_text(encoding="utf-8")
-    lines = text.splitlines()
+    # Split on physical LF only. A torn UTF-8 sequence belongs to the last
+    # event, and Unicode line separators are legal inside JSON strings.
+    lines = path.read_text(encoding="utf-8", errors="surrogateescape").split("\n")
     # seg header 检测：首 2 行内找 {"op":"seg",...}（首行可能是 v2 header）
     seg = None
     for i, raw in enumerate(lines[:3]):
@@ -144,7 +149,7 @@ def _read_log(path: Path, *, cache_signature: tuple[int, ...] | None = None) -> 
         if ev.get("op") not in ("header",):
             break
     if seg is None:
-        entries = _fold_events(lines)
+        entries = _fold_events(lines, early_out)
         if cache_signature is not None:
             _remember_list_suffix(path, cache_signature, entries)
         return entries
@@ -159,11 +164,11 @@ def _read_log(path: Path, *, cache_signature: tuple[int, ...] | None = None) -> 
     for a in archives:
         try:
             all_lines.extend(
-                a.read_text(encoding="utf-8").splitlines())
+                a.read_text(encoding="utf-8", errors="surrogateescape").split("\n"))
         except OSError:
             _log.warning("checkpoint_archive_missing path=%s", a)
     all_lines.extend(lines[idx + 1:])  # 主段（跳过 seg header 行）
-    return _fold_events(all_lines)
+    return _fold_events(all_lines, early_out)
 
 
 # A bounded suffix of the verified fold, reused only for the same file version.
@@ -329,16 +334,20 @@ def _read_tail(path: Path, early_out: dict[str, list] | None = None) -> list[dic
         with open(path, "rb") as fh:
             fh.seek(start)
             chunk = fh.read(size - start)
-        lines = chunk.decode("utf-8", "replace").splitlines()
+        lines = chunk.decode("utf-8", "surrogateescape").split("\n")
         if start > 0 and lines:
             lines = lines[1:]  # 窗口首行可能被切半
-        entries = _fold_events(lines, early_out)
+        try:
+            entries = _fold_events(lines, early_out, window=True)
+        except _MissingTruncateTarget:
+            # The target can also live in an archive outside the main file.
+            return _read_log(path, early_out=early_out)
         if start == 0:
             return entries
         if entries and _has_full_anchor(entries):
             return entries
         if window >= _TAIL_WINDOW_MAX_B:
-            return _read_log(path)  # 超长 delta 链：回退全量（正确性优先）
+            return _read_log(path, early_out=early_out)  # 超长 delta 链：回退全量（正确性优先）
         window *= 4
 
 
@@ -496,33 +505,32 @@ class FileCheckpointer(
         except OSError:
             _log.warning("checkpoint_legacy_unlink_failed path=%s", legacy)
 
-    def _repair_tail(self, log: Path) -> None:
-        """Drop a torn last line left by a crash mid-append.
-
-        Readers already ignore an unparsable LAST line, but a later append
-        would turn that line into interior corruption — which they refuse to
-        skip. Trimming the incomplete tail before every commit keeps the log
-        parseable after a crash (only the uncommitted event is lost)."""
+    @staticmethod
+    def _repair_tail(fh) -> None:
+        """Repair under the append lock. A failed repair must abort the append."""
+        size = fh.seek(0, os.SEEK_END)
+        if not size:
+            return
+        fh.seek(-1, os.SEEK_END)
+        if fh.read(1) == b"\n":
+            return
+        pos = size - 1
+        while pos:
+            step = min(4096, pos)
+            pos -= step
+            fh.seek(pos)
+            if (nl := fh.read(step).rfind(b"\n")) != -1:
+                pos += nl + 1
+                break
+        fh.seek(pos)
         try:
-            with open(log, "rb+") as fh:
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                if size == 0:
-                    return
-                fh.seek(-1, os.SEEK_END)
-                if fh.read(1) == b"\n":
-                    return
-                pos = size - 1
-                while pos > 0:
-                    step = min(4096, pos)
-                    pos -= step
-                    fh.seek(pos)
-                    if (nl := fh.read(step).rfind(b"\n")) != -1:
-                        os.truncate(log, pos + nl + 1)
-                        return
-                os.truncate(log, 0)
-        except OSError:
-            _log.warning("checkpoint_tail_repair_failed path=%s", log)
+            json.loads(fh.read())
+        except json.JSONDecodeError:
+            os.ftruncate(fh.fileno(), pos)
+        else:
+            # Readers already expose a complete final event without its LF.
+            fh.write(b"\n")
+            fh.flush()
 
     def _append(
         self, session_id: str, events: list[dict]
@@ -547,24 +555,20 @@ class FileCheckpointer(
         with self._write_lock, _path_lock(log):
             self._migrate_legacy(session_id)
             payload = "".join(_event_line(e) for e in events)
-            created = not log.exists()
-            if not created:
-                self._repair_tail(log)
-            else:
-                payload = _event_line(_header_event(session_id)) + payload
             log.parent.mkdir(parents=True, exist_ok=True)
-            with open(log, "a", encoding="utf-8") as fh:
+            with open(log, "a+b") as fh:
                 if fcntl is not None:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                # Closing the descriptor releases flock even on a failed flush.
+                self._repair_tail(fh)
                 before = _file_sig(log)
-                try:
-                    fh.write(payload)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                finally:
-                    if fcntl is not None:
-                        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            return before, _file_sig(log), created
+                created = fh.seek(0, os.SEEK_END) == 0
+                if created:
+                    payload = _event_line(_header_event(session_id)) + payload
+                fh.write(payload.encode("utf-8"))
+                fh.flush()
+                os.fsync(fh.fileno())
+                return before, _file_sig(log), created
 
     def put(
         self,
