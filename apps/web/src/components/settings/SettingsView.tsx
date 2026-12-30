@@ -25,6 +25,7 @@ import { HooksSettings } from "./HooksSettings";
 import { EnvVarsSettings } from "./EnvVarsSettings";
 import { SessionFilesSettings } from "./SessionFilesSettings";
 import { DeviceSyncSettings } from "./DeviceSyncSettings";
+import { ProductUsage } from "./usage/ProductUsage";
 import { UsageSettings } from "./UsageSettings";
 import { SynthesisQualitySettings } from "./SynthesisQualitySettings";
 import { DiagnosticsSettings } from "./DiagnosticsSettings";
@@ -93,6 +94,8 @@ function TabPanel({ tab, leaveRef }: { tab: string; leaveRef: React.MutableRefOb
       return <EnvVarsSettings />;
     case "usage":
       return <UsageSettings />;
+    case "product-usage":
+      return <ProductUsage />;
     case "session-files":
       return <SessionFilesSettings />;
     case "devices":

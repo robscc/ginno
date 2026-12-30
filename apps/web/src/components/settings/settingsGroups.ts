@@ -38,6 +38,7 @@ export type SettingsTabKey =
   | "hooks"
   | "env"
   | "usage"
+  | "productUsage"
   | "sessionFiles"
   | "synthesis"
   | "devices";
@@ -108,6 +109,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     color: "#2dd4bf",
     tabs: [
       { id: "usage", label: "usage" },
+      { id: "product-usage", label: "productUsage" },
       { id: "session-files", label: "sessionFiles" },
       { id: "devices", label: "devices" },
       { id: "synthesis-quality", label: "synthesis" },

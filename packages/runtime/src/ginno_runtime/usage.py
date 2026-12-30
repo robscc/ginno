@@ -135,6 +135,11 @@ NON_CONTEXT_SOURCES = frozenset({
 _CONTEXT_SCAN_ROWS = 20
 
 
+def logical_turn_id(turn_id: str) -> str:
+    """Undo closeout's auto-retry/steer suffix, keeping explicit retries distinct."""
+    return re.sub(r"--[as]\d+-[0-9a-f]{6}$", "", turn_id)
+
+
 def last_turn_growth_tokens(session_id: str) -> int | None:
     """Estimate growth from recent successful calls, newest first, since the last rewrite."""
     from . import usage_store
@@ -152,7 +157,7 @@ def last_turn_growth_tokens(session_id: str) -> int | None:
                 continue
             if int(row.get("input_tokens") or 0) <= 0:
                 continue
-            tid = re.sub(r"--[as]\d+-[0-9a-f]{6}$", "", row.get("turn_id") or "")
+            tid = logical_turn_id(row.get("turn_id") or "")
             if not tid:
                 break
             if groups and row.get("model") != groups[0][0].get("model"):

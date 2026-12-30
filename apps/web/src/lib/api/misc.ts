@@ -4,10 +4,25 @@
  *
  * Split out of lib/runtime.ts, which re-exports every name unchanged.
  */
-import { BASE, H, json } from "./core";
+import { BASE, H, json, jsonStrict } from "./core";
 import type { UsageGrid, UsageOverview, UsageRequests, UsageSessions } from "../types";
 
 // ---- usage telemetry (usage-stats-design.md §5) ----
+export type ProductDays = 7 | 14 | 30;
+type ChatCounts = { sessions: number; turns: number; requests: number };
+export type ProductUsageReport = {
+  days: ProductDays;
+  from_date: string;
+  to_date: string;
+  totals: ChatCounts & { active_days: number };
+  daily: (ChatCounts & { date: string })[];
+  sources: { source: string; active_days: number; requests: number }[];
+};
+
+export function getProductUsage(days: ProductDays = 30) {
+  return jsonStrict<ProductUsageReport>(`${BASE}/usage/product?days=${days}`, { cache: "no-store" });
+}
+
 export async function getUsageOverview(days = 30) {
   return json<UsageOverview>(`${BASE}/usage/overview?days=${days}`);
 }
