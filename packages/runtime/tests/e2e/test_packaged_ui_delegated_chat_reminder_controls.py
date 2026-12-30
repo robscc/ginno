@@ -63,13 +63,31 @@ def test_owner_reminder_controls(handoff_app, size):  # noqa: F811
         expect(controls.get_by_role("button", name="开启提醒")).to_be_disabled()
     assert len(requests) == 1
     amount.fill("61")
-    page.route(endpoint, lambda route: route.fulfill(status=409, json={"detail": "revision changed"}), times=1)
+    # A 409 is known before the follow-up GET completes. Keep the form
+    # locked while reconciling, but never keep telling the user it is saving.
+    held = []
+    detail = f"**{BASE}/{mid}?*"
+
+    def conflict(route):
+        page.route(detail, lambda request: held.append(request), times=1)
+        route.fulfill(status=409, json={"detail": "revision changed"})
+
+    page.route(endpoint, conflict, times=1)
     with page.expect_response(lambda response: response.url == endpoint and response.status == 409):
         click("开启提醒")
     expect(controls.get_by_role("alert")).to_be_visible()
     expect(status).to_have_text("未开启")
     expect(amount).to_have_value("61")
-    controls.get_by_role("button", name="开启提醒").dblclick()
+    enable = controls.get_by_role("button", name="开启提醒")
+    expect(enable).to_be_disabled()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert len(held) == 1
+    held[0].continue_()
+    expect(enable).to_be_enabled(timeout=15_000)
+    enable.dblclick()
     expect(status).to_contain_text("61 秒")
     page.reload()
     wait_for_session_socket(page, app.sid, require_turn_state=True)
