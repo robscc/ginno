@@ -354,6 +354,7 @@ const BlockContent = React.memo(function BlockContent({
     sessionId: imageSessionId, streaming: !!streaming, trackLoaded,
   } : null, [imageSessionId, streaming, trackLoaded]);
   const result: React.ReactNode[] = [];
+  const galleryCounts = new Map<string, number>();
   let i = 0;
   let key = 0;
   const mcpUiMap = useMcpToolsWithUi();
@@ -442,7 +443,17 @@ const BlockContent = React.memo(function BlockContent({
         if (!image.fileId || !inlineImages.has(image.fileId)) images.push(chatImageSource(image));
         i++;
       }
-      out.push(<ImageGallery key={key++} images={images} />);
+      // History places generated images after the prose. Key a registered
+      // gallery by its files and versions so moving it keeps an open menu,
+      // but changing the target cannot transfer a save action to a new file.
+      if (images.length && images.every(image => image.fileId)) {
+        const id = JSON.stringify(images.map(image => [image.fileId, image.url]));
+        const occurrence = galleryCounts.get(id) ?? 0;
+        galleryCounts.set(id, occurrence + 1);
+        out.push(<ImageGallery key={`gallery-${occurrence}-${id}`} images={images} />);
+      } else {
+        out.push(<ImageGallery key={key++} images={images} />);
+      }
       continue;
     }
     if (b.kind === "text") {
