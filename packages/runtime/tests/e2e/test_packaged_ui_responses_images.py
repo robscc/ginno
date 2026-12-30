@@ -457,6 +457,28 @@ def test_desktop_chat_image_save_selected_directory_and_conflicts(tmp_path, monk
             expect(uploaded).to_be_visible()
             page.reload()
             page.locator(".nav-item.group", has_text=title).click()
+            # A short screenshot must keep both preview and menu clickable.
+            # Exercise a 69 x 30 CSS-pixel thumbnail and a constrained row.
+            more = uploaded.locator("..").get_by_role("button", name="More image actions")
+            expect(more).to_be_visible()
+            # Measure the restored controls together after the live row has settled.
+            for width in (69, 310):
+                more.click(trial=True)
+                boxes = more.evaluate("""(button, w) => {
+                    const img = button.parentElement.querySelector('img');
+                    img.style.width = w + 'px';
+                    img.style.height = '30px';
+                    const preview = img.parentElement.getBoundingClientRect();
+                    const menu = button.getBoundingClientRect();
+                    return [preview.toJSON(), menu.toJSON()];
+                }""", width)
+                preview_box, menu_box = boxes
+                assert menu_box["width"] >= 28 and preview_box["width"] >= 69, boxes
+                assert (menu_box["left"] >= preview_box["right"] or menu_box["top"] >= preview_box["bottom"]), boxes
+            more.click()
+            expect(save_image).to_be_focused()
+            page.keyboard.press("Escape")
+            expect(more).to_be_focused()
             uploaded.click(button="right")
             save_image.click()
             expect(name).to_have_value("上传原名")

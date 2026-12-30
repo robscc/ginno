@@ -195,12 +195,12 @@ function ImageTile({ image, single, onPreview }: { image: ChatImageSource; singl
   const actions = useDesktopImageActions(image, onPreview);
   const moreButton = useRef<HTMLButtonElement>(null);
   return (
-    <div className="group relative inline-flex max-w-full overflow-hidden rounded-lg border border-line hover:border-line2">
+    <div className="inline-flex max-w-full flex-wrap items-center gap-1">
       <button
         type="button"
         {...actions.menuProps}
         onClick={onPreview}
-        className="overflow-hidden rounded-lg focus-visible:outline-violet"
+        className="min-w-0 max-w-full overflow-hidden rounded-lg border border-line hover:border-line2 focus-visible:outline-violet"
         aria-label={image.name ? `${tc("imageSave.preview")} ${image.name}` : tc("imageSave.preview")}
         title={tc("fileChips.clickPreview")}
       >
@@ -210,7 +210,7 @@ function ImageTile({ image, single, onPreview }: { image: ChatImageSource; singl
         <button
           type="button" ref={moreButton} aria-label={tc("imageSave.more")} aria-haspopup="menu"
           aria-expanded={!!actions.menuAnchor && actions.menuAnchor === moreButton.current}
-          className="absolute bottom-1.5 right-1.5 flex size-8 items-center justify-center rounded-md border border-line2 bg-card text-txt shadow-sm hover:bg-card2 focus-visible:outline-violet"
+          className="ui-action-icon size-7 shrink-0 rounded-full bg-transparent p-0 text-muted hover:bg-card2 hover:text-txt focus-visible:outline-violet aria-expanded:bg-card2 aria-expanded:text-violet"
           onClick={e => actions.focusMenuFrom(e.currentTarget)}
         >
           <Ellipsis size={16} aria-hidden />
