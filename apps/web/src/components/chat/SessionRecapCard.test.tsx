@@ -37,6 +37,18 @@ describe("SessionRecapCard", () => {
     expect(html).toContain('aria-expanded="true"');
   });
 
+  it("entrance animates in (slide+fade) and the expanded body fades in; reduced-motion guarded", () => {
+    const expanded = render();
+    // 卡片根节点：共享入场动效类（淡入 + 上移 6px）
+    expect(expanded).toMatch(/class="anim-slide-in[^"]*"/);
+    // 展开正文：轻微淡入
+    expect(expanded).toMatch(/class="animate-fade-in[^"]*border-t/);
+    // 加载态也走同一入场（卡片从无到有时播放）
+    expect(render({ recap: null, loading: true })).toContain("anim-slide-in");
+    // 折叠态不渲染正文（无淡入节点）
+    expect(render({ expanded: false })).not.toContain("animate-fade-in");
+  });
+
   it("collapsed card keeps summary but hides next steps", () => {
     const html = render({ expanded: false });
     expect(html).toContain("修复登录重试竞态，准备合并。");

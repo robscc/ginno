@@ -3,6 +3,12 @@
 // SessionRecapCard — expandable "where were we" recap above the composer.
 // Presentational: state/triggers live in useSessionRecap (ChatStream).
 // Follows the Ginno chat tokens (card / line / muted / violet accent).
+//
+// 入场动效（2026-12-30）：卡片出现时用共享的 `.anim-slide-in`（淡入 +
+// 上移 6px，0.25s ease-out，与 proposeResult 收据同款）；loading → recap
+// 换内容时靠 key 变化重放一次入场，而不是硬切换。展开的正文用
+// `.animate-fade-in` 做轻微淡入。两套类都已在 `prefers-reduced-motion:
+// reduce` 下关闭（globals.css），降级为直接显示。
 
 import { BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
 import { useTranslations } from "next-intl";
@@ -46,10 +52,11 @@ export function SessionRecapCard({
 
   return (
     <div
+      key={recap ? `recap-${recap.generated_at}` : loading ? "loading" : "error"}
       role="region"
       aria-label={tc("recap.title")}
       data-testid="session-recap-card"
-      className="mb-2 rounded-lg border border-violet/25 bg-violet/[0.04] text-xs"
+      className="anim-slide-in mb-2 rounded-lg border border-violet/25 bg-violet/[0.04] text-xs"
     >
       <div className="flex items-center gap-1.5 px-2.5 py-1.5">
         <BookOpen size={14} aria-hidden className="shrink-0 text-violet" />
@@ -104,7 +111,7 @@ export function SessionRecapCard({
         </div>
       </div>
       {recap && expanded && (
-        <div className="border-t border-violet/15 px-2.5 py-2 text-[12px] text-txt">
+        <div className="animate-fade-in border-t border-violet/15 px-2.5 py-2 text-[12px] text-txt">
           <p className="whitespace-pre-wrap leading-relaxed">{recap.summary}</p>
           {recap.next_steps.length > 0 && (
             <div className="mt-1.5">
