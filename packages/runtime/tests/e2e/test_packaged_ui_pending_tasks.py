@@ -12,6 +12,57 @@ from test_packaged_ui_transcript_event_rows import capture_socket, open_session,
 pytestmark = pytest.mark.e2e
 
 
+def test_question_choices_fit_and_do_not_cover_the_prompt(tmp_path):
+    smoke._require_runtime()
+    options = ["去海边等一场日落", "去山里住一晚木屋", "去陌生城市逛吃一天", "去草原躺着看星星"]
+    server = smoke._spawn_isolated(tmp_path, extra_env={
+        "GINNO_FAKE_LLM_SCRIPTS": json.dumps([
+            {"tool_calls": [{"name": "ask_user", "args": {
+                "header": "周末小旅行", "question": "如果周末可以去一个地方，你想去哪儿？", "options": options,
+            }}]},
+            {"content": "Answer received."},
+        ]),
+    })
+    try:
+        server.wait_health()
+        sid = smoke._api(server.port, "POST", "/api/sessions", {
+            "title": "Question layout", "project_slug": "default", "workspace": str(tmp_path),
+        })["id"]
+        with sync_playwright() as pw:
+            browser, page = smoke._new_page(pw)
+            try:
+                capture_socket(page)
+                open_session(page, server.port, sid)
+                wait_for_session_socket(page, sid, require_turn_state=True)
+                field = page.locator('[data-chat-composer] textarea')
+                field.fill("Weekend")
+                field.press("Enter")
+                editor = page.locator('[data-question-composer="single"]')
+                expect(editor).to_be_visible(timeout=15000)
+                choices = [editor.get_by_role("button", name=label) for label in options]
+                expect(choices[0]).to_be_visible()
+                assert editor.evaluate("el => getComputedStyle(el, '::before').content === 'none'")
+                submit = editor.get_by_test_id("question-next")
+                expect(submit).to_be_disabled()
+                for width, columns in [(1440, 4), (390, 2), (1440, 4)]:
+                    page.set_viewport_size({"width": width, "height": 800})
+                    page.wait_for_function("""n => {
+                      const el = document.querySelector('[data-question-composer] [data-count="4"]');
+                      return el && new Set([...el.children].map(b => b.offsetLeft)).size === n;
+                    }""", arg=columns, timeout=5000)
+                    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth")
+                    assert abs(field.bounding_box()["y"] - submit.bounding_box()["y"]) < 5
+                field.fill("在家读书")
+                field.press("Shift+Enter")
+                expect(submit).to_be_enabled()
+                field.press("Enter")
+                expect(page.get_by_text("Answer received.", exact=True)).to_be_visible(timeout=15000)
+            finally:
+                browser.close()
+    finally:
+        server.stop()
+
+
 @pytest.mark.parametrize("width,same_session", [(1280, False), (900, False), (390, True)])
 def test_waiting_turn_opens_in_chat_and_settles_without_polling(tmp_path, width, same_session):
     smoke._require_runtime()

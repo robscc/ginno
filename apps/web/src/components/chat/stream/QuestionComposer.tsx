@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslations } from "next-intl";
-import { Check, ChevronRight, MessageCircleQuestion, X } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, CircleHelp, MessageCircleQuestion, X } from "lucide-react";
 import { Markdown } from "../Markdown";
 import { optionLabel, parseInlineOptions } from "../AskUserCard";
 import type { QuestionBlock } from "../blocks/types";
@@ -109,11 +109,13 @@ export function QuestionComposer({ sid, block, drafts, live, onAnswer, original,
   }
   const action = side ? btw("sendAria") : confirmSkip ? t("skipConfirm") : review ? t("submit", { count: open.length })
     : multi ? (last ? t("review") : t("next")) : redirect ? t("redirect") : t("answer");
+  const compactReply = !multi && !side && !showOriginal && !redirect && !hasOriginal && online && !failed;
   const badge = multi && !side && !confirmSkip && !showOriginal;
   return (
     <div data-question-composer={multi ? "multi" : "single"} data-waiting-turn tabIndex={-1} data-operation-state="waiting" className={styles.editor}>
-      <div className="flex min-w-0 items-center gap-1" data-testid={side ? "composer-btw-badge" : undefined}>
-        <strong className="min-w-0 flex-1 truncate font-medium text-violet" title={block.header}>
+      <div className={styles.header} data-testid={side ? "composer-btw-badge" : undefined}>
+        <CircleHelp size={16} aria-hidden className="shrink-0" />
+        <strong className="min-w-0 flex-1 truncate font-medium" title={block.header}>
           {side ? btw("badge") : showOriginal ? t("original") : confirmSkip ? t("skipAll")
             : review ? t("review") : block.header || t("answering")}
         </strong>
@@ -161,60 +163,65 @@ export function QuestionComposer({ sid, block, drafts, live, onAnswer, original,
                 </button>
               ))}
             </div>}
-            <div id={heading} aria-live="polite" className="selectable font-medium [&_p]:my-1">
+            <div id={heading} aria-live="polite" className={`selectable ${styles.prompt}`}>
               <Markdown text={current.question} />
             </div>
-            <div className={styles.choices}>
+            <div className={styles.choices} data-count={choices.length}>
               {choices.map((choice, i) => (
                 <button key={i} type="button" aria-pressed={multi ? answer?.optionIndex === choice.index && answer?.text === choice.label : undefined}
                   disabled={!multi && !ready} onClick={() => {
                     if (multi) setAnswer({ text: choice.label, optionIndex: choice.index }, true);
                     else send(choice.label, choice.index);
                   }}>
-                  {choice.label}<ChevronRight aria-hidden size={14} className="shrink-0 text-muted" />
+                  <span>{choice.label}</span>
+                  <ChevronRight aria-hidden size={14} />
                 </button>
               ))}
             </div>
           </>
         )}
       </div>
-      {showText && <textarea ref={textarea} rows={2} data-btw-mode={side ? "1" : undefined}
-        aria-label={side ? btw("sendAria") : redirect ? t("redirect") : t("answer")} aria-describedby={side ? undefined : heading}
-        value={side ? sideText : answer?.optionIndex == null ? answer?.text ?? "" : ""}
-        placeholder={side ? btw("placeholder") : redirect ? t("redirectHint") : choices.length ? t("other") : t("placeholder")}
-        onChange={e => {
-          if ((e.nativeEvent as InputEvent).isComposing) {
-            if (side) setSideText(e.target.value);
-            else setAnswer({ text: e.target.value, optionIndex: null });
-          } else changeText(e.target.value);
-        }} onKeyDown={e => {
-          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
-          if (side && e.key === "Escape") { e.preventDefault(); setSide(false); return; }
-          if (e.key !== "Enter" || e.shiftKey) return;
-          e.preventDefault();
-          if (!e.repeat) nextStep();
-        }} />}
-      {failed && <p role="alert" className="text-red">{side ? btw("sendFailed") : t("failed")}</p>}
-      <div className={styles.controls}>
-        {!online && reconnect}
-        {showOriginal ? <button type="button" onClick={() => setShowOriginal(false)}>{t("back")}</button> : <>
-          {!confirmSkip && <button type="button" data-testid="composer-btw-toggle" aria-label={btw("toggleAria")}
-            title={sideDisabled || btw("toggleTitle")} aria-pressed={!!side} disabled={!side && !!sideDisabled}
-            onClick={() => {
-              setSide(!side); setFailed(false);
-              requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }));
-            }}>
-            <MessageCircleQuestion size={16} />
-          </button>}
-          {hasOriginal && !side && !confirmSkip && <button type="button" className="text-muted" onClick={() => setShowOriginal(true)}>{t("original")}</button>}
-          {confirmSkip ? <button type="button" onClick={() => setConfirmSkip(false)}>{t("cancel")}</button>
-            : editable && multi && open.indexOf(index) > 0 && <button type="button"
-              onClick={() => save({ ...draft, index: open[open.indexOf(index) - 1], review: false })}>{t("previous")}</button>}
-          <span className="flex-1" />
-          {showText && <span className={styles.hint}>{t("hint", { action })}</span>}
-          {(showText || multi) && <button type="button" className={styles.primary} data-testid={side ? "composer-btw-send" : "question-next"}
-            disabled={disabled} onClick={nextStep}>{action}</button>}
-        </>}
+      <div className={compactReply ? styles.inlineReply : styles.reply}>
+        {showText && <textarea ref={textarea} rows={compactReply ? 1 : 2} data-btw-mode={side ? "1" : undefined}
+          aria-label={side ? btw("sendAria") : redirect ? t("redirect") : t("answer")} aria-describedby={side ? undefined : heading}
+          value={side ? sideText : answer?.optionIndex == null ? answer?.text ?? "" : ""}
+          placeholder={side ? btw("placeholder") : redirect ? t("redirectHint") : choices.length ? t("other") : t("placeholder")}
+          onChange={e => {
+            if ((e.nativeEvent as InputEvent).isComposing) {
+              if (side) setSideText(e.target.value);
+              else setAnswer({ text: e.target.value, optionIndex: null });
+            } else changeText(e.target.value);
+          }} onKeyDown={e => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            if (side && e.key === "Escape") { e.preventDefault(); setSide(false); return; }
+            if (e.key !== "Enter" || e.shiftKey) return;
+            e.preventDefault();
+            if (!e.repeat) nextStep();
+          }} />}
+        {failed && <p role="alert" className="text-red">{side ? btw("sendFailed") : t("failed")}</p>}
+        <div className={styles.controls}>
+          {!online && reconnect}
+          {showOriginal ? <button type="button" onClick={() => setShowOriginal(false)}>{t("back")}</button> : <>
+            {!confirmSkip && <button type="button" data-testid="composer-btw-toggle" aria-label={btw("toggleAria")}
+              title={sideDisabled || btw("toggleTitle")} aria-pressed={!!side} disabled={!side && !!sideDisabled}
+              onClick={() => {
+                setSide(!side); setFailed(false);
+                requestAnimationFrame(() => textarea.current?.focus({ preventScroll: true }));
+              }}>
+              <MessageCircleQuestion size={16} />
+            </button>}
+            {hasOriginal && !side && !confirmSkip && <button type="button" className="text-muted" onClick={() => setShowOriginal(true)}>{t("original")}</button>}
+            {confirmSkip ? <button type="button" onClick={() => setConfirmSkip(false)}>{t("cancel")}</button>
+              : editable && multi && open.indexOf(index) > 0 && <button type="button"
+                onClick={() => save({ ...draft, index: open[open.indexOf(index) - 1], review: false })}>{t("previous")}</button>}
+            <span className="flex-1" />
+            {showText && !compactReply && <span className={styles.hint}>{t("hint", { action })}</span>}
+            {(showText || multi) && <button type="button" className={styles.primary} data-testid={side ? "composer-btw-send" : "question-next"}
+              title={compactReply ? t("hint", { action }) : undefined} disabled={disabled} onClick={nextStep}>
+              {action}{compactReply && <ArrowUp aria-hidden size={15} />}
+            </button>}
+          </>}
+        </div>
       </div>
     </div>
   );
