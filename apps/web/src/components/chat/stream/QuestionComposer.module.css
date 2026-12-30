@@ -2,13 +2,21 @@
   container: question / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 9px;
   max-height: min(56dvh, 520px);
   color: rgb(var(--txt));
   font-size: var(--ui-font);
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
+/* The composer already has a focus border. An operation rail here sits on
+   the first glyph and runs through the answer field. */
+.editor[data-operation-state]::before { content: none; }
+.header { display: flex; align-items: center; gap: 6px; color: rgb(var(--accent)); }
+.header button { font-size: .75rem; }
+.prompt { font-size: .9375rem; line-height: 1.55; font-weight: 600; }
+.prompt p { margin-block: 0; }
+.prompt p + p { margin-top: .45em; }
 .editor button {
   min-height: var(--ui-action-h);
   padding: 3px 8px;
@@ -22,7 +30,7 @@
 }
 .body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .body:empty, .choices:empty, .controls:empty { display: none; }
-.choices, .steps, .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.steps, .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .steps { margin-bottom: 6px; }
 .steps button, .choices button {
   display: flex;
@@ -36,18 +44,65 @@
 .steps button { flex: 1 1 0; justify-content: center; white-space: nowrap; }
 .steps button span:empty { display: none; }
 .steps [aria-current], .choices [aria-pressed=true] { border-color: rgb(var(--accent) / .65); }
-.choices button { text-align: left; justify-content: space-between; min-height: var(--ui-control-h); padding: 6px 10px; }
+.choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.choices button {
+  text-align: left;
+  justify-content: space-between;
+  min-height: max(36px, var(--ui-control-h));
+  padding: 7px 10px;
+  background: rgb(var(--base));
+  border-color: rgb(var(--line));
+}
+.choices button span { min-width: 0; overflow-wrap: anywhere; }
+.choices button svg { flex: none; color: rgb(var(--muted)); }
+.choices button:not(:disabled):hover { border-color: rgb(var(--accent) / .55); }
+.choices button:not(:disabled):hover svg { color: inherit; }
+.reply, .inlineReply { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.inlineReply {
+  flex-direction: row;
+  align-items: flex-end;
+  border-top: 1px solid rgb(var(--line));
+  padding-top: 8px;
+}
 .editor textarea {
   width: 100%; min-height: 42px; max-height: 14dvh; resize: none;
   padding: 7px 2px 0; background: transparent; color: inherit;
   border-top: 1px solid rgb(var(--line)); outline: none; font-size: max(14px, 1em);
 }
+.inlineReply textarea {
+  flex: 1;
+  min-width: 0;
+  border-top: 0;
+  min-height: var(--ui-control-h);
+  padding: 5px 2px;
+  field-sizing: content;
+}
+.inlineReply .controls { flex: none; gap: 6px; align-items: center; }
+.inlineReply .controls button { min-height: var(--ui-control-h); }
+.inlineReply .controls > span { display: none; }
+.inlineReply .controls button:first-child { padding-inline: 6px; color: rgb(var(--muted)); }
 .hint { font-size: .75rem; color: rgb(var(--muted)); }
 .controls { gap: 3px; }
 .controls .primary, .controls .primary:not(:disabled):hover {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   background: rgb(var(--accent)); color: white; padding-inline: 12px;
 }
+.controls .primary:disabled { opacity: 1; background: rgb(var(--line)); color: rgb(var(--muted)); }
+.editor textarea::placeholder { color: rgb(var(--muted)); }
 .body:focus { outline: none; }
+@container question (max-width: 45rem) {
+  .choices[data-count="4"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container question (max-width: 20rem) {
+  .choices[data-count="4"] { grid-template-columns: 1fr; }
+  .inlineReply { flex-direction: column; align-items: stretch; }
+  .inlineReply .controls { justify-content: space-between; }
+}
 @container question (max-width: 510px) { .hint { display: none; } }
 @container question (max-width: 340px) {
   .steps button { padding-inline: 4px; flex: 1 0 44px; }
@@ -57,8 +112,9 @@
   .editor button { min-height: 44px; min-width: 44px; }
   .hint { display: none; }
   .editor textarea { font-size: 16px; min-height: 44px; }
+  .inlineReply .controls button { min-height: 44px; }
 }
 @media (max-height: 640px) {
   .editor { gap: 3px; max-height: min(58dvh, 340px); }
-  .editor textarea { height: 42px; }
+  .reply textarea { height: 42px; }
 }
