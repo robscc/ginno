@@ -273,3 +273,47 @@ def test_disabled_mod_maps_to_disabled(client, isolated_home, fresh_connector_st
 
 def _listed(client) -> dict:
     return {c["id"]: c for c in client.get("/api/connectors").json()["connectors"]}
+
+def test_sidebar_dot_avoids_details_and_tracks_live_mods(client, isolated_home, fresh_connector_state, monkeypatch):
+    from ginno_runtime.api import connectors
+
+    _install_mod(isolated_home)
+    _report_mod(fresh_connector_state, status="restarting")
+    reg = connectors.conn_registry()
+    monkeypatch.setattr(connectors, "ensure_builtin_connectors", lambda: pytest.fail("reseed"))
+    monkeypatch.setattr(connectors, "_mods_runtime_block", lambda: pytest.fail("node probe"))
+    monkeypatch.setattr(reg, "list_payload", lambda: pytest.fail("full list"))
+    for status, dot in [("restarting", "warn"), ("error", "error"), ("loaded", "")]:
+        fresh_connector_state.mods_state["alpha"]["status"] = status
+        assert client.get("/api/connectors/status/dot").json() == {"aggregateDot": dot}
+    fresh_connector_state.mods_state["alpha"]["status"] = "error"
+    bridge_utils.update_mod_item("alpha", {"enabled": False})
+    assert client.get("/api/connectors/status/dot").json() == {"aggregateDot": ""}
+
+
+def test_sidebar_dot_settles_pending_disconnect_without_details(client):
+    from ginno_runtime.api import connectors
+
+    reg = connectors.conn_registry()
+    reg.report("chrome-extension", "connected")
+    reg.report("chrome-extension", "disconnected")
+    assert reg.aggregate_dot() == ""
+    reg._states["chrome-extension"]._pending_at -= 4
+    assert client.get("/api/connectors/status/dot").json() == {"aggregateDot": "warn"}
+    assert reg.status_of("chrome-extension")["status"] == "disconnected"
+
+
+@pytest.mark.asyncio
+async def test_sidebar_dot_probes_off_loop(monkeypatch):
+    import threading
+
+    from ginno_runtime.api import connectors
+
+    loop_thread = threading.get_ident()
+
+    def probe():
+        assert threading.get_ident() != loop_thread
+        return {}
+
+    monkeypatch.setattr(connectors, "_dot_inputs", probe)
+    await connectors.connector_dot()

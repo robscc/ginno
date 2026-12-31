@@ -116,11 +116,15 @@ export function useShellActivity(
   const [connectorDot, setConnectorDot] = useState("");
   useEffect(() => {
     let alive = true;
+    let inFlight = false;
     const tick = async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
-        const r = await import("@/lib/runtime").then((m) => m.listConnectors());
+        const r = await api.getConnectorDot();
         if (alive) setConnectorDot(r.aggregateDot || "");
       } catch { /* sidecar 未起时静默 */ }
+      finally { inFlight = false; }
     };
     tick();
     const iv = setInterval(tick, 10000);

@@ -125,6 +125,10 @@ export interface ConnectorsPayload {
   runtime?: ConnectorRuntimeStatus;
 }
 
+export function getConnectorDot() {
+  return json<Pick<ConnectorsPayload, "aggregateDot">>(`${BASE}/connectors/status/dot`);
+}
+
 export async function listConnectors(): Promise<ConnectorsPayload> {
   return json<ConnectorsPayload>(`${BASE}/connectors`);
 }

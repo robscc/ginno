@@ -124,6 +124,25 @@ def _mods_runtime_block() -> dict:
     return runtime
 
 
+def _dot_inputs() -> dict:
+    # Keep process probes and settings I/O off the WebSocket event loop.
+    from .. import vibe_island
+    from ..mods.bridge_utils import load_mods_settings
+
+    vibe_island.report_status(force=True)
+    return load_mods_settings()["items"]
+
+
+@router.get("/api/connectors/status/dot")
+async def connector_dot() -> dict:
+    import asyncio
+
+    from ..connectors.mod_adapter import live_mod_statuses
+
+    items = await asyncio.to_thread(_dot_inputs)
+    return {"aggregateDot": conn_registry().aggregate_dot(mod_statuses=live_mod_statuses(items))}
+
+
 @router.get("/api/connectors")
 async def list_connectors() -> dict:
     # ensure_builtin_connectors 内部同步 mod 动态实例(设计 S1),因此列表里
