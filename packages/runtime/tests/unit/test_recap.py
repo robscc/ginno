@@ -282,3 +282,32 @@ async def test_generate_recap_skips_scripted_models_in_fake_llm(monkeypatch):
     out = await recap.generate_recap("s1", "manual")
     assert out["ok"] is False and out["outcome"] == "model_unavailable"
     assert model.calls == []
+
+
+@pytest.mark.parametrize("trigger", ["auto", "manual"])
+async def test_recap_override_and_stale_selection(monkeypatch, trigger):
+    from ginno_runtime import settings_store
+
+    choice = {"provider": "recaps", "model": "lite"}
+    config = {"id": "recaps", "enabled": True, "models": ["lite", "other"]}
+    settings_store.update(lambda _: {"model_configs": [config], "recap_model": choice})
+    model = FakeModel(['{"summary":"fresh","next_steps":[]}'])
+    old = {"summary": "old", "model": "chat/lite", "covered_turn_ids": ["t1"]}
+    meta, _ = _patch(monkeypatch, meta={"provider": "chat", "model": "lite", "recap": old},
+                     turns=_turns(("t1", "question", "answer")), model=model)
+    calls = []
+
+    def build(provider, name, **kw):
+        calls.append((provider, name))
+        return model
+
+    monkeypatch.setattr(recap, "build_model", build)
+    result = await recap.generate_recap("override", trigger)
+    assert result["recap"]["model"] == "recaps/lite"
+    assert result["recap"]["summary"] == "fresh"
+    assert meta["provider"] == "chat"
+    assert (await recap.generate_recap("override", trigger))["cached"]
+    settings_store.update(lambda data: {**data, "model_configs": [{**config, "enabled": False}]})
+    failed = await recap.generate_recap("override", trigger)
+    assert failed["outcome"] == "model_unavailable" and failed["recap"] == result["recap"]
+    assert calls == [("recaps", "lite")]

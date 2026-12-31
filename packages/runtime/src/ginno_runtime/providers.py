@@ -415,6 +415,15 @@ def load_providers(settings: dict[str, Any] | None = None) -> dict[str, dict[str
             if cfg.get("kind") != "asr"}
 
 
+def available_recap_model(settings: dict, choice: object) -> bool:
+    if not isinstance(choice, dict) or not isinstance(choice.get("provider"), str):
+        return False
+    config = load_providers(settings).get(choice["provider"])
+    model = choice.get("model")
+    return bool(config and config.get("enabled") and isinstance(model, str)
+                and model.strip() and model in config.get("models", []))
+
+
 def save_providers(providers: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     """Legacy dict-form save: converts the payload to configs and MERGES it
     into the stored array by id (configs absent from the payload survive —

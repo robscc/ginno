@@ -162,3 +162,21 @@ def test_tool_output_offload_switch_persists_under_context(client):
     assert saved["context"] == {"log_retention_days": 7, "tool_output_offload": "spill"}
     assert client.patch(_URL, json={"tool_output_offload": "off"}).status_code == 200
     assert settings_store.read_settings()["context"]["tool_output_offload"] == "off"
+
+
+def test_global_recap_model_requires_enabled_chat_and_can_reset(client):
+    configs = [
+        {"id": "chat", "enabled": True, "models": ["small", "large"]},
+        {"id": "off", "enabled": False, "models": ["small"]},
+        {"id": "speech", "enabled": True, "kind": "asr", "models": ["small"]},
+    ]
+    settings_store.update(lambda _: {"model_configs": configs, "language": "en"})
+    choice = {"provider": "chat", "model": "small"}
+    assert client.patch(_URL, json={"recap_model": choice}).status_code == 200
+    for invalid in [{"provider": p, "model": "small"} for p in ("off", "speech", "missing")] + [
+        {**choice, "model": "gone"}, {**choice, "other": 1}, {}, "invalid",
+    ]:
+        assert client.patch(_URL, json={"recap_model": invalid}).status_code == 422
+    assert client.get(_URL).json()["recap_model"] == choice
+    assert client.patch(_URL, json={"recap_model": None}).status_code == 200
+    assert settings_store.load_doc().data == {"model_configs": configs, "language": "en", "recap_model": None}

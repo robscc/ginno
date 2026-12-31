@@ -116,6 +116,9 @@ export function SessionRecapCard({
           </button>
         </div>
       </div>
+      {recap && error && !loading && (
+        <p role="alert" className="px-2.5 pb-1.5 text-muted">{errorText(tc, error)}</p>
+      )}
       {recap && expanded && (
         <div className="animate-fade-in border-t border-violet/15 px-2.5 py-2 text-[12px] text-txt">
           <p className="whitespace-pre-wrap leading-relaxed">{recap.summary}</p>
@@ -127,9 +130,9 @@ export function SessionRecapCard({
                   <li
                     key={index}
                     data-testid="recap-step"
-                    className="group/step flex items-start gap-2 leading-relaxed"
+                    className="group/step break-words leading-relaxed"
                   >
-                    <span className="min-w-0 flex-1">{step}</span>
+                    <span>{step}</span>
                     <button
                       type="button"
                       onClick={() => onRunStep(step)}
@@ -137,7 +140,7 @@ export function SessionRecapCard({
                       data-testid="recap-step-run"
                       title={stepDisabled ? tc("recap.runStepDisabled") : tc("recap.runStepHint")}
                       aria-label={tc("recap.runStepAria", { step })}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet/30 bg-violet/10 px-1.5 py-0.5 text-[11px] font-medium text-violet opacity-0 transition-opacity pointer-events-none group-hover/step:pointer-events-auto group-hover/step:opacity-100 group-focus-within/step:pointer-events-auto group-focus-within/step:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet hover:bg-violet/20 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="ml-1.5 inline-flex whitespace-nowrap align-middle items-center gap-1 rounded-md border border-violet/30 bg-violet/10 px-1.5 py-0.5 text-[11px] font-medium text-violet opacity-0 transition-opacity pointer-events-none group-hover/step:pointer-events-auto group-hover/step:opacity-100 group-focus-within/step:pointer-events-auto group-focus-within/step:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet hover:bg-violet/20 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Send size={11} aria-hidden />
                       {tc("recap.runStep")}

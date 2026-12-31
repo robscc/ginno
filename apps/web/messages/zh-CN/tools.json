@@ -34,6 +34,7 @@
       "groupSystem": "系统",
       "diagnosticsBadge": "诊断: {n} 项提醒",
       "items": {
+        "recap": "会话回顾",
         "voice": "语音输入",
         "modelApi": "模型 API",
         "skills": "技能",
