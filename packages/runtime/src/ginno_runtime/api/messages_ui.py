@@ -429,6 +429,10 @@ def _messages_to_ui(
                 start_turn()
                 # A notification-only receipt has no resume turn. Older compacted
                 # snapshots may only retain a keep_ ID and the recovery marker.
+                # An idle task wake has no visible user row. Without its own ID,
+                # history inherits the prior user turn and cannot retire the live reply.
+                if task_blocks[0]["ev"] != "lastwords":
+                    assistant_turn = trace_id
                 marker = kwargs.get("ginno_lastwords")
                 if (task_blocks[0]["ev"] == "lastwords" and isinstance(trace_id, str)
                         and (trace_id.startswith("lw-") or (

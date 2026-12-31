@@ -242,6 +242,31 @@ def send_frame(page, sid, event, **payload):
     send_frames(page, sid, {"event": event, **payload})
 
 
+def test_task_reply_stays_before_newer_turn_after_history_refresh(app):
+    page, port, sid = app
+    original = [HumanMessage(id="first", content="First request"), AIMessage(id="answer", content="Started")]
+    save_messages(sid, original)
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    scroll = page.locator("[data-chat-scroll]")
+    expect(scroll.get_by_text("Started", exact=True)).to_be_visible()
+    event = {"task": "t_5abced01", "kind": "finished", "title": "Build complete", "exit": 0}
+    reply = "Verified the build"
+    send_frame(page, sid, "turn.start", turn_id="wake", agent_id="dev", origin="task", task_events=[event])
+    send_frame(page, sid, "token.delta", turn_id="wake", content=reply)
+    send_frame(page, sid, "message.end", turn_id="wake", text=reply, origin="task")
+    expect(scroll.get_by_text(reply, exact=True)).to_be_visible()
+    receipt = HumanMessage(id="wake", content="done", additional_kwargs={"ginno_task_event": event})
+    save_messages(sid, [*original, _copy_with_new_id(receipt), AIMessage(id="report", content=reply),
+                        HumanMessage(id="later", content="Next question"), AIMessage(id="latest", content="New answer")])
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    expect(scroll.get_by_text("New answer", exact=True)).to_be_visible(timeout=15_000)
+    expect(scroll.get_by_test_id("task-event-trigger-t_5abced01")).to_have_count(1)
+    expect(scroll.get_by_text(reply, exact=True)).to_have_count(1)
+    expect(scroll).to_have_text(re.compile(r"Build complete.*Verified the build.*Next question.*New answer", re.S))
+
+
 @pytest.fixture
 def blocked_goal_reason(monkeypatch):
     reason = "The source report is missing. Attach a copy of the report."

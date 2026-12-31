@@ -42,6 +42,24 @@ def test_task_event_receipt_starts_new_bubble():
     assert all(b.get("kind") != "task_event" for b in bubbles[0]["blocks"])
 
 
+def test_idle_task_keeps_live_turn_between_user_turns_after_compaction():
+    from ginno_runtime.api.sessions.history import address_rows
+    from ginno_runtime.compaction import _copy_with_new_id
+
+    receipt = HumanMessage(id="wake", content="done", additional_kwargs={
+        "ginno_task_events": [{"task": "t1", "kind": "finished"}, {"task": "t2", "kind": "finished"}],
+    })
+    for _ in range(3):
+        rows = _messages_to_ui([
+            HumanMessage(id="first", content="start"), AIMessage(content="before"),
+            receipt, AIMessage(content="report"),
+            HumanMessage(id="next", content="next"), AIMessage(content="after"),
+        ], None)
+        address_rows(rows)
+        assert [b["turnId"] for b in _bubbles(rows)] == ["first", "wake", "next"]
+        receipt = _copy_with_new_id(receipt)
+
+
 def test_autonomous_goal_has_own_turn_id_and_page_boundary():
     from ginno_runtime.api.messages_ui import starts_ui_turn
     from ginno_runtime.goals.templates import render_continuation, render_objective_updated

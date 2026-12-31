@@ -184,6 +184,18 @@ export function readHistory(
 /** Keep ephemeral rows and a live turn when a reader fetches older history. */
 export function appendLiveHistory(rows: ChatMsg[], current: ChatMsg[]): ChatMsg[] {
   const ids = new Set(rows.map((row) => row.id));
+  // turn.start emits a separate system row. Replay embeds those same events
+  // at the start of the reply. Only retire a fully matched batch in that turn.
+  const receipts = new Map(rows.filter(row => row.turnId && row.role === "assistant" &&
+    row.blocks[0]?.kind === "task_event").map(row => [`${row.turnId}-task-events`, row.blocks]));
+  for (const row of current) {
+    const saved = receipts.get(row.id);
+    if (saved && row.role === "system" && row.blocks.every((block, i) => {
+      const other = saved[i];
+      return block.kind === "task_event" && other?.kind === "task_event" &&
+        block.taskId === other.taskId && block.ev === other.ev;
+    })) ids.add(row.id);
+  }
   const plazaTurns = new Set(rows.filter((r) => r.teamDelivery && r.turnId).map((r) => r.turnId));
   return [...rows, ...current.filter((row) => !ids.has(row.id) &&
     !(row.role === "user" && plazaTurns.has(row.turnId)))];
