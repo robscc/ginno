@@ -394,6 +394,8 @@ def _messages_to_ui(
             from ..worker_bus.question_sync import annotate_history
 
             kwargs = m.additional_kwargs
+            if context_out is not None and kwargs.get("ginno_relay_refs"):
+                context_out["external_state"] = True
             steer_kw = kwargs.get("ginno_steer")
             # runtime 注入的子代理结果也带 ginno_steer（steer_messages 合并），
             # 但它该折结果卡而非 steer 带——先于 steer 分支检查（契约 3）。
@@ -607,6 +609,8 @@ def _messages_to_ui(
                         "refId": args.get("ref_id", ""),
                     })
                 elif nm in WORKFLOW_TOOL_NAMES:
+                    if context_out is not None:
+                        context_out["external_state"] = True
                     rid = _run_id_in(res)
                     run = (RUN_CACHE.get(rid) if rid else None) or (wf_store.get_run(rid) if rid else None)
                     if run:
@@ -667,8 +671,11 @@ def _messages_to_ui(
                     # before agent_node could lift the bash marker into
                     # additional_kwargs (crash/interrupt), the persisted
                     # ToolMessage still carries it — surface the pictures here.
+                    image_paths = parse_images_marker(raw_results.get(tid, ""))
+                    if context_out is not None and image_paths:
+                        context_out["external_state"] = True
                     for blk in _gen_image_blocks(
-                        parse_images_marker(raw_results.get(tid, "")),
+                        image_paths,
                         project_slug, session_id, acc_imgs,
                     ):
                         acc_img_blocks.append(blk)
@@ -677,6 +684,8 @@ def _messages_to_ui(
             # which clears old ToolMessage bodies). Resolve them to image blocks.
             gi = (getattr(m, "additional_kwargs", None) or {}).get("ginno_images")
             if isinstance(gi, list):
+                if context_out is not None and gi:
+                    context_out["external_state"] = True
                 for blk in _gen_image_blocks(gi, project_slug, session_id, acc_imgs):
                     acc_img_blocks.append(blk)
             acc.extend(step)

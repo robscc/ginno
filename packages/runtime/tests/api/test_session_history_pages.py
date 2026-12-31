@@ -187,3 +187,110 @@ def test_preview_preserves_diff_image_mermaid_and_question(client, patch_build_m
     detail = client.get(f"{url}/tools/{blocks[1]['detail']['key']}").json()
     assert detail["content"] == "Edited." and "-a\n+b" in detail["diff"]["text"]
     assert "ginno-images" not in client.get(f"{url}/tools/{blocks[0]['detail']['key']}").json()["content"]
+
+
+def test_search_revision_hit_skips_snapshot_and_projection(client, patch_build_model, tmp_path, monkeypatch):
+    from ginno_runtime.api.sessions import meta
+
+    sid = _session(client, patch_build_model, tmp_path)
+    _save(sid, _turn(0, "tool body"))
+    url = f"/api/sessions/{sid}/history"
+    rev = client.get(url, params={"index": True}).json()["revision"]
+    monkeypatch.setattr(meta, "_history_snapshot", lambda *_: pytest.fail("checkpoint read"))
+    monkeypatch.setattr(meta, "_messages_to_ui", lambda *_: pytest.fail("full projection"))
+    assert client.get(url, params={"index": True, "revision": rev}).json() == {
+        "ok": True, "revision": rev, "unchanged": True,
+    }
+
+
+def test_search_revision_invalidates_external_changes(client, patch_build_model, tmp_path):
+    from ginno_runtime import paths, session_meta
+
+    sid = _session(client, patch_build_model, tmp_path)
+    _save(sid, _turn(0))
+    url = f"/api/sessions/{sid}/history"
+    rev = client.get(url, params={"index": True}).json()["revision"]
+    turns = paths.session_files_dir("default", sid) / "turns.jsonl"
+    turns.write_text('{"message_id":"a-0","elapsed_s":4}\n')
+    result = client.get(url, params={"index": True, "revision": rev}).json()
+    assert result["revision"] != rev
+    assert any(b["kind"] == "turn_meta" for b in result["messages"][-1]["blocks"])
+    session_meta._session_meta_patch("default", sid, {"last_error": {"message": "failed"}})
+    changed = client.get(url, params={"index": True, "revision": result["revision"]}).json()
+    assert changed["last_error"]["message"] == "failed"
+
+
+@pytest.mark.parametrize("case", ["live", "disabled", "relay", "workflow", "generated", "unstable"])
+def test_search_revision_falls_back(client, patch_build_model, tmp_path, monkeypatch, case):
+    from ginno_runtime.api.sessions import find_revision, meta
+    from ginno_runtime.worker_bus import question_sync
+
+    sid = _session(client, patch_build_model, tmp_path)
+    messages = _turn(0, "ok")
+    if case == "workflow":
+        messages[1].tool_calls[0]["name"] = "workflow_run"
+    if case == "generated":
+        messages[-1].additional_kwargs["ginno_images"] = [str(tmp_path / "missing.png")]
+    _save(sid, messages)
+    url = f"/api/sessions/{sid}/history"
+    real = meta._history_snapshot
+    calls = []
+
+    async def snapshot(key):
+        calls.append(key)
+        return await real(key)
+
+    monkeypatch.setattr(meta, "_history_snapshot", snapshot)
+    real_stamp = find_revision.stamp
+    if case == "unstable":
+        monkeypatch.setattr(find_revision, "stamp", lambda *args: "changed" if calls else real_stamp(*args))
+    rev = client.get(url, params={"index": True}).json()["revision"]
+    if case == "live":
+        monkeypatch.setitem(find_revision._RUNNING_TURNS, sid, "running")
+    if case == "disabled":
+        monkeypatch.setenv("GINNO_HISTORY_INDEX", "0")
+    if case == "relay":
+        async def reconcile(_sid):
+            return True
+        monkeypatch.setattr(question_sync, "reconcile_on_read", reconcile)
+    monkeypatch.setattr(find_revision, "stamp", real_stamp)
+    assert client.get(url, params={"index": True, "revision": rev}).json()["unchanged"]
+    assert calls == [sid, sid]
+
+
+def test_search_revision_lru_and_project_isolation(monkeypatch):
+    from collections import OrderedDict
+
+    from ginno_runtime.api.sessions import find_revision as cache
+
+    monkeypatch.setattr(cache, "_cache", OrderedDict())
+    monkeypatch.setattr(cache, "_LIMIT", 2)
+    monkeypatch.setattr(cache, "stamp", lambda *_: "source")
+    cache.remember("a", "sid", "source", "v1")
+    assert not cache.matches("b", "sid", "source", "v1")
+    cache.remember("b", "sid", "source", "v2")
+    assert cache.matches("a", "sid", "source", "v1")
+    cache.remember("a", "other", "source", "v3")
+    assert not cache.matches("b", "sid", "source", "v2")
+    assert cache.matches("a", "sid", "source", "v1")
+
+
+def test_search_rewrite_during_projection(client, patch_build_model, tmp_path, monkeypatch):
+    from ginno_runtime.api.sessions import meta
+
+    sid = _session(client, patch_build_model, tmp_path)
+    _save(sid, _turn(0, "original"))
+    url = f"/api/sessions/{sid}/history"
+    real = meta._messages_to_ui
+
+    def project(*args, **kwargs):
+        rows = real(*args, **kwargs)
+        _save(sid, _turn(0, "replaced"))
+        return rows
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(meta, "_messages_to_ui", project)
+        rev = client.get(url, params={"index": True}).json()["revision"]
+    changed = client.get(url, params={"index": True, "revision": rev}).json()
+    assert changed["revision"] != rev
+    assert changed["messages"][1]["blocks"][0]["content"] == "replaced"
