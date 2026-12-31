@@ -510,7 +510,10 @@ export function ChatStream({
     parked, permission, propose, imagesReading, showComposerHint, attemptSend,
     isReplacingSession: (sid) => replacingSessions.current.has(sid),
     pendingModelSave: modelPick.pendingModelSave,
-    onSubmit: () => { if (!currentApp) jumpToLatest(); },
+    onSubmit: (fromRecap) => {
+      if (fromRecap) recap.collapse();
+      if (!currentApp) jumpToLatest();
+    },
     trackAppTurn: currentApp ? preview?.trackTurn : undefined,
     storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
     homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,

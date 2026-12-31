@@ -8,7 +8,7 @@ Covers:
 * 100 heavy session switches: open session sockets sleep, pinned sockets stay
   open, JS heap stays bounded after GC (LRU 8 / 32MiB budget);
 * pinned sessions pre-warm at startup before being clicked;
-* cold session switch restores the reading anchor after local eviction.
+* sidebar opens the latest message after local eviction.
 """
 
 from __future__ import annotations
@@ -186,7 +186,7 @@ def test_packaged_ui_session_resources_switches_and_anchor(tmp_path):
                 assert pinned[0]["id"] in open_sids and pinned[1]["id"] in open_sids
                 assert sessions[99]["id"] in open_sids
 
-                # Cold anchor restore: scroll inside Heavy 000, leave through
+                # Cold sidebar return: scroll inside Heavy 000, leave through
                 # enough sessions to evict it from the ordinary LRU, come back.
                 page.locator(f'button[title^="{sessions[0]["title"]}"]').first.click()
                 page.locator('[data-chat-scroll]').wait_for(state="visible", timeout=15_000)
@@ -214,20 +214,13 @@ def test_packaged_ui_session_resources_switches_and_anchor(tmp_path):
                 page.locator(f'button[title^="{sessions[0]["title"]}"][aria-current="page"]').wait_for(
                     state="visible", timeout=15_000)
                 page.clock.run_for(100)
-                _wait_until(page, lambda: row.count() > 0 and row.is_visible(), 10,
-                            "cold session did not restore the anchored row")
+                latest = scroll.locator(f'[data-msg-id="{sessions[0]["id"]}-m{_ROWS - 1}"]')
+                _wait_until(page, lambda: latest.count() > 0 and scroll.evaluate(
+                    "el => el.scrollHeight > el.clientHeight && Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop) <= 2"
+                ), 10, "cold sidebar visit did not follow the tail")
                 assert page.evaluate("id => window.__ginnoResources.snapshot().generations[id]", sessions[0]["id"]) > generation
-                expect(row).to_be_in_viewport(timeout=10_000)
-                page.wait_for_function("el => Math.abs(el.scrollTop - %d) < 120" % saved_top, arg=scroll.element_handle(), timeout=10_000)
-                restored = page.locator('[data-chat-scroll]').evaluate("""el => {
-                    const row = el.querySelector('[data-msg-id="' + arguments[0] + '"]');
-                    return row ? row.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
-                }""".replace("arguments[0]", json.dumps(row_id)))
-                assert restored is not None and abs(restored) < 120, f"anchor offset drifted: {restored}"
-                final_top = page.locator('[data-chat-scroll]').evaluate("el => el.scrollTop")
-                print("anchor px", saved_top, final_top, restored, flush=True)
-                assert abs(final_top - saved_top) < 120
-                assert final_top > 100
+                expect(latest).to_be_in_viewport(timeout=10_000)
+                expect(row).not_to_be_in_viewport()
 
                 # Heap stayed bounded after 100 switches + GC.
                 assert after_switches - baseline < 120 * 1024 * 1024, (

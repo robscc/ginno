@@ -20,7 +20,7 @@ pytestmark = pytest.mark.e2e
 
 def test_recap_step_button_hover_reveal_and_send(tmp_path, monkeypatch):
     smoke._require_runtime()
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import expect, sync_playwright
 
     from ginno_runtime.session_meta import _session_meta_patch
 
@@ -81,15 +81,16 @@ def test_recap_step_button_hover_reveal_and_send(tmp_path, monkeypatch):
 
                 # 点击 → 填入并发送第一步文本
                 assert ta.input_value() == ""
+                toggle = card.locator('button[aria-expanded]')
                 first_btn.click()
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(steps).to_have_count(0)
+                transcript = page.locator("[data-chat-scroll]")
+                expect(transcript.get_by_text(step1, exact=True)).to_be_visible()
                 page.locator("text=recap-step-reply-ok").first.wait_for(timeout=30_000)
-                page.wait_for_function(
-                    "(s) => document.body.innerText.split(s).length - 1 >= 2",
-                    arg=step1, timeout=10_000,
-                )
-                assert ta.input_value() == "", "发送后输入框应已清空"
+                assert ta.input_value() == ""
 
-                # 第二条照样：hover 显形、点击发送第二条文本
+                toggle.click()
                 steps.nth(1).hover()
                 second_btn = buttons.nth(1)
                 page.wait_for_function(
@@ -97,10 +98,8 @@ def test_recap_step_button_hover_reveal_and_send(tmp_path, monkeypatch):
                     arg=second_btn.element_handle(), timeout=5_000,
                 )
                 second_btn.click()
-                page.wait_for_function(
-                    "(s) => document.body.innerText.split(s).length - 1 >= 2",
-                    arg=step2, timeout=10_000,
-                )
+                expect(toggle).to_have_attribute("aria-expanded", "false")
+                expect(transcript.get_by_text(step2, exact=True)).to_be_visible()
             finally:
                 browser.close()
     finally:
