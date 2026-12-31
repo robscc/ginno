@@ -157,38 +157,6 @@ def test_index_revision_includes_tool_body_rewrites_and_empty_checkpoints(client
     assert updated["messages"][1]["blocks"][0]["content"] == "[exit 0]\nrewritten body"
 
 
-@pytest.mark.parametrize("anchor", [False, True])
-def test_preview_preserves_diff_image_mermaid_and_question(client, patch_build_model, tmp_path, anchor):
-    sid = _session(client, patch_build_model, tmp_path)
-    path = tmp_path / "graph.png"
-    path.write_bytes(b"synthetic png")
-    marker = encode_images_marker([str(path)])
-    diagram = "```mermaid\ngraph TD\n  A --> B\n```"
-    _save(sid, [
-        HumanMessage(id="user", content="Plot this"),
-        AIMessage(id="assistant", content="", tool_calls=[
-            {"name": "bash", "args": {"command": "plot"}, "id": "plot"},
-            {"name": "edit_file", "args": {"path": "x.py", "old": "a\n", "new": "b\n"}, "id": "edit"},
-            {"name": "ask_user", "args": {"question": "Ok?", "options": ["yes", "no"]}, "id": "question"},
-        ]),
-        ToolMessage(id="plot-result", tool_call_id="plot", content="[exit 0]\nfigure\n" + marker),
-        ToolMessage(id="edit-result", tool_call_id="edit", content="Edited."),
-        AIMessage(id="last-step", content=diagram,
-                  additional_kwargs={"ginno_images": [str(path)]} if anchor else {}),
-    ])
-    url = f"/api/sessions/{sid}/history"
-    result = client.get(url, params={"turns": 1, "target": "edit-result"}).json()
-    assert result["page"]["target"] == {"id": "assistant", "block": 1}
-    blocks = result["messages"][1]["blocks"]
-    assert [block["kind"] for block in blocks] == ["tool", "tool", "question", "text", "image"]
-    assert blocks[1]["diff"]["added"] == blocks[1]["diff"]["removed"] == 1
-    assert blocks[1]["diff"]["text"] == "" and blocks[3]["text"] == diagram
-    assert blocks[4]["fileId"]
-    detail = client.get(f"{url}/tools/{blocks[1]['detail']['key']}").json()
-    assert detail["content"] == "Edited." and "-a\n+b" in detail["diff"]["text"]
-    assert "ginno-images" not in client.get(f"{url}/tools/{blocks[0]['detail']['key']}").json()["content"]
-
-
 @pytest.mark.parametrize("indexed", [True, False])
 def test_history_images_opt_in(client, patch_build_model, tmp_path, monkeypatch, indexed):
     import base64
@@ -216,6 +184,10 @@ def test_history_images_opt_in(client, patch_build_model, tmp_path, monkeypatch,
     assert len(page.content) < 2500 and len(search.content) < 2500
     assert legacy.json()["page"] == page.json()["page"]
     assert search.json()["revision"] == page.json()["page"]["revision"]
+    rev = search.json()["revision"]
+    assert client.get(url, params={"index": True, "revision": rev}, headers=headers).json() == {
+        "ok": True, "revision": rev, "unchanged": True,
+    }
     assert search.json()["messages"][0]["blocks"] == [{"kind": "image"}, {"kind": "text", "text": "after"}]
     block = page.json()["messages"][0]["blocks"][0]
     assert (block["width"], block["height"]) == (960, 480)
@@ -253,3 +225,35 @@ def test_thumbnail_disk_budget_and_cleanup(isolated_home, monkeypatch):
     forget("p", "a")
     assert images._disk("p", "a", "one") is None
     assert images._disk("p", "b", "three") == b"4567"
+
+
+@pytest.mark.parametrize("anchor", [False, True])
+def test_preview_preserves_diff_image_mermaid_and_question(client, patch_build_model, tmp_path, anchor):
+    sid = _session(client, patch_build_model, tmp_path)
+    path = tmp_path / "graph.png"
+    path.write_bytes(b"synthetic png")
+    marker = encode_images_marker([str(path)])
+    diagram = "```mermaid\ngraph TD\n  A --> B\n```"
+    _save(sid, [
+        HumanMessage(id="user", content="Plot this"),
+        AIMessage(id="assistant", content="", tool_calls=[
+            {"name": "bash", "args": {"command": "plot"}, "id": "plot"},
+            {"name": "edit_file", "args": {"path": "x.py", "old": "a\n", "new": "b\n"}, "id": "edit"},
+            {"name": "ask_user", "args": {"question": "Ok?", "options": ["yes", "no"]}, "id": "question"},
+        ]),
+        ToolMessage(id="plot-result", tool_call_id="plot", content="[exit 0]\nfigure\n" + marker),
+        ToolMessage(id="edit-result", tool_call_id="edit", content="Edited."),
+        AIMessage(id="last-step", content=diagram,
+                  additional_kwargs={"ginno_images": [str(path)]} if anchor else {}),
+    ])
+    url = f"/api/sessions/{sid}/history"
+    result = client.get(url, params={"turns": 1, "target": "edit-result"}).json()
+    assert result["page"]["target"] == {"id": "assistant", "block": 1}
+    blocks = result["messages"][1]["blocks"]
+    assert [block["kind"] for block in blocks] == ["tool", "tool", "question", "text", "image"]
+    assert blocks[1]["diff"]["added"] == blocks[1]["diff"]["removed"] == 1
+    assert blocks[1]["diff"]["text"] == "" and blocks[3]["text"] == diagram
+    assert blocks[4]["fileId"]
+    detail = client.get(f"{url}/tools/{blocks[1]['detail']['key']}").json()
+    assert detail["content"] == "Edited." and "-a\n+b" in detail["diff"]["text"]
+    assert "ginno-images" not in client.get(f"{url}/tools/{blocks[0]['detail']['key']}").json()["content"]
