@@ -1687,7 +1687,7 @@ def test_jump_latest_fills_viewport_before_showing_the_tail(app):
 
 
 @pytest.mark.parametrize("mode", ["find", "manual"])
-def test_sidebar_return_follows_latest_after_reading(app, tmp_path, mode):
+def test_sidebar_return_respects_reading_intent(app, tmp_path, mode):
     page, port, sid = app
     save_long_transcript(sid)
     other = harness._api(port, "POST", "/api/sessions", {
@@ -1709,15 +1709,177 @@ def test_sidebar_return_follows_latest_after_reading(app, tmp_path, mode):
         page.mouse.wheel(0, -1100)
         page.wait_for_function("id => !!JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.messageId", arg=sid)
         expect(latest).not_to_be_in_viewport()
+        position = scroll.evaluate("el => el.scrollTop")
     page.get_by_text("Another conversation", exact=True).first.click()
     expect(scroll.get_by_text("Other short message", exact=True)).to_be_in_viewport()
     targets = []
     page.on("request", lambda req: targets.append(req.url) if "/history?" in req.url and "target=" in req.url else None)
     page.get_by_text("Transcript event rows", exact=True).first.click()
-    expect_transcript_bottom(page, latest)
     expect(scroll.locator("[data-find-row]")).to_have_count(80)
+    if mode == "manual":
+        page.wait_for_function("y => Math.abs(document.querySelector('[data-chat-scroll]').scrollTop-y) <= 2",
+                               arg=position, timeout=5_000)
+        expect(latest).not_to_be_in_viewport()
+        page.get_by_text("Transcript event rows", exact=True).first.click()
     expect_transcript_bottom(page, latest)
     assert not targets
+
+
+@pytest.mark.parametrize("change", ["short", "many", "continuation"])
+def test_return_to_last_seen_content(app, tmp_path, change):
+    page, port, sid = app
+    page.set_viewport_size({"width": 900, "height": 600})
+    other = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Switch away",
+    })["id"]
+    save_messages(other, [HumanMessage(id="other-row", content="Other message")])
+    prefix = "\n\n".join(f"Original paragraph {i}" for i in range(40))
+    rows = [HumanMessage(id="question", content="First request"), AIMessage(id="answer", content=prefix)]
+    save_messages(sid, rows)
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    page.wait_for_function("id => JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.lastSeen?.messageId === 'answer'",
+                           arg=sid, timeout=8000)
+    page.get_by_text("Switch away", exact=True).first.click()
+    expect(scroll.get_by_text("Other message", exact=True)).to_be_in_viewport()
+    if change == "continuation":
+        rows[-1] = AIMessage(id="answer", content=prefix + "\n\n" + "\n\n".join(
+            f"Continued paragraph {i}" for i in range(40)))
+        first = scroll.get_by_text("Continued paragraph 0", exact=True)
+        latest = scroll.get_by_text("Continued paragraph 39", exact=True)
+    else:
+        count = 1 if change == "short" else 15
+        rows += [message for i in range(count) for message in (
+            HumanMessage(id=f"new-q-{i}", content=f"New question {i}"),
+            AIMessage(id=f"new-a-{i}", content=f"New answer {i}"),
+        )]
+        first = scroll.get_by_text("New question 0", exact=True)
+        latest = scroll.get_by_text(f"New answer {count-1}", exact=True)
+    save_messages(sid, rows)
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    expect(first).to_be_in_viewport(timeout=8000)
+    if change != "short":
+        expect(latest).not_to_be_in_viewport()
+        expect(scroll.get_by_text("Original paragraph 0", exact=True)).not_to_be_in_viewport()
+        if change == "many":
+            expect(scroll.locator("[data-reading-divider]")).to_be_in_viewport()
+        page.get_by_role("button", name="Jump to latest message", exact=True).click()
+    expect_transcript_bottom(page, latest)
+
+
+def test_visible_tail_owns_seen_receipt(app):
+    page, port, sid = app
+    save_long_transcript(sid)
+    path = f"/api/sessions/{sid}"
+    harness._api(port, "POST", path + "/unread")
+    receipts = []
+    page.on("request", lambda req: receipts.append(req.url) if req.url.endswith(path + "/seen") else None)
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+    scroll.hover()
+    page.mouse.wheel(0, -1100)
+    expect(latest).not_to_be_in_viewport()
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+    page.wait_for_function("id => new Map(JSON.parse(localStorage.getItem('ginno.reading.progress.v1') || '[]')).get(id)?.messageId",
+                           arg=sid, timeout=6000)
+    assert not receipts
+    with page.expect_response(lambda res: res.url.endswith(path + "/seen"), timeout=6000) as seen:
+        page.get_by_role("button", name="Jump to latest message", exact=True).click()
+        expect_transcript_bottom(page, latest)
+    assert seen.value.ok and len(receipts) == 1
+
+
+def test_reading_progress_survives_restart_and_cold_history_page(app, tmp_path):
+    page, port, sid = app
+    other = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Second session",
+    })["id"]
+    save_messages(other, [HumanMessage(id="other-row", content="Other message")])
+    saved = [HumanMessage(id="user-before", content="First request"), AIMessage(id="seen-end", content="Last seen")]
+    save_messages(sid, saved)
+    open_session(page, port, sid)
+    page.wait_for_function("id => new Map(JSON.parse(localStorage.getItem('ginno.reading.progress.v1') || '[]')).get(id)?.lastSeen?.messageId === 'seen-end'",
+                           arg=sid, timeout=8000)
+    page.get_by_text("Second session", exact=True).first.click()
+    expect(page.locator("[data-chat-scroll]").get_by_text("Other message", exact=True)).to_be_in_viewport()
+    save_messages(sid, saved + [message for i in range(65) for message in (
+        HumanMessage(id=f"cold-q-{i}", content=f"Question after closing {i}"),
+        AIMessage(id=f"cold-a-{i}", content=f"Answer after closing {i}"),
+    )])
+    page.evaluate("id => sessionStorage.removeItem('ginno.reading.v1:'+id)", sid)
+    page.reload(wait_until="load")
+    requests = []
+    page.on("request", lambda req: requests.append(req.url) if f"/{sid}/history?" in req.url and "target=" in req.url else None)
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    scroll = page.locator("[data-chat-scroll]")
+    expect(scroll.locator('[data-msg-id="cold-q-0"]')).to_be_in_viewport(timeout=10000)
+    expect(scroll.locator('[data-reading-divider]')).to_be_in_viewport()
+    assert len(requests) == 1
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    expect_transcript_bottom(page, scroll.locator('[data-msg-id="cold-a-64"]'))
+
+
+def test_late_tail_refresh_cannot_skip_unseen_messages(app, tmp_path):
+    page, port, sid = app
+    other = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Second session",
+    })["id"]
+    save_messages(other, [HumanMessage(id="other-row", content="Other message")])
+    initial = [HumanMessage(id="before", content="First"), AIMessage(id="end", content="Seen reply")]
+    save_messages(sid, initial)
+    open_session(page, port, sid)
+    page.wait_for_function("id => JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.lastSeen?.messageId === 'end'",
+                           arg=sid, timeout=8000)
+    page.get_by_text("Second session", exact=True).first.click()
+    scroll = page.locator("[data-chat-scroll]")
+    expect(scroll.get_by_text("Other message", exact=True)).to_be_in_viewport()
+    save_messages(sid, initial + [HumanMessage(id="next", content="Next question"),
+                                  AIMessage(id="new-end", content="\n\n".join(f"Answer {i}" for i in range(60)))])
+    held, receipts = [], []
+    page.route(f"**/api/sessions/{sid}/history?*", lambda route: held.append(route), times=1)
+    page.on("request", lambda req: receipts.append(req.url) if req.url.endswith(f"/{sid}/seen") else None)
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    expect(scroll.get_by_text("Seen reply", exact=True)).to_be_in_viewport()
+    expect(scroll.get_by_role("status").filter(has_text="Checking")).to_be_visible(timeout=5000)
+    assert not receipts
+    held[0].continue_()
+    expect(scroll.locator('[data-msg-id="next"]')).to_be_in_viewport(timeout=8000)
+    expect(scroll.locator('[data-reading-divider]')).to_be_in_viewport()
+    expect(scroll.get_by_text("Answer 59", exact=True)).not_to_be_in_viewport()
+    assert not receipts
+
+
+def test_hidden_chat_does_not_confirm_or_skip_stream_continuation(app):
+    page, port, sid = app
+    save_long_transcript(sid)
+    capture_socket(page)
+    page.add_init_script("document.hasFocus = () => !window.testBlurred")
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    scroll = page.locator("[data-chat-scroll]")
+    send_frame(page, sid, "turn.start", turn_id="continued", agent_id="dev")
+    prefix = "Seen before leaving."
+    send_frame(page, sid, "token.delta", turn_id="continued", content=prefix)
+    expect_transcript_bottom(page, scroll.get_by_text(prefix, exact=True))
+    page.wait_for_function("id => JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.lastSeen?.turnId === 'continued'",
+                           arg=sid, timeout=8000)
+    page.evaluate("window.testBlurred = true; window.dispatchEvent(new Event('blur'))")
+    receipts = []
+    page.on("request", lambda req: receipts.append(req.url) if req.url.endswith(f"/{sid}/seen") else None)
+    suffix = "\n\n" + "\n\n".join(f"Added paragraph {i}" for i in range(40))
+    send_frames(page, sid,
+                {"event": "token.delta", "turn_id": "continued", "content": suffix},
+                {"event": "message.end", "turn_id": "continued", "text": prefix + suffix})
+    end = scroll.get_by_text("Added paragraph 39", exact=True)
+    expect(end).to_be_visible()
+    page.evaluate("window.testBlurred = false; window.dispatchEvent(new Event('focus'))")
+    expect(scroll.get_by_text("Added paragraph 0", exact=True)).to_be_in_viewport(timeout=6000)
+    expect(end).not_to_be_in_viewport()
+    assert not receipts
+    page.get_by_role("button", name="Jump to latest message", exact=True).click()
+    expect_transcript_bottom(page, end)
 
 
 def test_sidebar_opens_at_latest_after_cold_load_and_return(app, tmp_path):

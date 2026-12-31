@@ -68,10 +68,12 @@ describe("clearSessionUnread 必须与写入对称", () => {
   });
 });
 
-describe("打开会话即已读的链路完整", () => {
-  it("setActiveSession 打开会话时调 clearSessionUnread", () => {
+describe("只有阅读区确认或显式标记才能上报已读", () => {
+  it("打开会话、聚焦窗口和刷新列表都不能提前上报", () => {
     const b = bodyOf("setActiveSession");
-    expect(b).toMatch(/if \(id\) clearSessionUnread\(id\)/);
+    expect(b).not.toContain("clearSessionUnread(");
+    expect(SRC.match(/api\.markSessionSeen\(/g)).toHaveLength(1);
+    expect(SRC).not.toContain("clearActiveIfVisible");
   });
 });
 

@@ -8,7 +8,7 @@ Covers:
 * 100 heavy session switches: open session sockets sleep, pinned sockets stay
   open, JS heap stays bounded after GC (LRU 8 / 32MiB budget);
 * pinned sessions pre-warm at startup before being clicked;
-* sidebar opens the latest message after local eviction.
+* sidebar restores intentional reading after local eviction.
 """
 
 from __future__ import annotations
@@ -214,13 +214,11 @@ def test_packaged_ui_session_resources_switches_and_anchor(tmp_path):
                 page.locator(f'button[title^="{sessions[0]["title"]}"][aria-current="page"]').wait_for(
                     state="visible", timeout=15_000)
                 page.clock.run_for(100)
-                latest = scroll.locator(f'[data-msg-id="{sessions[0]["id"]}-m{_ROWS - 1}"]')
-                _wait_until(page, lambda: latest.count() > 0 and scroll.evaluate(
-                    "el => el.scrollHeight > el.clientHeight && Math.abs(el.scrollHeight-el.clientHeight-el.scrollTop) <= 2"
-                ), 10, "cold sidebar visit did not follow the tail")
+                _wait_until(page, lambda: row.count() > 0 and scroll.evaluate(
+                    "(el, saved) => Math.abs(el.scrollTop - saved) < 3", saved_top,
+                ), 10, "cold visit lost the saved reading position")
                 assert page.evaluate("id => window.__ginnoResources.snapshot().generations[id]", sessions[0]["id"]) > generation
-                expect(latest).to_be_in_viewport(timeout=10_000)
-                expect(row).not_to_be_in_viewport()
+                expect(row).to_be_in_viewport(timeout=10_000)
 
                 # Heap stayed bounded after 100 switches + GC.
                 assert after_switches - baseline < 120 * 1024 * 1024, (

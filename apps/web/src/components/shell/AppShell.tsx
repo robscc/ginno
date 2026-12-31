@@ -3,7 +3,6 @@
 import { hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
 import { rememberBrowserPane, shouldResumeBrowser } from "@/lib/browserTabs";
 import { TaskReturnSource } from "./taskNavigation";
-import { clearReadingAnchor } from "@/lib/sessionReading";
 import { captureReading, TaskReturn, useTaskReturn } from "./taskReturn";
 import Link from "next/link";
 import { Focus, PanelLeft, PanelRight } from "lucide-react";
@@ -567,12 +566,10 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     });
   }, [clearSubsTarget, activeSessionId, clearSubSessions, openSession, t]);
 
-  // Clear before mounting: an old anchor could otherwise start a target-page
-  // fetch before the shell delivers focus-latest. Task return has its own path.
+  // A second click is an explicit jump. Ordinary visits resume the reader.
   const selectSidebarSession = useCallback((id: string) => {
-    clearReadingAnchor(id);
-    openSession(id);
-  }, [openSession]);
+    openSession(id, undefined, id !== activeSessionId);
+  }, [activeSessionId, openSession]);
   const renderSessionRow = useRenderSessionRow({
     childrenOf, agents, activeSessionId, onWorkspace, selectMode, selected, unreadSessions,
     runningIds, compactingIds, blockedGoalIds, waitingMap, treeCollapsed, editingId, editTitle,

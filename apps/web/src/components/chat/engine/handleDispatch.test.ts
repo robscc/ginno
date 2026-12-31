@@ -1217,15 +1217,15 @@ describe("③ message.end 收口契约", () => {
     expect(replyText).toContain("继续");
   });
 
-  it("正盯着该会话：不标未读、上报已读压 last_finished", () => {
+  it("当前会话也可能在读历史，收口保留未读直到视口确认", () => {
     const bag = makeBag({ activeSidRef: { current: SID } });
     vi.stubGlobal("document", { visibilityState: "visible" });
     // isSessionAttentive 还要求 window.location.pathname === "/"
     vi.stubGlobal("window", { location: { pathname: "/" }, dispatchEvent: vi.fn() });
     seedTurn(bag);
     handle(bag.ctx, SID, { event: "message.end", turn_id: "t1", meta: { elapsed_s: 1 } });
-    expect(bag.g.clearSessionUnread).toHaveBeenCalledWith(SID);
-    expect(bag.g.markSessionUnread).not.toHaveBeenCalled();
+    expect(bag.g.clearSessionUnread).not.toHaveBeenCalled();
+    expect(bag.g.markSessionUnread).toHaveBeenCalledWith(SID);
   });
 });
 

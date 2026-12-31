@@ -265,8 +265,7 @@ export async function fixWebSearchSearxng(sessionId: string) {
   );
 }
 
-/** 会话已读上报（服务端收件箱语义，session_unread）：前端「正在看」成立时
- * 调用——turn 在眼前跑完/点开会话/窗口回到前台。fire-and-forget，幂等。 */
+/** 会话已读上报。阅读区确认末尾可见或用户手动标为已读后调用，幂等。 */
 export async function markSessionSeen(session_id: string) {
   return json<{ ok: boolean }>(
     `${BASE}/sessions/${encodeURIComponent(session_id)}/seen`,
@@ -275,7 +274,7 @@ export async function markSessionSeen(session_id: string) {
 }
 
 /** 手动「标为未读」（session 行右键/扇形菜单入口）：置 forced_unread，
- * 打开会话即随 seen 清除——与 IM 同语义。 */
+ * 确认阅读后随 seen 清除。 */
 export async function markSessionUnread(session_id: string) {
   return json<{ ok: boolean }>(
     `${BASE}/sessions/${encodeURIComponent(session_id)}/unread`,

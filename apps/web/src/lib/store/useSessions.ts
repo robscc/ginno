@@ -102,9 +102,9 @@ export function useSessions({
     unreadRef.current = next;
     setUnreadSessionsState(next);
   }, []);
-  // 「正在看」判定与 turn-done 通知一致（handle.ts message.end）：窗口可见
-  // 且该会话是当前活跃会话 → turn 结束不算未读。窗口隐藏期间活跃会话跑完
-  // 会标记，回到窗口即由下方 visibility 监听清除。
+  // Visibility suppresses redundant notifications. Only the transcript can
+  // acknowledge a reply once its end has actually been on screen.
+  const manualUnread = useRef<string | null>(null);
   const watchingSession = useCallback((id: string) => {
     return (
       activeSessionRef.current === id &&
@@ -114,9 +114,10 @@ export function useSessions({
   }, []);
   const markSessionUnread = useCallback(
     (id: string) => {
-      if (!id || watchingSession(id)) return;
+      if (!id) return;
       if (unreadRef.current[id] !== undefined) return;
       setUnreadMap({ ...unreadRef.current, [id]: Date.now() / 1000 });
+      if (watchingSession(id)) return;
       // 通知域投影（notice-unification-design §3.3）：打未读的同时投一条
       // silent notice 进收件箱——可点的记录，但 countInBadge:false（badge 的
       // 会话部分只信 session store，防双算）；dedupeKey 保证同会话不堆叠。
@@ -134,8 +135,9 @@ export function useSessions({
     [setUnreadMap, watchingSession],
   );
   const clearSessionUnread = useCallback(
-    (id: string) => {
-      if (!id) return;
+    (id: string, fromViewport = false) => {
+      if (!id || (fromViewport && (manualUnread.current === id || !watchingSession(id)))) return;
+      if (manualUnread.current === id) manualUnread.current = null;
       // 已读上报服务端（fire-and-forget，幂等）：服务端在 turn 收口时已写
       // last_finished，「正在看」时也要上报才能压掉它。失败不重试——下一次
       // clear 路径或 reloadSessions 会再对齐。
@@ -158,22 +160,8 @@ export function useSessions({
       delete next[id];
       setUnreadMap(next);
     },
-    [setSessions, setUnreadMap],
+    [setSessions, setUnreadMap, watchingSession],
   );
-  // 窗口重新可见/聚焦：正在盯着的活跃会话即视为已读（隐藏期间跑完的 turn
-  // 已标记，回来直接看到结果就不留点）。
-  useEffect(() => {
-    const clearActiveIfVisible = () => {
-      const sid = activeSessionRef.current;
-      if (sid && document.visibilityState === "visible") clearSessionUnread(sid);
-    };
-    window.addEventListener("focus", clearActiveIfVisible);
-    document.addEventListener("visibilitychange", clearActiveIfVisible);
-    return () => {
-      window.removeEventListener("focus", clearActiveIfVisible);
-      document.removeEventListener("visibilitychange", clearActiveIfVisible);
-    };
-  }, [clearSessionUnread]);
 
   // Consumer-facing setter：切换/清空会话时同步关掉 run 视图（中央区二选一）。
   // 内部 boot 路径仍用裸 setActiveSessionId；newSession / removeSession 里也
@@ -184,10 +172,9 @@ export function useSessions({
       setActiveSessionId(id);
       runViewHandlesRef.current.setActiveRunId(null);
       runViewHandlesRef.current.setScheduleRun(null);
-      // 打开会话 = 读过它 → 清未读小圆点
-      if (id) clearSessionUnread(id);
+      manualUnread.current = null;
     },
-    [clearSessionUnread],
+    [],
   );
 
   const applySnapshot = useCallback((snapshot: SessionMeta[]) => {
@@ -205,24 +192,17 @@ export function useSessions({
     if (current && gone.has(current) && previous.find(row => row.id === current)?.parent_session_id) {
       setActiveSession(nearestParent(current, previous, rows));
     }
-    // 服务端未读权威态回写（收件箱语义，session_unread）：服务端说未读而
-    // 乐观层没标的补上（时间戳沿用旧值），服务端已读的撤掉本地残留。正在
-    // 看的会话即便服务端还有未读（例：重连 reconcile 竞态）也不亮点——
-    // 顺带上报已读自愈。
+    // The selected row may be showing older messages or a cached tail.
     const next: Record<string, number> = {};
     for (const s of rows) {
       // The runtime deliberately excludes child sessions from is_unread.
       // Their terminal badges live until opened, including across list refreshes.
       const child = s.type === "subagent" || s.type === "delegation";
       if (!s.unread && !(child && unreadRef.current[s.id] !== undefined)) continue;
-      if (watchingSession(s.id)) {
-        void api.markSessionSeen(s.id).catch(() => {});
-        continue;
-      }
       next[s.id] = unreadRef.current[s.id] ?? Date.now() / 1000;
     }
     setUnreadMap(next);
-  }, [setActiveSession, setSessions, setUnreadMap, watchingSession]);
+  }, [setActiveSession, setSessions, setUnreadMap]);
   const { sync, reloadSessions, probeSessions } = useSessionSync(applySnapshot, revision);
 
   const creatingRef = useRef(false);
@@ -473,6 +453,7 @@ export function useSessions({
     async (id: string, unread: boolean) => {
       if (!id) return;
       if (unread) {
+        if (activeSessionRef.current === id) manualUnread.current = id;
         setSessions((prev) => prev.map((s) => (s.id === id ? { ...s, unread: true } : s)));
         markSessionUnread(id);
         try {

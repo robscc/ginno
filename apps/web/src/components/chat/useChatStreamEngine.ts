@@ -878,6 +878,13 @@ export function useChatStreamEngine(deps: EngineDeps) {
       engine.syncDisplay(sid);
     }, target, options);
   }, []);
+  // The checking label is deliberately delayed. Never acknowledge a cached
+  // reply while a silent tail request is still in flight.
+  const canConfirmReading = useCallback((sid: string) => {
+    const state = historyRef.current.get(sid);
+    return curSessionIdRef.current === sid && !!state?.page && !state.refresh &&
+      (!state.tailStatus || state.tailStatus.tail === "recovered");
+  }, []);
   const historyPage = session?.id ? historyRef.current.get(session.id)?.page : undefined;
   const hasOlderHistory = Boolean(historyPage?.before);
   const historyRevision = historyPage?.revision;
@@ -900,6 +907,6 @@ export function useChatStreamEngine(deps: EngineDeps) {
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
     retryFailed, editResend, dismissFailed, retryError, retryFromCheckpoint,
     sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
-    loadHistory, retryInitialHistory, retryTailHistory, hasOlderHistory, historyRevision,
+    loadHistory, retryInitialHistory, retryTailHistory, hasOlderHistory, historyRevision, canConfirmReading,
   };
 }

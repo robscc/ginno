@@ -31,8 +31,8 @@ type TL = React.ComponentProps<typeof TranscriptList>;
 export function ChatTranscriptPanel({
   sessionFind, scrollRef, innerRef, stickRef, resetTranscriptWindowRef, transcriptScrollInputRef,
   trackScrollPosition, handleTranscriptScrollInput, transcriptTouchY, noteScrollInput,
-  hasLater, showJumpLatest, jumpToLatest,
-  historyStatus, sessionId, retryInitialHistory, retryTailHistory, sourceMessages, messages, projection, session,
+  hasLater, showJumpLatest, jumpToLatest, unread,
+  historyStatus, canConfirmReading, sessionId, retryInitialHistory, retryTailHistory, sourceMessages, messages, projection, session,
   liveId, running, compacting, serverRunning, wsStatus, parked,
   decideSubagentPlan, answerQuestion, editResend, dismissFailed, retryFailed, retryError,
   retryFromCheckpoint, dismissContextChip, onWindowEndChange, hasOlderHistory, loadHistory,
@@ -51,8 +51,10 @@ export function ChatTranscriptPanel({
   noteScrollInput: Viewport["noteScrollInput"];
   hasLater: boolean;
   showJumpLatest: boolean;
+  unread: boolean;
   jumpToLatest: () => void;
   historyStatus: HistoryLoadStatus;
+  canConfirmReading: TL["canConfirmReading"];
   sessionId: string | undefined;
   retryInitialHistory: (sid: string) => void;
   retryTailHistory: (sid: string) => void;
@@ -101,6 +103,13 @@ export function ChatTranscriptPanel({
         onScroll={(event) => {
           trackScrollPosition(event.currentTarget);
           transcriptScrollInputRef.current?.();
+        }}
+        onPointerDown={(event) => {
+          const el = event.currentTarget;
+          // Scrollbar drags have no wheel, touch or keyboard event.
+          if (event.target === el && event.clientX >= el.getBoundingClientRect().right - 16) {
+            handleTranscriptScrollInput(el, false);
+          }
         }}
         onWheel={(event) => {
           if (event.deltaY && !event.ctrlKey) handleTranscriptScrollInput(event.currentTarget, event.deltaY > 0);
@@ -186,6 +195,9 @@ export function ChatTranscriptPanel({
             transcriptScrollInputRef={transcriptScrollInputRef}
             onWindowEndChange={onWindowEndChange}
             hasOlderHistory={hasOlderHistory}
+            canConfirmReading={canConfirmReading}
+            unread={unread}
+            readingReady={historyStatus.kind === "ready" && (!historyStatus.tail || historyStatus.tail === "recovered")}
             loadHistory={loadHistory}
             sendSessionText={(sid, text) => attemptSend(sid, { text, images: [], files: [], mentions: [], agentId: null })}
             delegationActions={delegatedClient && delegated ? {
@@ -235,14 +247,17 @@ export function ChatTranscriptPanel({
       </div>
       {(hasLater || showJumpLatest) && (
         <button
+          aria-label={tc("jumpLatest")}
+          aria-description={unread ? tc("newContent") : undefined}
           onClick={(event) => {
             if (event.currentTarget === document.activeElement) scrollRef.current?.focus({ preventScroll: true });
             jumpToLatest();
           }}
-          className="absolute bottom-3 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-line2 bg-card px-3 py-1.5 text-xs text-muted shadow-lg hover:text-txt"
+          className="absolute bottom-3 left-1/2 z-10 flex min-h-ui-control min-w-ui-action -translate-x-1/2 justify-center [@media(pointer:coarse)]:min-h-ui-touch [@media(pointer:coarse)]:min-w-ui-touch items-center gap-1.5 rounded-full border border-line2 bg-card px-3 py-1.5 text-xs text-muted shadow-lg hover:text-txt"
         >
-          <ArrowDown className="h-3.5 w-3.5" />
-          {tc("jumpLatest")}
+          <ArrowDown className="h-3.5 w-3.5 shrink-0" />
+          {unread && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-violet" aria-hidden="true" />}
+          <span className="max-[400px]:sr-only">{tc("jumpLatest")}</span>
         </button>
       )}
     </>

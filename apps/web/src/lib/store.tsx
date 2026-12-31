@@ -74,13 +74,10 @@ interface GinnoState {
   previewNonce: number;
   setConnected: (v: boolean) => void;
   setActiveSession: (id: string | null) => void;
-  // ---- 侧栏会话未读小圆点：turn 在用户没盯着该会话时结束（完成/报错/
-  // 子代理终态）标记未读；打开或（窗口可见时）回到该会话即清除。----
+  // Automatic receipts require a visible, settled transcript tail.
   unreadSessions: Record<string, number>;
   markSessionUnread: (id: string) => void;
-  clearSessionUnread: (id: string) => void;
-  // 「正在看」判定（活跃会话 ∧ 窗口可见）：handle.ts 与 reloadSessions 用它
-  // 决定 turn 收口后上报已读还是点亮紫点。
+  clearSessionUnread: (id: string, fromViewport?: boolean) => void;
   watchingSession: (id: string) => boolean;
   setRightTab: (tab: RightTab, opts?: { manual?: boolean }) => void;
   // ---- right panel open/width/badges (right-panel-redesign.md) ----

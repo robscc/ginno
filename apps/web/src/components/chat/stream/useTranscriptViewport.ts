@@ -11,7 +11,8 @@ function measureScroll(el: HTMLDivElement) {
   return { el, top: el.scrollTop, height: el.scrollHeight, viewport: el.clientHeight };
 }
 
-export function useTranscriptViewport({ messages, sessionId }: {
+export function useTranscriptViewport({ messages, sessionId, unread }: {
+  unread: boolean;
   messages: readonly ChatMsg[];
   sessionId: string | null | undefined;
 }) {
@@ -24,6 +25,8 @@ export function useTranscriptViewport({ messages, sessionId }: {
   const scrollIntent = useRef<{ el: HTMLDivElement; forward: boolean; until: number }>();
   const [hasLater, setHasLater] = useState(false);
   const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const jumpThreshold = useRef(JUMP_AWAY_PX);
+  jumpThreshold.current = unread ? 2 : JUMP_AWAY_PX;
 
   const onWindowEndChange = useCallback((later: boolean) => {
     if (hasLaterRef.current === later) return;
@@ -56,7 +59,7 @@ export function useTranscriptViewport({ messages, sessionId }: {
       frame.current = null;
       if (scrollRef.current !== el) return;
       const away = syncLayout(el);
-      setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
+      setShowJumpLatest(!stickRef.current && away >= jumpThreshold.current);
     });
   }, [syncLayout]);
 
@@ -93,7 +96,7 @@ export function useTranscriptViewport({ messages, sessionId }: {
     else if (movement < 0 && (sameSize || matchesInput)) stickRef.current = false;
     else if (movement > 0 && (sameSize || matchesInput)) stickRef.current = away < FOLLOW_AWAY_PX;
     else if (input?.el === el && input.forward && input.until > performance.now() && away <= 1) stickRef.current = true;
-    setShowJumpLatest(!stickRef.current && away >= JUMP_AWAY_PX);
+    setShowJumpLatest(!stickRef.current && away >= jumpThreshold.current);
   }
 
   function jumpToLatest() {
@@ -105,8 +108,8 @@ export function useTranscriptViewport({ messages, sessionId }: {
   }
 
   useEffect(() => {
-    if (stickRef.current) pinToBottom();
-  }, [messages, sessionId, pinToBottom]);
+    if (stickRef.current || unread) pinToBottom();
+  }, [messages, sessionId, pinToBottom, unread]);
 
   useEffect(() => {
     const onResize = () => {
