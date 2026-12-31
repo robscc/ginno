@@ -1,5 +1,6 @@
 """Assemble only the local CEF test application in the caller's fresh directory."""
 
+import argparse
 import plistlib
 import shutil
 import subprocess
@@ -35,8 +36,12 @@ def sign(path: Path):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "debug/examples/cef-window")
+    parser.add_argument("--helper", type=Path, default=LAB / "helper")
+    args = parser.parse_args()
     identity = "local.ginno.PanelProbe"
-    bundle(APP, "PaneLab", identity, ROOT / "debug/examples/cef-window")
+    bundle(APP, "PaneLab", identity, args.binary)
     framework = "Chromium Embedded Framework.framework"
     FRAMEWORKS.mkdir()
     subprocess.run(
@@ -45,7 +50,7 @@ def main():
     for suffix in ["", " (Renderer)", " (GPU)", " (Plugin)"]:
         name = "PaneLab Helper" + suffix
         dest = FRAMEWORKS / (name + ".app")
-        bundle(dest, name, identity + ".helper" + suffix.strip(" ()"), LAB / "helper")
+        bundle(dest, name, identity + ".helper" + suffix.strip(" ()"), args.helper)
         sign(dest)
     sign(APP)
     subprocess.run(["codesign", "-v", APP], check=True)
