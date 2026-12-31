@@ -515,6 +515,20 @@ describe("history reads under resource generations", () => {
     expect(rows.some(row => row.id === "failed" && row.status === "failed")).toBe(true);
   });
 
+  it("keeps a completed task and its reply once before newer messages on repeated refresh", () => {
+    const event = { kind: "task_event" as const, taskId: "job", ev: "finished" };
+    const text = { kind: "text" as const, text: "merged" };
+    const receipt = { id: "wake-task-events", role: "system" as const, blocks: [event] };
+    const reply = { id: "saved", role: "assistant" as const, turnId: "wake", blocks: [event, text] };
+    const later = { ...reply, id: "later", turnId: "next", blocks: [text] };
+    const other = { ...receipt, id: "other-task-events" };
+    const saved = [reply, later];
+    const rows = mergeSettledHistory(saved, [receipt, { ...reply, id: "stream", blocks: [text] }, other]);
+    expect(rows).toEqual([reply, later, other]);
+    expect(mergeSettledHistory(saved, rows)).toEqual(rows);
+    expect(mergeSettledHistory([{ ...reply, blocks: [] }], [receipt]).at(-1)).toEqual(receipt);
+  });
+
   it("releases confirmed turns but keeps failed, sending, live and unmatched rows", () => {
     const user = { id: "u", role: "user" as const, turnId: "t", blocks: [] };
     const reply = { ...user, id: "a", role: "assistant" as const };
