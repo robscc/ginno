@@ -24,6 +24,53 @@ from ginno_runtime.browser.relay import RelayRejected
 from ginno_runtime.tools import browser_tools
 
 
+_ACQUIRE_WAIT_S = 5.0
+_ACQUIRE_RETRY_S = 0.12
+_RETRY_STATES = {
+    "opening",
+    "loading",
+    "pane_hidden",
+    "window_hidden",
+    "stale_layout",
+    "foreground_required",
+}
+
+
+def _unavailable(state: str, sid: str, turn: str) -> Blocked:
+    reasons = {
+        "foreground_required": t(
+            "Bring Ginno to the foreground. Starting in the background requires both automatic control and background operation for this chat.",
+            "Ginno 不在前台。请切回 Ginno，或在本会话的浏览器授权中同时开启自动接管和后台操作。",
+        ),
+        "loading": t("The browser tab is still loading.", "当前标签仍在加载，请等页面加载完成。"),
+        "load_failed": t(
+            "The page failed to load. Check the browser tab.",
+            "当前标签加载失败，请检查页面或网络。",
+        ),
+        "window_hidden": t(
+            "Show the Ginno window first.", "Ginno 窗口已隐藏或最小化，请先恢复窗口。"
+        ),
+        "pane_hidden": t(
+            "Open a visible browser tab in this chat.",
+            "本会话没有可见的浏览器标签，请展开浏览器并选中标签。",
+        ),
+        "stale_layout": t(
+            "Browser layout updates stopped. Reopen the pane.",
+            "浏览器页面的可见状态已过期，请重新展开浏览器。",
+        ),
+        "disconnected": t("The built-in browser is disconnected.", "内置浏览器连接已断开。"),
+        "opening": t("The built-in browser is still opening.", "内置浏览器正在打开，请稍后再试。"),
+        "transport": t(
+            "Browser communication failed. No web action dispatched.",
+            "内置浏览器通信异常，未派发网页操作。",
+        ),
+    }
+    logging.getLogger(__name__).info(
+        "browser_acquire_unavailable session=%s turn=%s reason=%s", sid, turn, state
+    )
+    return Blocked(f"BROWSER_UNAVAILABLE {reasons[state]}")
+
+
 @dataclass(frozen=True)
 class Selection:
     sid: str
@@ -52,8 +99,15 @@ class PaneConnection:
                 # Check after the IPC queue. Never replay an uncertain command.
                 if method := payload.get("method"):
                     check_profile(method, payload.get("params"))
-                # Opt-in only while the original, visible tab still has control.
+                # Recheck both preferences after queueing. A connection-only grant
+                # may continue an existing handoff but cannot start in the background.
                 payload["background"] = routing.get(sid).background
+                if "acquire" in payload:
+                    payload["backgroundStart"] = (
+                        payload.get("backgroundStart") is True
+                        and payload["background"]
+                        and routing.automatic_scope(sid) == "tab"
+                    )
                 mid = next(self.seq)
                 self.writer.write(json.dumps(dict(payload, id=mid, sid=sid)).encode() + b"\n")
                 await self.writer.drain()
@@ -163,7 +217,11 @@ class PaneBackend(ProfileBackend):
             status=t("Agent in control", "智能体操作中"),
             take=t("Take over", "我来接管"),
         )
-        payload = {"acquire": skin}
+        payload = {
+            "acquire": skin,
+            "readiness": True,
+            "backgroundStart": scope == "tab" and pref.background,
+        }
         if tab_id is not None:
             if type(tab_id) is not int or tab_id < 1:
                 raise Blocked("CUA_TARGET_UNKNOWN")
@@ -183,11 +241,25 @@ class PaneBackend(ProfileBackend):
             ):
                 raise Blocked("CUA_STALE 浏览器、会话或授权已变化。")
 
-        deadline = asyncio.get_running_loop().time() + 5
+        deadline = asyncio.get_running_loop().time() + _ACQUIRE_WAIT_S
         while True:
             check()
             try:
                 result = await self.conn.rpc(sid, **payload)
+                if isinstance(result, dict):
+                    # Pin the visible panel even for browser_tabs_context, which
+                    # does not carry a tab id. Never follow a switch during a wait.
+                    ticket = result.get("viewGeneration")
+                    if ticket is not None:
+                        if (
+                            type(ticket) is not int
+                            or ticket < 0
+                            or payload.setdefault("viewGeneration", ticket) != ticket
+                        ):
+                            raise Blocked("CUA_STALE 浏览器标签已切换。")
+                    result = result.get("state")
+                if not isinstance(result, str):
+                    raise Blocked("CUA_STALE 无效的浏览器状态。")
                 if result in ("acquired", "owned"):
                     self.remember_turn(sid, turn)
                     info = await self.conn.rpc(sid)
@@ -208,14 +280,18 @@ class PaneBackend(ProfileBackend):
             except Blocked:
                 raise
             except (CDPError, TimeoutError, OSError):
-                raise Blocked("BROWSER_UNAVAILABLE 内置浏览器通信异常，未派发网页操作。") from None
-            if result != "opening":
+                reason = "disconnected" if self.conn.closed else "transport"
+                raise _unavailable(reason, sid, turn) from None
+            if result == "handoff":
+                raise Blocked("USER_ACTIVE 浏览器正在等待用户交回。")
+            if result in ("disconnected", "load_failed"):
+                raise _unavailable(result, sid, turn)
+            if result not in _RETRY_STATES:
                 raise Blocked("CUA_STALE 浏览器标签不可用或已变化。")
             if asyncio.get_running_loop().time() >= deadline:
-                raise Blocked("BROWSER_UNAVAILABLE 当前会话的内置浏览器未就绪。")
-            # Only an explicit 'opening' means the shell did not acquire. A
-            # timeout, a lost reply or a different document never retries.
-            await asyncio.sleep(0.12)
+                raise _unavailable(result, sid, turn)
+            # Only retry explicit non-dispatch replies. Never replay an action.
+            await asyncio.sleep(_ACQUIRE_RETRY_S)
 
     async def bind_foreground(self, sid, name, args):
         if name not in {

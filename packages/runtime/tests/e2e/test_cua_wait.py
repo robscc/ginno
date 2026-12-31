@@ -195,6 +195,7 @@ def test_browser_wait(client, create_session, monkeypatch, isolated_home, scenar
         "deny",
         "connection",
         "auto",
+        "background",
         "existing",
         "legacy-int",
     ],
@@ -235,7 +236,7 @@ def test_embedded_control_question(client, create_session, monkeypatch, isolated
     local.portal = client.portal
     url = f"/api/sessions/{sid}/cua-access/"
     with WSConversation(local, sid) as conv:
-        automatic = scenario in ("auto", "existing")
+        automatic = scenario in ("auto", "existing", "background")
         if automatic:
             if scenario == "existing":
                 cua_access.access().sessions[sid] = {"embedded"}
@@ -247,7 +248,7 @@ def test_embedded_control_question(client, create_session, monkeypatch, isolated
                         "reveal": True,
                         "backend": "auto",
                         "share_login": True,
-                        "background": False,
+                        "background": scenario == "background",
                         "auto_control": True,
                     },
                 )
@@ -260,6 +261,8 @@ def test_embedded_control_question(client, create_session, monkeypatch, isolated
                 if "acquire" in kw:
                     attempts.append(kw)
                     if len(attempts) == 1:
+                        if scenario == "background":
+                            return {"state": "loading", "viewGeneration": 37}
                         return "opening"
                     tab.update(
                         id=2,
@@ -281,7 +284,10 @@ def test_embedded_control_question(client, create_session, monkeypatch, isolated
         if automatic:
             assert events[-1]["event"] == "message.end" and not cua_wait.parked(sid), events
             assert host.tabs_context.await_count == 1 and len(attempts) == 2, events
-            assert bool(host.approved_control) == (scenario == "auto")
+            assert bool(host.approved_control) == (scenario in ("auto", "background"))
+            assert all(item["backgroundStart"] == (scenario == "background") for item in attempts)
+            if scenario == "background":
+                assert attempts[-1]["viewGeneration"] == 37
             assert not local.post(url + "list").json()["pending"]
             return
         assert events[-1].get("cuaWaitId"), [

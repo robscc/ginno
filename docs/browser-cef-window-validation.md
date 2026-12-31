@@ -75,8 +75,21 @@ GINNO_TEST_BROWSER_APP="$app" uv run --directory packages/runtime --locked --gro
 
 - **自动接管本会话的内置浏览器**由用户在空闲的本地聊天中开启或撤销，按会话保存在本机。新会话和副本不继承此选择。
 - **需要操作时自动展开浏览器**默认开启。需要用户交出控制时，只打开当前会话的浏览器面板，用户可在聊天中作出选择。其他会话的请求不会改变正在看的聊天。
-- **切到其他应用后继续操作当前可见页面**默认关闭。开启后仅允许已交出的可见页面在 Ginno 失去焦点时继续。切换会话、切换标签、收起右栏、隐藏页面或用户接管均使旧控制失效。没有开放多个隐藏会话无人值守操作。
+- **允许在后台操作当前可见标签**默认关闭。只开启这一项时，切到其他应用后可以继续操作已交出的标签。与「自动接管本会话的内置浏览器」同时开启后，任务可以在 Ginno 失焦时首次接管本会话当前可见的标签。仅有连接授权不能在后台首次接管。切换会话或标签、收起右栏、隐藏或最小化窗口、主动接管仍会阻止后续操作。
 - **新标签共享本会话登录状态**默认开启。新标签复用本会话仍打开且允许共享的内存上下文。关闭后新建标签分别使用独立上下文，已打开的标签无需重载。没有跨重启保存 Cookie，也不读取日常 Chrome 的登录信息。
+
+### 在其他应用中工作时让 Ginno 开始浏览
+
+在空闲会话的「会话操作 → 浏览器授权」中选「自动」或「Ginno 内置浏览器」。开启「自动接管本会话的内置浏览器」和「允许在后台操作当前可见标签」，让浏览器面板保持可见。切换到编辑器等应用时，Ginno 不抢前台焦点。此前已经开启两项的会话无需重新设置。
+
+| 场景 | 行为 |
+|---|---|
+| 后台操作关闭 | 首次接管需要 Ginno 在前台，切走时停止控制 |
+| 仅允许后台操作 | 已交出的可见页面可以继续，首次接管需要回前台 |
+| 同时允许自动接管与后台操作 | 可在后台首次接管当前会话的可见标签，并继续操作 |
+| 标签不匹配、用户接管、等待人工登录 | 停止自动接管，不能代替用户交回，也不重放点击、输入和导航 |
+
+自动接管会等待最多约 5 秒，让当前页面完成加载或等待窗口回到前台。等待过程中一旦已确定目标标签，切换标签或收起后重新展开会使原请求失效。超时提示区分需要前台、窗口隐藏、没有可见标签、页面加载中和布局更新中断。加载失败或连接断开直接报告原因。排障时可在 `sidecar.log` 中按 `browser_acquire_unavailable`、`turn` 和 `reason` 查询，不记录网页内容、网址或授权回执。
 
 ### 接口与回归边界
 
@@ -107,9 +120,12 @@ bash apps/desktop/cef-lab/run.sh
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --https
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --layout
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --language-test
+REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --background-test
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --restore-test
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --manual
 ```
+
+`--background-test` 运行不激活的独立宿主，使用真实 `NSApp.active` 和测试布局心跳，检查两项授权、目标切换、标签读取、截图与主动收回。隐藏测试窗口用模拟可见状态，不切换用户正在使用的应用。此测试不替代正式窗口与其他应用实际重叠时的人工验证。
 
 `--language-test` 在本地测试站点核对浏览器实际发出的 `Accept-Language` 首项、`navigator.language` 和 `navigator.languages[0]`。覆盖中文首次加载、中英文双向切换、刷新、共享和隔离的标签。当前文档只校验 `languagechange` 后的 `navigator.language`，部分网站和旧文档会缓存首选列表。切换使用 CEF 请求上下文的动态偏好，避免固定 `accept_language_list` 后请求头停留在创建时的语言。
 

@@ -68,6 +68,7 @@ export function BrowserPreferences({ sid, disabled, refresh, onOpen }: {
             onChange={e => { if (e.nativeEvent.isTrusted) void save(view.backend, { [key]: e.target.checked }); }} />{t(key)}
         </label>
       ))}
+      {view.effective === "embedded" && view.background && <p className="text-muted">{t("backgroundScope")}</p>}
       {view.effective === "embedded" && <p className="text-muted">{t("autoScope")}</p>}
       <p className="text-muted">{t(view.effective === "embedded" ? "foreground" : "external")}</p>
       {view.effective === "embedded" && view.embedded && <button type="button" className="ui-action text-violet hover:bg-hover" onClick={() => {

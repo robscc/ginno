@@ -207,3 +207,84 @@ async def test_login_return_is_bound_to_the_pending_handoff(monkeypatch, scenari
     else:
         assert not event.is_set() and discard == [receipt]
         assert backend.approved_control != (owner, receipt, 7, 30)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("background", "scope", "expect_start"),
+    [
+        (True, "tab", True),
+        (False, "tab", False),
+        (True, "connection", False),
+        (True, "manual", False),
+    ],
+)
+async def test_background_start_requires_both_preferences_at_dequeue(
+    monkeypatch, background, scope, expect_start
+):
+    from unittest.mock import AsyncMock, Mock
+
+    # The request was prepared with both grants. Change permissions while the
+    # IPC lock is held and verify what reaches the desktop, not just the caller.
+    writer = Mock(drain=AsyncMock())
+    reader = asyncio.StreamReader()
+    reader.feed_data(b'{"id":1,"ok":true,"result":"opening"}\n')
+    conn = embedded.PaneConnection(reader, writer)
+    monkeypatch.setattr(routing, "get", lambda _: routing.Preference(background=True))
+    monkeypatch.setattr(routing, "automatic_scope", lambda _: "tab")
+    async with conn.lock:
+        request = asyncio.create_task(
+            conn.rpc("s", acquire={"background": True}, backgroundStart=True)
+        )
+        await asyncio.sleep(0)
+        assert not writer.write.called
+        monkeypatch.setattr(routing, "get", lambda _: routing.Preference(background=background))
+        monkeypatch.setattr(routing, "automatic_scope", lambda _: scope)
+    assert await request == "opening"
+    sent = json.loads(writer.write.call_args.args[0])
+    assert sent["backgroundStart"] is expect_start and sent["background"] is background
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "message"),
+    [
+        ("foreground_required", "不在前台"),
+        ("window_hidden", "最小化"),
+        ("pane_hidden", "没有可见"),
+        ("loading", "仍在加载"),
+        ("load_failed", "加载失败"),
+        ("stale_layout", "已过期"),
+        ("disconnected", "已断开"),
+        ("opening", "正在打开"),
+    ],
+)
+async def test_acquisition_reports_exact_readiness_reason(monkeypatch, state, message, caplog):
+    from ginno_runtime import server_shared
+    from ginno_runtime.cua_access import Blocked
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    conn = embedded.PaneConnection(None, None)
+    host = embedded.PaneBackend(conn)
+    monkeypatch.setattr(routing, "_embedded", host)
+    monkeypatch.setattr(routing, "get", lambda _: routing.Preference())
+    monkeypatch.setattr(routing, "selected", lambda _: "embedded")
+    monkeypatch.setattr(routing, "automatic_scope", lambda _: "tab")
+    monkeypatch.setattr(
+        embedded.browser_tools, "load_browser_config", lambda: SimpleNamespace(enabled=True)
+    )
+    monkeypatch.setattr(server_shared, "_RUNNING_TURNS", {"s": "turn"})
+    monkeypatch.setattr(embedded, "ui_attached", lambda _: True)
+    monkeypatch.setattr(embedded, "_ACQUIRE_WAIT_S", 0)
+    monkeypatch.setattr(embedded, "t", lambda en, zh: zh)
+    conn.rpc = AsyncMock(
+        return_value={"state": state, "viewGeneration": 0}
+        if state not in {"opening", "disconnected", "load_failed"}
+        else state
+    )
+    with caplog.at_level("INFO", logger=embedded.__name__), pytest.raises(Blocked, match=message):
+        await host.acquire_authorized("s", "turn", "tab", None)
+    assert f"reason={state}" in caplog.text and conn.rpc.await_count == 1
+    assert not host.approved_control and not host.control_turns
+    assert conn.rpc.await_args.kwargs["acquire"]["request"] not in caplog.text

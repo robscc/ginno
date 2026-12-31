@@ -15,7 +15,9 @@ def check(condition, reason):
     print("verified", reason, flush=True)
 
 
-async def exercise(conn, ids, state, origin, https, rotate, *, language=False):
+async def exercise(
+    conn, ids, state, origin, https, rotate, *, language=False, background=False
+):
     a, b = ids[1], ids[0]
     tools = {sid: {t.name: t for t in build_browser_tools(sid)} for sid in ids}
 
@@ -72,6 +74,103 @@ async def exercise(conn, ids, state, origin, https, rotate, *, language=False):
         "disconnected extension stays pinned",
     )
     routing.update(b, alternate["revision"], "embedded", False, share_login=False)
+    if background:
+        # Only fresh, disposable lab sessions, never change real account settings.
+        from types import SimpleNamespace
+        from ginno_runtime import cua_wait, server_shared
+        from ginno_runtime.cua_access import Blocked
+        from ginno_runtime.hooks import prepare
+
+        peer = SimpleNamespace(
+            client=SimpleNamespace(host="127.0.0.1"),
+            base_url="ws://127.0.0.1:8787",
+            headers={"origin": "http://127.0.0.1:8787"},
+        )
+        peers = server_shared._SESSION_WS.setdefault(a, [])
+        peers.append(peer)
+        routing.update(a, "", "embedded", True, background=True, auto_control=True)
+        server_shared._RUNNING_TURNS[a] = "lab-background"
+
+        async def capture():
+            spec = dict(id="tabs", name="browser_tabs_context", args={})
+            return await cua_wait.capture(
+                a, [spec], {"tabs": prepare.authority(a, None)}, {}, None
+            )
+
+        try:
+            step(a, "idle")
+            skin = dict(
+                request="e" * 32,
+                background=True,
+                accent=[139, 92, 246],
+                status="Agent in control",
+                take="Take over",
+            )
+            async with asyncio.timeout(15):
+                while True:
+                    result = await conn.rpc(a, acquire=skin, readiness=True)
+                    if isinstance(result, dict) and result["state"] in (
+                        "loading",
+                        "pane_hidden",
+                    ):
+                        await asyncio.sleep(0.12)
+                        continue
+                    break
+            check(
+                result["state"] == "foreground_required" and await denied(a),
+                "inactive host requires explicit permission to start",
+            )
+            generation = result["viewGeneration"]
+            check(
+                await conn.rpc(
+                    a, acquire=skin, backgroundStart=True, viewGeneration=generation + 1
+                )
+                == "changed"
+                and await denied(a),
+                "stale view rejected before background acquisition",
+            )
+            check(
+                await conn.rpc(b, acquire=skin, backgroundStart=True) == "opening"
+                and await denied(a),
+                "inactive host rejects other session",
+            )
+            check(
+                await capture() is None and a not in cua_wait.waiting,
+                "automatic first acquisition with Ginno inactive",
+            )
+            current = await conn.rpc(a)
+            check(
+                current["continuous"] and current["agent"],
+                "active overlay and background receipt",
+            )
+            check(
+                "[embedded]" in str(await call("browser_tabs_context")),
+                "read current tab through registered background tool",
+            )
+            shot = await call(
+                "browser_computer", action="screenshot", tabId=current["id"]
+            )
+            check(
+                isinstance(shot, list)
+                and any(block.get("type") == "image_url" for block in shot),
+                "actual CEF screenshot without foreground activation",
+            )
+            step(a, "take")
+            await until_lost(a)
+            try:
+                await capture()
+            except Blocked as exc:
+                check(
+                    "USER_ACTIVE" in str(exc) and await denied(a),
+                    "manual return blocks reacquisition",
+                )
+            else:
+                raise AssertionError("reclaimed user control")
+        finally:
+            server_shared._RUNNING_TURNS.pop(a, None)
+            peers.remove(peer)
+            step(a, "finish")
+        return
     first = await ready(a)
     tid = first["id"]
     check(await denied(b), "unrelated session cannot see the page")

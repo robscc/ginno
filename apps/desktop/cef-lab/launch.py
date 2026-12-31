@@ -94,10 +94,13 @@ async def main():
     restore = sys.argv[1:] == ["--restore-test"]
     https = restore or sys.argv[1:] == ["--https"]
     language = sys.argv[1:] == ["--language-test"]
+    background = sys.argv[1:] == ["--background-test"]
     layout = sys.argv[1:] == ["--layout"]
-    if sys.argv[1:] and not (manual or https or layout or language or rehearsal):
+    if sys.argv[1:] and not (
+        manual or https or layout or language or background or rehearsal
+    ):
         raise SystemExit(
-            "usage: run.sh [--manual | --https | --restore-test | --language-test | --layout | --handoff | --handoff-test]"
+            "usage: run.sh [--manual | --https | --restore-test | --language-test | --background-test | --layout | --handoff | --handoff-test]"
         )
     home = paths.home().resolve()
     if (
@@ -213,6 +216,8 @@ async def main():
             LAB_FD=str(child.fileno()),
             LAB_INITIAL_SESSION=ids[-1],
         )
+        if background:
+            env["LAB_BACKGROUND"] = "1"
         if language:
             env["LAB_LANGUAGE"] = "1"
         if https:
@@ -324,7 +329,14 @@ async def main():
                     return conn
 
                 await exercise(
-                    conn, ids, state, origin, https, rotate, language=language
+                    conn,
+                    ids,
+                    state,
+                    origin,
+                    https,
+                    rotate,
+                    language=language,
+                    background=background,
                 )
                 code = await proc.wait()
         if code:
