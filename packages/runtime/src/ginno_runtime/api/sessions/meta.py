@@ -38,6 +38,7 @@ from ...session_meta import (
 )
 from ...session_unread import mark_session_seen as _mark_session_seen
 from ...session_unread import mark_session_unread as _session_unread_mark
+from . import find_revision
 from ._base import router
 from .history import address_rows, checkpoint_version, history_revision, paginate, tool_records
 
@@ -514,6 +515,13 @@ async def get_session_history(
     from ...worker_bus.question_sync import reconcile_on_read
 
     has_resolutions = await reconcile_on_read(session_id)
+    version_before = None
+    if index and turns is None and not has_resolutions:
+        project = _session_slug(session_id)
+        if project:
+            version_before = await run_in_threadpool(find_revision.stamp, project, session_id)
+            if version_before and revision and find_revision.matches(project, session_id, version_before, revision):
+                return {"ok": True, "revision": revision, "unchanged": True}
     # Sample before reading so a concurrent append can never be acknowledged
     # by an older snapshot. Both indexed and fallback reads use this token.
     if turns is not None:
@@ -548,11 +556,16 @@ async def get_session_history(
             activity["tool_disclosure"] = summary
         scope = {"project_slug": slug, "session_id": session_id}
         if turns is None:
-            rows = _messages_to_ui(*args, **scope)
+            # Even unresolved workflow runs and absent image files can appear
+            # later without a checkpoint write. Detect them during projection.
+            context = {} if version_before else None
+            rows = _messages_to_ui(*args, **scope, context_out=context)
             result = {"ok": True, "messages": rows, "last_error": last_error or None, **activity}
             if index:
                 address_rows(rows)
                 current, _ = history_revision(rows, set(), last_error)
+                if version_before and checkpoint and context is not None and not context.get("external_state"):
+                    find_revision.remember(slug, session_id, version_before, current)
                 if revision == current:
                     return {"ok": True, "revision": current, "unchanged": True}
                 result["revision"] = current
