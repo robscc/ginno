@@ -220,6 +220,44 @@ describe("history reads under resource generations", () => {
     expect(c.storeRef.current.s1).toMatchObject([user, { id: "a", blocks: [file] }]);
   });
 
+  it("keeps a missed checkpoint pending through a failed read and a retry that finishes while busy", async () => {
+    vi.useFakeTimers();
+    try {
+      const { c, refreshSessionHistory } = warmSession();
+      const state = c.historyRef.current.get("s1")!;
+      state.checkpoint = "before";
+      state.observedCheckpoint = "after";
+      const page = response([user, reply]);
+      Object.assign(page.page, { checkpoint: "after", revision: "rev2" });
+      const late = deferred<typeof page>();
+      getSessionHistoryPage.mockRejectedValueOnce(new TypeError("offline"))
+        .mockReturnValueOnce(late.promise).mockResolvedValueOnce(page);
+
+      refreshSessionHistory("s1");
+      await state.pending;
+      expect(state.checkpoint).toBe("before");
+      await vi.advanceTimersByTimeAsync(450);
+      expect(getSessionHistoryPage).toHaveBeenCalledTimes(2);
+      c.busyBySessionRef.current.s1 = true;
+      late.resolve(page);
+      await state.pending;
+      expect(state.checkpoint).toBe("before");
+      expect(state.observedCheckpoint).toBe("after");
+      expect(c.noteHistoryCommitted).not.toHaveBeenCalled();
+
+      c.busyBySessionRef.current.s1 = false;
+      refreshSessionHistory("s1");
+      await state.pending;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(state.checkpoint).toBe("after");
+      expect(state.observedCheckpoint).toBeUndefined();
+      expect(c.noteHistoryCommitted).toHaveBeenCalledTimes(1);
+      expect(getSessionHistoryPage).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("does not acknowledge an old page or overwrite a newer completed turn", async () => {
     const { c, refreshSessionHistory } = warmSession();
     const state = c.historyRef.current.get("s1")!;
