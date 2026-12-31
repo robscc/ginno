@@ -32,6 +32,7 @@ _IndexVersion = tuple[int, int, int, int, int]
 class _IndexSnapshot(NamedTuple):
     version: _IndexVersion
     rows: list[dict]
+    by_id: dict[str, dict]
     nested_fields: tuple[tuple[int, str], ...]
 
 
@@ -80,7 +81,8 @@ def backfill_session_types() -> int:
     return total
 
 
-def _session_meta_list(slug: str, *, strict: bool = False) -> list[dict]:
+def _read_index(slug: str, *, strict: bool = False) -> _IndexSnapshot | list[dict]:
+    """Return a shared snapshot or the original uncached fallback. Never mutate a snapshot."""
     p = paths.session_index_path(slug).absolute()
     with _IDX_LOCK:
         try:
@@ -111,7 +113,11 @@ def _session_meta_list(slug: str, *, strict: bool = False) -> list[dict]:
                     for key, value in row.items()
                     if isinstance(value, (dict, list))
                 )
-                snapshot = _IndexSnapshot(version, rows, nested_fields)
+                by_id = {}
+                for row in rows:
+                    if isinstance(sid := row.get("id"), str):
+                        by_id.setdefault(sid, row)  # First matching row wins, as in the linear scan.
+                snapshot = _IndexSnapshot(version, rows, by_id, nested_fields)
             _IDX_CACHE[p] = snapshot
             if len(_IDX_CACHE) > _IDX_CACHE_LIMIT:
                 _IDX_CACHE.popitem(last=False)
@@ -121,11 +127,23 @@ def _session_meta_list(slug: str, *, strict: bool = False) -> list[dict]:
                 raise
             return []
 
+    return snapshot
+
+
+def _session_meta_list(slug: str, *, strict: bool = False) -> list[dict]:
+    snapshot = _read_index(slug, strict=strict)
+    if not isinstance(snapshot, _IndexSnapshot):
+        return snapshot
     # The cache owns the snapshot. Callers can mutate their copy, including
     # nested subagent fields and link stamps. Skip scanning scalar row fields
     # on every hit by recording the nested fields at parse time.
     rows = [row.copy() for row in snapshot.rows]
     pending = [(rows[i], key) for i, key in snapshot.nested_fields]
+    _copy_nested(pending)
+    return rows
+
+
+def _copy_nested(pending: list[tuple[dict | list, str | int]]) -> None:
     while pending:
         parent, key = pending.pop()
         child = parent[key].copy()
@@ -134,7 +152,6 @@ def _session_meta_list(slug: str, *, strict: bool = False) -> list[dict]:
         for field, value in entries:
             if isinstance(value, (dict, list)):
                 pending.append((child, field))
-    return rows
 
 
 def _session_meta_update_all(slug: str, update: Callable[[dict], dict]) -> None:
@@ -226,9 +243,18 @@ def subagent_depth_of(meta: dict | None) -> int:
 def _find_meta(session_id: str) -> tuple[dict, str] | None:
     for slug_dir in paths.home().glob("projects/*/sessions/_index.json"):
         slug = slug_dir.parent.parent.name
-        for m in _session_meta_list(slug):
-            if m.get("id") == session_id:
-                return m, slug
+        snapshot = _read_index(slug)
+        if isinstance(snapshot, _IndexSnapshot):
+            row = snapshot.by_id.get(session_id)
+            if row is not None:
+                result = row.copy()
+                _copy_nested([(result, k) for k, v in row.items() if isinstance(v, (dict, list))])
+                return result, slug
+        else:
+            # Unstable reads are never cached and belong to this caller alone.
+            for m in snapshot:
+                if m.get("id") == session_id:
+                    return m, slug
     return None
 
 
