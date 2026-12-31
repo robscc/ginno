@@ -7,21 +7,8 @@
   ``list_runs``/``all_active_plans`` 全历史 JSON 解析，属于「打开面板才付」
   的成本；
 * ``/api/tasks/counts``：右栏「运行」tab 徽标常驻
-  轮询的轻量路径——**只回计数、不做标题 join、不建句柄**，且 runs/plans/
-  goals 走 mtime 增量索引（见 ``_PerFileIndex``）：历史文件增多后，周期轮询
-  只付 O(N) 次 ``stat``（微秒级），JSON 解析只发生在「新文件 / 文件被重写」
-  上；重启 = 空索引冷启动，首请求全量重建一次（兼顾重启重建）。
-
-一致性纪律（计数 ⇆ 明细）：
-
-* turns / delegations：与 overview 同一内存真源、同一过滤口径
-  （``_RUNNING_TURNS ∪ _PENDING_RESUME`` 去重；委托表 ``proc is not None``
-  才算 in-flight，预占槽不算）——在事件循环上做快照读取（纯内存，微秒级）；
-* scheduled / subagents / runs / goals：与 overview 同一批磁盘文件、同一
-  过滤字段（``status == "running"``、``status in PLAN_OPEN``、goal
-  ``STATUS_ACTIVE``、调度全局/任务级 enabled），只是把「全量解析」换成
-  「sig 未变复用缓存值」。文件状态变化必然 bump mtime/size（所有写入都走
-  temp+rename 或整文件重写）→ 下一请求即失效重解析，不需要写路径挂钩。
+  轮询复用磁盘计数快照。内部写入提交后登记路径，下一次读取更新变更文件。
+  冷启动和每五分钟的首次请求扫描目录，校准进程外写入。内存源始终实时读取。
 
 事件循环纪律：端点是 async；一切磁盘 I/O（schedule config、四类索引刷新）
 在 ``asyncio.to_thread`` 里跑，徽标轮询不再阻塞并发请求与 WS 帧。
@@ -31,14 +18,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from anyio.lowlevel import RunVar
 from fastapi import APIRouter
 
-from .. import paths, schedule_store, server_shared
+from .. import paths, schedule_store, server_shared, task_count_changes
 from ..goals import store as goal_store
 from ..plans import store as plan_store
 from ..workflows import store as wf_store
@@ -51,52 +41,35 @@ router = APIRouter()
 _loads = json.loads
 
 
-def _stat_sig(st: os.stat_result) -> tuple[int, int]:
-    """文件签名：mtime_ns + size。所有写路径都是整文件重写/原子替换，
-    状态变化必然至少改其一；两个都未变 ⇒ 解析结果不会变。"""
-    return (st.st_mtime_ns, st.st_size)
-
-
 class _PerFileIndex:
-    """``path → (sig, value)`` 增量缓存；``refresh`` 返回全部当前文件的 value。
-
-    语义约定：
-
-    * sig 未命中（新文件 / mtime 或 size 变化）→ 重新解析并缓存；
-    * ``stat`` 失败（文件刚被删）→ 条目出索引、不产出 value；
-    * 解析抛 ``OSError``/``ValueError``（坏 JSON）→ value 记 None 落缓存——
-      与 overview 侧 list_runs/``_read_json``/plan/goal 的「坏文件跳过」同语义，
-      且避免坏文件每轮询都被重新解析；
-    * 目录里消失的文件 → 出索引（counts 随删即降，不需要失效钩子）。
-    """
+    """Full reconciliation prunes vanished files. Deltas touch only committed paths."""
 
     def __init__(self, parse: Callable[[Path, str], Any]) -> None:
         self._parse = parse
-        self._entries: dict[Path, tuple[tuple[int, int], Any]] = {}
+        self._entries: dict[Path, tuple[tuple[int, ...], Any]] = {}
 
-    def refresh(self, files: Iterable[Path]) -> list[Any]:
-        values: list[Any] = []
-        seen: set[Path] = set()
-        for p in files:
-            seen.add(p)
+    def refresh(self, files: Iterable[Path], *, full: bool) -> None:
+        paths_seen = set(files)
+        if full:
+            for stale in self._entries.keys() - paths_seen:
+                del self._entries[stale]
+        for p in paths_seen:
             try:
-                sig = _stat_sig(p.stat())
-            except OSError:
+                st = p.stat()
+                sig = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                hit = self._entries.get(p)
+                if full and hit and hit[0] == sig:
+                    continue
+                value = self._parse(p, p.read_text(encoding="utf-8"))
+            except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
                 self._entries.pop(p, None)
                 continue
-            hit = self._entries.get(p)
-            if hit is not None and hit[0] == sig:
-                values.append(hit[1])
-                continue
-            try:
-                value = self._parse(p, p.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                value = None
+            except ValueError:
+                value = None  # Bad JSON is skipped, just like overview.
             self._entries[p] = (sig, value)
-            values.append(value)
-        for stale in set(self._entries) - seen:
-            self._entries.pop(stale, None)
-        return values
+
+    def values(self):
+        return (value for _, value in self._entries.values())
 
     def clear(self) -> None:
         """重启重建语义的测试入口：清空后下一次 refresh 即冷启动全量解析。"""
@@ -106,28 +79,40 @@ class _PerFileIndex:
 # ---- 文件枚举（与 overview 侧各 store 的扫描范围逐一对齐） ------------------
 
 
+def _children(path: Path, *, dirs: bool = False) -> list[Path]:
+    # glob suppresses permission/I/O errors, which would publish a partial count.
+    try:
+        with os.scandir(path) as entries:
+            return [
+                Path(e.path) for e in entries if (e.is_dir() if dirs else e.name.endswith(".json"))
+            ]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
 def _run_files() -> list[Path]:
-    # 真源：workflows.store._runs_dir()（全局 ~/.ginno/workflow_runs/<id>.json）。
-    d = wf_store._runs_dir()
-    return sorted(d.glob("*.json")) if d.is_dir() else []
+    return _children(wf_store._runs_dir())
+
+
+def _projects() -> list[Path]:
+    return _children(plan_store._projects_root(), dirs=True)
 
 
 def _plan_files() -> list[Path]:
-    # 真源：plans.store.all_active_plans() 的扫描范围
-    # （projects/<slug>/sessions/<sid>/plans/*.json）。
-    root = plan_store._projects_root()
-    return sorted(root.glob("*/sessions/*/plans/*.json")) if root.is_dir() else []
+    return [
+        p
+        for project in _projects()
+        for session in _children(project / "sessions", dirs=True)
+        for p in _children(session / "plans")
+    ]
 
 
 def _session_index_files() -> list[Path]:
-    # _find_meta 的扫描范围（projects/*/sessions/_index.json）——counts 不做
-    # 标题 join，但 plans 计数要复刻 overview 的「会话已删则不枚举」过滤。
-    return sorted(paths.home().glob("projects/*/sessions/_index.json"))
+    return [project / "sessions" / "_index.json" for project in _projects()]
 
 
 def _goal_files() -> list[Path]:
-    # overview._collect_goals 同款 glob（projects/<slug>/goals.json）。
-    return sorted(paths.home().glob("projects/*/goals.json"))
+    return [project / "goals.json" for project in _projects()]
 
 
 # ---- 四类索引（模块级单例；进程生命周期 = 缓存生命周期） --------------------
@@ -178,8 +163,12 @@ _GOAL_IDX = _PerFileIndex(_parse_goal)
 
 def reset_counts_cache_for_tests() -> None:
     """模拟重启：清空全部增量索引（仅测试调用）。"""
-    for idx in (_RUN_IDX, _PLAN_IDX, _SESSION_IDX, _GOAL_IDX):
-        idx.clear()
+    global _snapshot, _home
+    with _INDEX_LOCK:
+        _snapshot = _home = None
+        task_count_changes.invalidate()
+        for idx in (_RUN_IDX, _PLAN_IDX, _SESSION_IDX, _GOAL_IDX):
+            idx.clear()
 
 
 # ---- 计数器 -----------------------------------------------------------------
@@ -220,46 +209,98 @@ def _count_delegations() -> int:
         return sum(1 for e in _ACTIVE_DELEGATIONS.values() if e.get("proc") is not None)
 
 
+_INDEX_LOCK = threading.Lock()
+_RECONCILE_SECONDS = 300
+_home: Path | None = None
+_snapshot: dict[str, int] | None = None
+_deadline = 0.0
+
+
 def _count_scheduled() -> int:
-    """启用的调度任务数（全局 enabled + 任务级 enabled；全局关 = 0）。
-    单个小 JSON 文件，不值得索引，直接读（在线程里）。"""
-    cfg = schedule_store.load_config()
+    cfg = schedule_store.load_config(strict_io=True)
     if not cfg.get("enabled", True):
         return 0
     return sum(1 for task in cfg.get("tasks") or [] if task.get("enabled"))
 
 
 def _collect_disk_counts() -> dict[str, int]:
-    """四类磁盘源的计数（worker 线程里跑，绝不进事件循环）。
-
-    坏文件在索引里记 None（与 overview 侧「坏文件跳过」同语义），各 reduce
-    都按 ``isinstance`` 防御，None 不产出计数。"""
+    """One worker refreshes, queued readers reuse its snapshot unless a write intervened."""
+    global _snapshot, _deadline, _home
     with _INDEX_LOCK:
-        return _refresh_disk_counts()
+        home = paths.home()
+        changes = task_count_changes.take()
+        full = (
+            changes is None or home != _home or time.monotonic() >= _deadline or _snapshot is None
+        )
+        if not full and not changes:
+            return _snapshot.copy()
+        try:
+            result = _refresh_disk_counts(None if full else changes)
+        except OSError:
+            task_count_changes.invalidate()
+            if home != _home or _snapshot is None:
+                raise
+            logging.getLogger(__name__).warning(
+                "task count refresh failed, using previous snapshot", exc_info=True
+            )
+            return _snapshot.copy()
+        except Exception:
+            task_count_changes.invalidate()
+            raise
+        _snapshot = result
+        _home = home
+        if full:
+            _deadline = time.monotonic() + _RECONCILE_SECONDS
+        return result.copy()
 
 
-_INDEX_LOCK = threading.Lock()
+def _refresh_disk_counts(changes: dict | None) -> dict[str, int]:
+    full = changes is None
+    dirty = changes or {}
+    result = dict(_snapshot or {})
+    if full or "scheduled" in dirty:
+        result["scheduled"] = _count_scheduled()
+    for name, idx, discover in (
+        ("sessions", _SESSION_IDX, _session_index_files),
+        ("plans", _PLAN_IDX, _plan_files),
+        ("runs", _RUN_IDX, _run_files),
+        ("goals", _GOAL_IDX, _goal_files),
+    ):
+        if full or name in dirty:
+            idx.refresh(discover() if full else dirty[name], full=full)
+            if name in ("runs", "goals"):
+                result[name] = sum(v for v in idx.values() if isinstance(v, int))
+    if full or "sessions" in dirty or "plans" in dirty:
+        session_ids = frozenset().union(
+            *(v for v in _SESSION_IDX.values() if isinstance(v, frozenset))
+        )
+        result["subagents"] = sum(
+            1 for v in _PLAN_IDX.values() if isinstance(v, tuple) and v[1] and v[0] in session_ids
+        )
+    return result
 
 
-def _refresh_disk_counts() -> dict[str, int]:
-    scheduled = _count_scheduled()
-    session_values = _SESSION_IDX.refresh(_session_index_files())
-    session_ids = frozenset().union(
-        *(v for v in session_values if isinstance(v, frozenset))
-    )
-    subagents = sum(
-        1
-        for v in _PLAN_IDX.refresh(_plan_files())
-        if isinstance(v, tuple) and v[1] and v[0] in session_ids
-    )
-    runs = sum(v for v in _RUN_IDX.refresh(_run_files()) if isinstance(v, int))
-    goals = sum(v for v in _GOAL_IDX.refresh(_goal_files()) if isinstance(v, int))
-    return {
-        "scheduled": scheduled,
-        "subagents": subagents,
-        "runs": runs,
-        "goals": goals,
-    }
+def reconcile_overview(version: int, counts: dict) -> None:
+    """Use the panel's existing enumeration to detect external changes early."""
+    snapshot = _snapshot  # published by replacement, never mutated
+    if snapshot and any(counts.get(name) != value for name, value in snapshot.items()):
+        task_count_changes.reconcile_if_clean(version)
+
+
+_inflight = RunVar[tuple[int, asyncio.Task]]("task_counts_refresh")
+
+
+async def _shared_counts() -> dict[str, int]:
+    # Avoid tying up a worker per window. Never join a read started before
+    # the latest write, and don't let one cancelled request cancel the others.
+    generation = task_count_changes.generation()
+    current = _inflight.get(None)
+    if current is None or current[0] != generation or current[1].done():
+        task = asyncio.create_task(asyncio.to_thread(_collect_disk_counts))
+        _inflight.set((generation, task))
+    else:
+        task = current[1]
+    return await asyncio.shield(task)
 
 
 @router.get("/api/tasks/counts")
@@ -269,10 +310,10 @@ async def tasks_counts() -> dict:
     内存源（turns/delegations）在事件循环上快照；磁盘源（scheduled/subagents/
     runs/goals）丢线程池——徽标 30s 轮询 never blocks the loop。
     """
+    disk = await _shared_counts()
     turns = _count_turns()
     waiting = len(server_shared._PENDING_RESUME)
     delegations = _count_delegations()
-    disk = await asyncio.to_thread(_collect_disk_counts)
     counts: dict[str, Any] = {
         "turns": turns,
         "scheduled": disk["scheduled"],

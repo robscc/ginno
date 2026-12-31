@@ -17,7 +17,7 @@ from typing import NamedTuple
 
 from ginno_runtime import jsonx as json
 
-from . import paths, session_env
+from . import paths, task_count_changes, session_env
 from .server_shared import _SESSIONS
 
 # 2026-10-05 事故:20 路并发委托各自「读-改-写」同一 _index.json,最后写的
@@ -43,7 +43,7 @@ def _index_version(stat: os.stat_result) -> _IndexVersion:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def _write_index(slug: str, items: list[dict]) -> None:
+def _write_index(slug: str, items: list[dict], *, membership: bool = True) -> None:
     # Callers hold _IDX_LOCK across the full read-modify-write transaction.
     p = paths.session_index_path(slug).absolute()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -51,6 +51,8 @@ def _write_index(slug: str, items: list[dict]) -> None:
     tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False))
     os.replace(tmp, p)
     _IDX_CACHE.pop(p, None)
+    if membership:
+        task_count_changes.changed("sessions", p)
 
 
 def _session_meta_rewrite_all(slug: str, metas: list[dict]) -> None:
@@ -170,7 +172,7 @@ def _session_meta_patch(slug: str, session_id: str, patch: dict, *, touch: bool 
                 target = m
         if target is None:
             return None
-        _write_index(slug, items)
+        _write_index(slug, items, membership="id" in patch)
         return target
 
 
@@ -382,7 +384,7 @@ def _session_meta_set_tags(
                 m["labels"] = list(labels)
                 if touch:
                     m["updated"] = time.time()
-                _write_index(slug, items)
+                _write_index(slug, items, membership=False)
                 return m
         return None
 

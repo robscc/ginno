@@ -28,7 +28,7 @@ from typing import Any
 
 from ginno_runtime import jsonx as json
 
-from .. import paths
+from .. import paths, task_count_changes
 from ..atomic_json import write_json
 from . import dsl as wf_dsl
 from . import expr as wf_expr
@@ -75,6 +75,8 @@ def _read_json(p: Path, default: Any) -> Any:
 def _write_json(p: Path, data: Any) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     write_json(p, data)
+    if p.parent.name == "workflow_runs":
+        task_count_changes.changed("runs", p)
 
 
 # ---- layout helpers ----
@@ -648,6 +650,7 @@ def delete_run(run_id: str) -> bool:
     p = _run_path(run_id)
     existed = p.exists()
     p.unlink(missing_ok=True)
+    task_count_changes.changed("runs", p)
     ev_existed = wf_events.delete_events(run_id)
     return existed or ev_existed
 

@@ -6,8 +6,7 @@
    逐源相等（六源各造至少一条，含 parked turn / 预占委托槽 / 已删会话的
    plan 等易漂移口径）；
 2. **状态变化/失效**：run 取消、plan 取消、goal 归档、调度禁用、turn 出
-   _RUNNING_TURNS 后，下一请求计数即降——增量索引靠 mtime 失效，不需要
-   写路径挂钩；
+   _RUNNING_TURNS 后，下一请求计数即降——写入后按路径增量更新；
 3. **重启重建**：清空索引（模拟重启冷启动）后再查，计数不变；
 4. **读取次数**：monkeypatch tasks_counts._loads 统计真实 JSON 解析次数
    ——sig 未变的文件在后续轮询里零解析（全历史 JSON 解析不随文件数线性
@@ -360,3 +359,110 @@ def test_concurrent_counts_and_overview_consistent(client):
     assert len(results) == 12
     assert all(r == results[0] for r in results), "并发请求计数不一致"
     assert results[0]["total"] == 6
+
+
+def test_warm_and_delta_reads_never_rescan(client, monkeypatch):
+    _get(client, '/api/tasks/counts')
+    for name in ('_run_files', '_session_index_files', '_goal_files', '_plan_files'):
+        monkeypatch.setattr(counts_api, name, lambda: pytest.fail('directory rescan'))
+    _seed_plan()
+    run = _seed_run()
+    _seed_schedule_task()
+    _seed_goal()
+    assert _get(client, '/api/tasks/counts')['counts']['total'] == 4
+    wf_store.delete_run(run)
+    assert _get(client, '/api/tasks/counts')['counts']['total'] == 3
+    monkeypatch.setattr(counts_api, '_refresh_disk_counts', lambda *_: pytest.fail('warm refresh'))
+    assert _get(client, '/api/tasks/counts')['counts']['total'] == 3
+
+
+def test_external_change_and_reconciliation_deadline(client, monkeypatch):
+    plan = _seed_plan()
+    assert counts_api._collect_disk_counts()['subagents'] == 1
+    plan_store._plan_path('default', 's-plan', plan).unlink()
+    assert counts_api._collect_disk_counts()['subagents'] == 1
+    monkeypatch.setattr(counts_api, '_deadline', 0)
+    assert counts_api._collect_disk_counts()['subagents'] == 0
+
+
+def test_transient_disk_error_keeps_snapshot_and_retries(client, monkeypatch):
+    _seed_run()
+    assert counts_api._collect_disk_counts()['runs'] == 1
+    _seed_run()
+    with monkeypatch.context() as scoped:
+        def fail(*args, **kwargs):
+            raise PermissionError
+        scoped.setattr(counts_api._RUN_IDX, 'refresh', fail)
+        assert counts_api._collect_disk_counts()['runs'] == 1
+    assert counts_api._collect_disk_counts()['runs'] == 2
+
+
+@pytest.mark.asyncio
+async def test_shared_refresh_survives_cancellation_and_write(client, monkeypatch):
+    import asyncio
+    import threading
+
+    started, release = threading.Event(), threading.Event()
+    original = counts_api._plan_files
+    calls = []
+
+    def gated():
+        snapshot = original()
+        calls.append(1)
+        started.set()
+        assert release.wait(5)
+        return snapshot
+
+    monkeypatch.setattr(counts_api, '_plan_files', gated)
+    first = asyncio.create_task(counts_api._shared_counts())
+    try:
+        assert await asyncio.to_thread(started.wait, 3)
+        other = asyncio.create_task(counts_api._shared_counts())
+        await asyncio.sleep(0)
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        _seed_plan()
+        newer = asyncio.create_task(counts_api._shared_counts())
+        await asyncio.sleep(0)
+    finally:
+        release.set()
+    assert (await other)['subagents'] == 0
+    assert (await newer)['subagents'] == 1
+    assert len(calls) == 1
+
+
+def test_panel_detects_external_deletion_before_deadline(client):
+    rid = _seed_run()
+    assert _get(client, '/api/tasks/counts')['counts']['runs'] == 1
+    wf_store._run_path(rid).unlink()
+    assert _get(client, '/api/tasks/overview')['counts']['runs'] == 0
+    assert _get(client, '/api/tasks/counts')['counts']['runs'] == 0
+
+
+@pytest.mark.asyncio
+async def test_three_windows_share_one_worker(client, monkeypatch):
+    import asyncio
+
+    _seed_plan()
+    real = counts_api._collect_disk_counts
+    calls = []
+
+    def counted():
+        calls.append(1)
+        return real()
+
+    monkeypatch.setattr(counts_api, '_collect_disk_counts', counted)
+    replies = await asyncio.gather(*(counts_api.tasks_counts() for _ in range(3)))
+    assert all(r['counts']['subagents'] == 1 for r in replies)
+    assert len(calls) == 1
+
+
+def test_pending_path_budget_overflow_forces_rebuild(client, monkeypatch):
+    from ginno_runtime import task_count_changes
+
+    monkeypatch.setattr(task_count_changes, '_LIMIT', 2)
+    assert counts_api._collect_disk_counts()['runs'] == 0
+    for _ in range(3):
+        _seed_run()
+    assert counts_api._collect_disk_counts()['runs'] == 3
