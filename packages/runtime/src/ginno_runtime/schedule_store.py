@@ -23,7 +23,7 @@ from pathlib import Path
 
 from ginno_runtime import jsonx as json
 
-from . import paths
+from . import paths, task_count_changes
 from .lang import t
 
 _log = logging.getLogger("ginno.schedule")
@@ -69,12 +69,16 @@ def _default_config() -> dict:
     }
 
 
-def load_config() -> dict:
+def load_config(*, strict_io: bool = False) -> dict:
     """读整体配置。坏文件/缺字段按空配置起（或逐字段补默认），不崩 runtime。"""
     p = paths.schedules_path()
     try:
         data = json.loads(p.read_text() or "{}")
-    except (OSError, json.JSONDecodeError):
+    except (FileNotFoundError, ValueError):
+        return _default_config()
+    except OSError:
+        if strict_io:
+            raise
         return _default_config()
     if not isinstance(data, dict):
         return _default_config()
@@ -99,6 +103,7 @@ def save_config(cfg: dict) -> None:
         tmp = p.with_suffix(p.suffix + ".tmp")
         tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False))
         os.replace(tmp, p)
+        task_count_changes.changed("scheduled", p)
     except OSError:
         _log.warning("schedules.json write failed", exc_info=True)
 

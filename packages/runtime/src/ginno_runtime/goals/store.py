@@ -22,7 +22,7 @@ from typing import Any
 
 from ginno_runtime import jsonx as json
 
-from .. import paths
+from .. import paths, task_count_changes
 
 # Status machine (design §0): model may only set complete/blocked (via the
 # goal_update tool); paused is user-controlled; usage_limited is system-set.
@@ -75,6 +75,7 @@ def _write(slug: str, goals: dict[str, dict[str, Any]]) -> None:
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(goals, indent=2, ensure_ascii=False))
     os.replace(tmp, p)
+    task_count_changes.changed("goals", p)
 
 
 def _normalize(g: dict[str, Any]) -> dict[str, Any]:

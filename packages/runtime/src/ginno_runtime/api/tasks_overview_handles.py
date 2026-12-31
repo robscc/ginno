@@ -332,7 +332,13 @@ def _collect_delegations(entries: list[tuple[str, str | None]]) -> list[dict[str
 
 @router.get("/api/tasks/overview")
 async def tasks_overview() -> dict:
-    return await asyncio.to_thread(_collect_overview, _snapshot_turns(), _snapshot_delegations())
+    from .. import task_count_changes
+    from .tasks_counts import reconcile_overview
+
+    version = task_count_changes.generation()
+    result = await asyncio.to_thread(_collect_overview, _snapshot_turns(), _snapshot_delegations())
+    reconcile_overview(version, result["counts"])
+    return result
 
 
 def _collect_overview(

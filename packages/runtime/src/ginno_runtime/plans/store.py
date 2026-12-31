@@ -24,7 +24,7 @@ from typing import Any
 
 from ginno_runtime import jsonx as json
 
-from .. import paths, subagent_exchange
+from .. import paths, task_count_changes, subagent_exchange
 
 ITEM_PENDING = "pending"
 ITEM_RUNNING = "running"
@@ -166,6 +166,7 @@ def _save(slug: str, session_id: str, plan: dict[str, Any]) -> None:
         tmp = p.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(plan, indent=2, ensure_ascii=False), encoding="utf-8")
         os.replace(tmp, p)
+        task_count_changes.changed("plans", p)
         _CACHE[(session_id, plan["plan_id"])] = plan
 
 
