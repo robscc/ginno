@@ -240,31 +240,42 @@ class ConnectorRegistry:
             snapshot = self._snapshot_locked(cid)
         self._notify(snapshot)
 
+    @staticmethod
+    def _settle_disconnect(st: ConnectorState, now: float) -> None:
+        if st._pending_status and now - st._pending_at >= _DEBOUNCE_S:
+            st.status = st._pending_status
+            st._pending_status = None
+            st._last_change = now
+
     def status_of(self, cid: str) -> dict:
-        import time as _time
+        import time
 
         with self._lock:
-            st = self._states.get(cid)
-            if st and st._pending_status and _time.time() - st._pending_at >= _DEBOUNCE_S:
-                st.status = st._pending_status
-                st._pending_status = None
-                st._last_change = _time.time()
+            if st := self._states.get(cid):
+                self._settle_disconnect(st, time.time())
             return self._snapshot_locked(cid)
 
-    def aggregate_dot(self) -> str:
+    def aggregate_dot(self, *, mod_statuses: list[str] | None = None) -> str:
         """Sidebar 聚合状态点 (§2.1): '' none / 'warn' / 'error'.
 
         Connectors whose extra["idle"] is true (按需启动的 B 轨实例未运行
         属正常态) don't count towards the dot. Hidden sub-config instances
         (hide_in_list, 如 A2A peer) are exempt too — their status is
         surfaced inside the hub detail, not on the sidebar."""
+        import time
+
         with self._lock:
-            active = [
-                s.status for cid, s in self._states.items()
-                if s.status != STATUS_DISABLED and not (s.extra or {}).get("idle")
-                and not (self._connectors.get(cid)
-                         and getattr(self._connectors[cid], "hide_in_list", False))
-            ]
+            now = time.time()
+            active = list(mod_statuses or [])
+            for cid, st in self._states.items():
+                conn = self._connectors.get(cid)
+                if getattr(conn, "hide_in_list", False):
+                    continue
+                if mod_statuses is not None and getattr(conn, "kind", None) == "mod":
+                    continue  # broker snapshot supersedes the last full list
+                self._settle_disconnect(st, now)
+                if st.status != STATUS_DISABLED and not (st.extra or {}).get("idle"):
+                    active.append(st.status)
         if STATUS_ERROR in active:
             return "error"
         if (STATUS_DISCONNECTED in active or STATUS_INSTALLING in active

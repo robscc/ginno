@@ -304,6 +304,19 @@ def _status_for(row: dict) -> tuple[str, str]:
     return mapped, detail
 
 
+def live_mod_statuses(items: dict) -> list[str] | None:
+    """Read broker states on its loop. Mods without a broker status are disabled."""
+    channel = _channel()
+    if channel is None:
+        return None
+    statuses = []
+    for name, state in channel.mods_state.items():
+        config = items.get(name)
+        enabled = config.get("enabled", True) if isinstance(config, dict) else True
+        statuses.append(_status_for({"enabled": enabled, **state})[0])
+    return statuses
+
+
 def sync_mod_connectors(reg: Any = None) -> list[str]:
     """Idempotent: mirror the installed mods set into the connector registry.
 

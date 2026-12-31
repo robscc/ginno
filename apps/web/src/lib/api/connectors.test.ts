@@ -16,6 +16,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 import {
   connectorAction,
   getConnector,
+  getConnectorDot,
   getConnectorDetail,
   getHandoffStatus,
   getPushedPage,
@@ -83,6 +84,12 @@ describe("BASE 回落（node 无 window）", () => {
   it("BASE 为 127.0.0.1:8787/api", () => {
     expect(BASE).toBe(API);
   });
+});
+
+it("reads only the connector dot for sidebar polling", async () => {
+  reply({ aggregateDot: "warn" });
+  await expect(getConnectorDot()).resolves.toEqual({ aggregateDot: "warn" });
+  expectGet(`${API}/connectors/status/dot`);
 });
 
 describe("listConnectors", () => {
