@@ -10,7 +10,7 @@
 // `.animate-fade-in` 做轻微淡入。两套类都已在 `prefers-reduced-motion:
 // reduce` 下关闭（globals.css），降级为直接显示。
 
-import { BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw, X } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronUp, Loader2, RefreshCw, Send, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import type { SessionRecapState } from "./useSessionRecap";
 
@@ -32,11 +32,17 @@ export function SessionRecapCard({
   onToggle,
   onDismiss,
   onGenerate,
+  onRunStep,
+  stepDisabled = false,
 }: {
   state: SessionRecapState;
   onToggle: () => void;
   onDismiss: () => void;
   onGenerate: () => void;
+  /** 点击下一步的「执行」按钮：把该步文字填入输入框并发送。 */
+  onRunStep: (step: string) => void;
+  /** parked/压缩中/输入锁定/只读会话：下一步按钮禁用（不误发）。 */
+  stepDisabled?: boolean;
 }) {
   const tc = useTranslations("chat");
   const { recap, loading, error, expanded, dismissedAt } = state;
@@ -118,7 +124,25 @@ export function SessionRecapCard({
               <div className="mb-0.5 text-[11px] font-medium text-muted">{tc("recap.nextSteps")}</div>
               <ol className="list-decimal space-y-0.5 pl-4">
                 {recap.next_steps.map((step, index) => (
-                  <li key={index} className="leading-relaxed">{step}</li>
+                  <li
+                    key={index}
+                    data-testid="recap-step"
+                    className="group/step flex items-start gap-2 leading-relaxed"
+                  >
+                    <span className="min-w-0 flex-1">{step}</span>
+                    <button
+                      type="button"
+                      onClick={() => onRunStep(step)}
+                      disabled={stepDisabled}
+                      data-testid="recap-step-run"
+                      title={stepDisabled ? tc("recap.runStepDisabled") : tc("recap.runStepHint")}
+                      aria-label={tc("recap.runStepAria", { step })}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet/30 bg-violet/10 px-1.5 py-0.5 text-[11px] font-medium text-violet opacity-0 transition-opacity pointer-events-none group-hover/step:pointer-events-auto group-hover/step:opacity-100 group-focus-within/step:pointer-events-auto group-focus-within/step:opacity-100 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet hover:bg-violet/20 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Send size={11} aria-hidden />
+                      {tc("recap.runStep")}
+                    </button>
+                  </li>
                 ))}
               </ol>
             </div>

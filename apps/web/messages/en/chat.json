@@ -1646,7 +1646,11 @@
       "errorModel": "No model is available for this session, so no recap was generated",
       "errorEmpty": "There is not enough conversation to recap yet",
       "errorNetwork": "Network error: could not fetch the recap",
-      "errorFailed": "Recap generation failed — try again later"
+      "errorFailed": "Recap generation failed — try again later",
+      "runStep": "Run",
+      "runStepHint": "Fill the composer and send this next step",
+      "runStepAria": "Run next step: {step}",
+      "runStepDisabled": "Can't send right now (busy, waiting for confirmation, or input locked)"
     }
   }
 }

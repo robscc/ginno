@@ -66,6 +66,6 @@ describe("createAndSend：P02-02 双击与首条重试", () => {
     expect(SRC).not.toContain("createKeyRef");
     // ref 只挡重复提交，不触发渲染；另给 Composer 一个可见的 creating 状态
     expect(SRC).toContain("if (homeCreatingRef.current) return;");
-    expect(SRC).toMatch(/return \{ send, historyFor, inputHistoryRef, creating \};/);
+    expect(SRC).toMatch(/return \{ send, historyFor, inputHistoryRef, creating, runRecapStep \};/);
   });
 });
