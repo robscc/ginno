@@ -26,6 +26,8 @@ const PAIR_POLL_MS = 2000;
 export function DeviceSyncSettings() {
   const t = useTranslations("settings.devices");
   const [status, setStatus] = useState<api.SyncStatus | null>(null);
+  /** Tailscale 地址单独探测；undefined = 还在探测，null = 本机没有。 */
+  const [tailscaleIp, setTailscaleIp] = useState<string | null | undefined>(undefined);
   const [sessions, setSessions] = useState<api.SyncSessionRow[]>([]);
   const [inbox, setInbox] = useState<api.SyncOffer[]>([]);
   const [notice, setNotice] = useState<(SyncNotice & WithMirror) | null>(null);
@@ -72,6 +74,22 @@ export function DeviceSyncSettings() {
       alive.current = false;
     };
   }, [load]);
+
+  // /status 不再探测 Tailscale：地址走单独接口，探测期间不把整页卡住。
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getSyncAddress()
+      .then((r) => {
+        if (!cancelled) setTailscaleIp(r.tailscale_ip ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setTailscaleIp(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // 配对进行中才轮询；结束后停。
   const pairing = status?.pairing?.active ?? false;
@@ -203,7 +221,10 @@ export function DeviceSyncSettings() {
   const peers = status?.peers ?? [];
   const pending = inbox.filter((o) => o.state === "pending");
   const code = status?.pairing?.code ?? "";
-  const noTailscale = !!status && !status.tailscale_ip;
+  const addressPending = tailscaleIp === undefined;
+  const address = tailscaleIp || status?.tailscale_ip || status?.ip || null;
+  const noTailscale = !!status && !addressPending && !address;
+  const tailscaleBlocked = addressPending || noTailscale;
   const errorText =
     error &&
     (error.key === "noTailscale"
@@ -253,14 +274,16 @@ export function DeviceSyncSettings() {
               <span className="text-sm text-txt">{status?.device.name || "…"}</span>
             </SettingsRow>
             <SettingsRow label={<span className="text-sm">{t("tailscale")}</span>}>
-              <span className="text-sm text-txt">{status?.tailscale_ip || t("tailscaleMissing")}</span>
+              <span className="text-sm text-txt">
+                {address || (addressPending ? "…" : t("tailscaleMissing"))}
+              </span>
             </SettingsRow>
             <SettingsSwitchRow
               id="sync-listener"
               label={t("listener")}
               description={t("listenerHint")}
               checked={!!status?.listening}
-              disabled={!status || busy === "listener" || noTailscale}
+              disabled={!status || busy === "listener" || tailscaleBlocked}
               onChange={setListener}
             />
             <SettingsSwitchRow
@@ -283,7 +306,7 @@ export function DeviceSyncSettings() {
               <button
                 type="button"
                 className="btn-sm"
-                disabled={!status || busy === "invite" || pairing || noTailscale}
+                disabled={!status || busy === "invite" || pairing || tailscaleBlocked}
                 onClick={startInvite}
               >
                 {t("pairCreate")}
@@ -326,7 +349,7 @@ export function DeviceSyncSettings() {
                 <button
                   type="button"
                   className="btn-sm shrink-0"
-                  disabled={!joinCode.trim() || busy === "join" || !status || noTailscale}
+                  disabled={!joinCode.trim() || busy === "join" || !status || tailscaleBlocked}
                   onClick={join}
                 >
                   {t("join")}

@@ -13,6 +13,7 @@ vi.mock("../../i18n/provider", () => ({ currentLocale: () => "zh-CN" }));
 
 import {
   acceptSyncOffer,
+  getSyncAddress,
   getSyncStatus,
   joinSyncPair,
   listSyncInbox,
@@ -70,6 +71,11 @@ describe("reads", () => {
     reply({ ok: true, offers: [{ offer_id: "o1", state: "pending" }] });
     expect((await listSyncInbox())[0].offer_id).toBe("o1");
     expect(lastCall().url).toBe(`${API}/sync/inbox`);
+
+    reply({ ok: true, tailscale_ip: "100.64.0.5" });
+    expect((await getSyncAddress()).tailscale_ip).toBe("100.64.0.5");
+    expect(lastCall().url).toBe(`${API}/sync/address`);
+    expect(lastCall().method).toBeUndefined();
   });
 
   it("a list that is missing from the response degrades to empty, it does not throw", async () => {

@@ -44,8 +44,12 @@ def test_packaged_device_sync_panel_renders_and_follows_the_runtime(tmp_path, mo
         base = f"http://127.0.0.1:{runtime.port}"
         status = smoke._api(runtime.port, "GET", "/api/sync/status")
         assert status["ok"] and status["home_tag"] and status["listening"] is False
-        assert (status["tailscale_ip"] is not None) is with_tailscale, status["tailscale_ip"]
-        no_tailscale = not status["tailscale_ip"]
+        # /status stays independent of Tailscale; the address probe is its own call.
+        assert status["tailscale_ip"] is None
+        address = smoke._api(runtime.port, "GET", "/api/sync/address")
+        assert address["ok"]
+        assert (address["tailscale_ip"] is not None) is with_tailscale, address["tailscale_ip"]
+        no_tailscale = not address["tailscale_ip"]
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"])

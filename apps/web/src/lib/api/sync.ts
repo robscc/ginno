@@ -63,6 +63,7 @@ export interface SyncStatus {
   listening: boolean;
   ip: string | null;
   port: number | null;
+  /** 监听中时是实际绑定地址；未监听时为 null（/status 不再探测 Tailscale）。 */
   tailscale_ip: string | null;
   auto_start: boolean;
   auto_accept: boolean;
@@ -70,6 +71,11 @@ export interface SyncStatus {
   inbox: { pending: number; total: number };
   pairing: SyncPairing;
   error?: string | null;
+}
+
+export interface SyncAddress {
+  ok: boolean;
+  tailscale_ip: string | null;
 }
 
 export interface SyncSessionRow {
@@ -100,6 +106,11 @@ async function post<T>(path: string, body: unknown): Promise<T> {
 
 export async function getSyncStatus(): Promise<SyncStatus> {
   return json<SyncStatus>(`${BASE}/sync/status`, { headers: H });
+}
+
+/** 按需探测本机 Tailscale 地址（单独接口，/status 不依赖它）。 */
+export async function getSyncAddress(): Promise<SyncAddress> {
+  return json<SyncAddress>(`${BASE}/sync/address`, { headers: H });
 }
 
 export async function listSyncSessions(): Promise<SyncSessionRow[]> {

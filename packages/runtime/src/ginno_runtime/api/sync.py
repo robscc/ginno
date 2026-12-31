@@ -80,7 +80,7 @@ async def start_listener() -> dict:
     """Start the mTLS listener inside this process (idempotent)."""
     if _listener["task"] and not _listener["task"].done():
         return {"ok": True, "already": True}
-    ip = tailscale_ipv4()
+    ip = await asyncio.to_thread(tailscale_ipv4)
     if not ip:
         raise SyncError(400, "NO_TAILSCALE", "没有找到 Tailscale 地址：确认 Tailscale 已登录")
     state = service.State()
@@ -140,7 +140,11 @@ async def status() -> dict:
         "home_tag": service.home_tag(),
         "device": {k: v for k, v in state.device_info().items() if k != "cert_pem"},
         "listening": running, "ip": state.ip if running else None, "port": state.port if running else None,
-        "tailscale_ip": tailscale_ipv4(),
+        # Status must stay cheap and subprocess-free: the CLI polls it for
+        # control-plane detection and the panel polls it every 2s while pairing.
+        # The Tailscale probe lives in GET /address instead; while listening we
+        # already know the bound address without probing anything.
+        "tailscale_ip": state.ip if running else None,
         "auto_start": bool(state.store.get("auto_start", False)),
         "auto_accept": bool(state.store.get("auto_accept", False)),
         "peers": [_public_peer(p) for p in state.store.peers()],
@@ -148,6 +152,16 @@ async def status() -> dict:
         "pairing": _pair_status(),
         "error": _listener.get("error") or None,
     }
+
+
+@router.get("/address")
+def address() -> dict:
+    """Probe this device's Tailscale IPv4 on demand (sync handler → worker thread).
+
+    Deliberately separate from /status so that status never spawns a
+    subprocess or waits on Tailnet state.
+    """
+    return {"ok": True, "tailscale_ip": tailscale_ipv4()}
 
 
 @router.get("/sessions")
@@ -430,7 +444,7 @@ async def pair_invite() -> dict:
     caller polls ``/status`` → ``pairing`` for the code and the outcome."""
     if _pairing["task"] and not _pairing["task"].done():
         return {"ok": True, "pairing": _pair_status()}
-    ip = tailscale_ipv4()
+    ip = await asyncio.to_thread(tailscale_ipv4)
     if not ip:
         raise HTTPException(400, {"ok": False, "error": "NO_TAILSCALE", "detail": "没有找到 Tailscale 地址：确认 Tailscale 已登录"})
     state = _state()
@@ -459,7 +473,7 @@ async def pair_invite() -> dict:
 
 @router.post("/pair/join")
 async def pair_join(req: Annotated[JoinRequest, Body()]) -> dict:
-    ip = tailscale_ipv4()
+    ip = await asyncio.to_thread(tailscale_ipv4)
     if not ip:
         raise HTTPException(400, {"ok": False, "error": "NO_TAILSCALE", "detail": "没有找到 Tailscale 地址：确认 Tailscale 已登录"})
     state = _state()
