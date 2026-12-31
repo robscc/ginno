@@ -1,0 +1,26 @@
+.tab {
+  container-type: inline-size;
+}
+.owner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  max-width: 46%;
+  min-width: 28px;
+  min-height: 28px;
+  gap: 4px;
+  padding-inline: 5px;
+  border-radius: 6px;
+  color: rgb(var(--txt));
+  background: rgb(var(--txt) / 0.05);
+  outline-offset: -2px;
+}
+.owner:hover, .owner:focus-visible { background: rgb(var(--txt) / 0.12); }
+@container (max-width: 168px) {
+  .owner { background: transparent; }
+  .owner span:last-child { display: none; }
+}
+@media (pointer: coarse) {
+  .owner { min-width: 44px; min-height: 44px; }
+}

@@ -70,7 +70,7 @@ typedef struct {
   NSInteger tid, epoch, controlEpoch;
   NSString *__strong controlRequest, *__strong pendingReturn;
   NSTimeInterval returnDeadline;
-  BOOL opening, closing, agent, failed, allowBackground, sharedStorage;
+  BOOL opening, closing, agent, failed, allowBackground, sharedStorage, preview;
 } Pane;
 static Pane pages[CAP];
 static __weak WKWebView *web;
@@ -624,7 +624,9 @@ static NSDictionary *view(WKWebView *wk, NSString *sid, int tid, int op,
       closePage(p);
     return @{};
   }
-  if (op != 0) {
+  // Cross-chat previews belong to the original session but are user-only.
+  BOOL preview = op == 11;
+  if (op != 0 && !preview) {
     if (!p || active != p - pages || !p->host || p->container.hidden)
       return nil;
     if (op == 3) {
@@ -634,7 +636,7 @@ static NSDictionary *view(WKWebView *wk, NSString *sid, int tid, int op,
       return info(p);
     }
     if (op == 4) {
-      if (!allowed(p->url) || p->failed || p->agent ||
+      if (p->preview || !allowed(p->url) || p->failed || p->agent ||
           p->epoch != (NSInteger)expected || [info(p)[@"loading"] boolValue])
         return nil;
       if (!indicator)
@@ -713,12 +715,13 @@ static NSDictionary *view(WKWebView *wk, NSString *sid, int tid, int op,
     return nil;
   }
   NSRect frame = [wk convertRect:box toView:wk.superview];
-  if (!p || active != p - pages)
+  if (!p || active != p - pages || p->preview != preview)
     hideAll();
   if (!p)
     p = openPage(sid, tid, wk, frame, share, url);
   if (!p)
     return nil;
+  p->preview = preview;
   active = p - pages;
   heartbeat = NSProcessInfo.processInfo.systemUptime;
   if (!NSEqualRects(frame, p->container.frame))
@@ -822,6 +825,8 @@ static BOOL browserWindowVisible(void) {
 static NSString *tryAcquire(Pane *p, NSDictionary *msg, NSDictionary *claim) {
   if (closing || !pump)
     return @"disconnected";
+  if (p && p->preview)
+    return @"pane_hidden";
   if (msg[@"viewGeneration"] &&
       [msg[@"viewGeneration"] integerValue] != visibleGeneration)
     return @"changed";
@@ -886,7 +891,7 @@ void ginno_cef_rpc(int mid, const char *raw) {
       ginno_cef_reply(mid, 1, data.bytes, data.length);
       return;
     }
-    if (!p || p->closing || closing || !p->host || p->container.hidden ||
+    if (!p || p->preview || p->closing || closing || !p->host || p->container.hidden ||
         !browserWindowVisible() || ![p->sid isEqual:msg[@"sid"]]) {
       ginno_cef_reply(mid, 0, NULL, 0);
       return;

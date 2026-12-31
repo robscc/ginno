@@ -351,6 +351,24 @@ async def exercise(
         "[error]" in str(await call("browser_read_page", sid=b, tabId=tid)),
         "cannot use another session tab ID",
     )
+    step(a, "preview")
+    await until_lost(b)
+    # A is visible under chat B. Neither chat may claim or read it.
+    async with asyncio.timeout(8):
+        while True:
+            result = await conn.rpc(
+                a, readiness=True,
+                acquire={"request": "a" * 32, "accent": [139, 92, 246],
+                         "take": "Take over", "status": "Agent in control"},
+            )
+            if isinstance(result, dict) and "viewGeneration" in result:
+                check(result["state"] == "pane_hidden", "preview blocks automatic control")
+                break
+            if result == "acquired":
+                raise AssertionError("preview granted control")
+            await asyncio.sleep(0.1)
+    check(await denied(a) and await denied(b), "preview blocks both session readers")
+    await ready(b, tid=other["id"])
     step(b, "new")
     await until_lost(b)
     isolated = await ready(b, other_than=other["id"])

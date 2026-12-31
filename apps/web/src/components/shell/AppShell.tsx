@@ -906,6 +906,15 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
                 sessionWorkTarget={showRight ? sessionWorkTarget : null}
                 onSessionWorkReveal={completeSessionWorkReveal}
                 onExpand={single ? undefined : () => setDetailsExpanded((value) => !value)}
+                onBrowserSession={sid => {
+                  setDrawerOpen(false);
+                  setDetailsExpanded(false);
+                  openSession(sid);
+                  requestAnimationFrame(() => {
+                    document.querySelector<HTMLTextAreaElement>('[data-chat-composer] textarea:not(:disabled)')
+                      ?.focus({ preventScroll: true });
+                  });
+                }}
                 onCollapse={closeRight}
               />}
             </div>

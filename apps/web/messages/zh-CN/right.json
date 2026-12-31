@@ -2,6 +2,10 @@
   "right": {
     "name": "右侧面板",
     "cefLab": {
+      "openOwner": "跳转到会话 · {name}（#{id}）",
+      "preview": "预览「{name}」· 进入所属会话后可交给智能体",
+      "untitledChat": "未命名会话",
+      "addToChat": "在「{name}」中新建标签页",
       "continuous": "本标签自动同意中 · 点击网页即可接管",
       "title": "内置浏览器",
       "empty": "在上方输入网址，或在聊天里告诉智能体你想做什么。",
