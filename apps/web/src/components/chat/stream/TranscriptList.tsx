@@ -137,6 +137,9 @@ export function TranscriptList({
   transcriptScrollInputRef,
   onWindowEndChange,
   hasOlderHistory,
+  canConfirmReading,
+  readingReady,
+  unread,
   loadHistory,
   delegationActions,
   sendSessionText,
@@ -173,6 +176,9 @@ export function TranscriptList({
   transcriptScrollInputRef: MutableRefObject<((forward?: boolean, home?: boolean) => void) | null>;
   onWindowEndChange: (hasLater: boolean) => void;
   hasOlderHistory: boolean;
+  readingReady: boolean;
+  unread: boolean;
+  canConfirmReading: (sid: string) => boolean;
   loadHistory: (sid: string, target?: string, options?: HistoryReadOptions) => Promise<HistoryTarget | null>;
   delegationActions?: { mandates: DelegatedSnapshot[]; guide: (selection: SessionGuidance) => void };
   /** 「记住」选 Hindsight 方向时发送一次性 `/remember` 消息（契约 §4.3，走既有发送管线） */
@@ -298,8 +304,12 @@ export function TranscriptList({
 
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [olderError, setOlderError] = useState(false);
-  const { rendered, earlier, later, move, moveAfterLoad } = useTranscriptWindow({
+  const { rendered, earlier, later, move, moveAfterLoad, dividerBefore } = useTranscriptWindow({
     sessionId: session?.id, messages, folded, rowKeys, scrollRef, stickRef,
+    progress: {
+      ready: readingReady, canConfirm: canConfirmReading, clearUnread: g.clearSessionUnread,
+      unread,
+    },
     resetTranscriptWindowRef, transcriptScrollInputRef, onWindowEndChange, loadHistory,
   });
   const historyButton = "rounded-full border border-line bg-card px-3 py-1 text-[11px] text-muted transition-colors hover:bg-elev focus-visible:outline focus-visible:outline-violet";
@@ -347,12 +357,19 @@ export function TranscriptList({
             retryFromCheckpoint={onCheckpoint} delegationActions={delegation} remember={remember}
             userId={userIdByTurn.get(m.turnId ?? "")} />;
         });
-        return joined ? (
+        const item = joined ? (
           <div key={renderKeys[group[0].index]} data-message-bubble="assistant" data-recovery-group
             className="min-w-0 rounded-xl border border-line bg-card px-3.5 py-2.5">
             {segments}
           </div>
         ) : segments[0];
+        if (!dividerBefore || !group.some(({ index }) => rowKeys[index] === dividerBefore)) return item;
+        return [
+          <div key="reading-divider" data-reading-divider role="separator" aria-label={tc("newContent")}
+            className="-my-2 flex select-none items-center gap-3 text-meta text-muted">
+            <span className="h-px flex-1 bg-line2" />{tc("newContent")}<span className="h-px flex-1 bg-line2" />
+          </div>, item,
+        ];
       })}
       {later > 0 && (
         <div className="my-3 flex justify-center">

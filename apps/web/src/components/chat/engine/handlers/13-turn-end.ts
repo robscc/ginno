@@ -169,12 +169,8 @@ export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // stale too (rename after connect); cosmetic, accepted.
   {
     const watching = isWatching(ctx, sid);
-    // 侧栏未读小圆点：没在盯这个会话时 turn 跑完 → 标记未读（与上面的
-    // 桌面通知同一 watching 判定，但不受通知开关影响——点是无声的）。
-    // 正在看则上报已读：服务端在 turn 收口时已写 last_finished，不压掉
-    // 的话下一次 reloadSessions 会把眼前这个会话点亮。
-    if (!watching) ctx.g.markSessionUnread(sid);
-    else ctx.g.clearSessionUnread(sid);
+    // The active session can be scrolled back. Its viewport owns /seen.
+    ctx.g.markSessionUnread(sid);
     // V2：reply 通知过 shouldNotify 门（总开关 ∧ kinds.reply ∧ DnD）后
     // 进 30s 合并窗口——多条后台完成合成一条（防 workflow 逐步刷屏）。
     // origin 门（2026-11-05 通知触发点盘点）：schedule/subagent 起的
@@ -270,10 +266,7 @@ export function onError(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   // failed) → the user bubble counts as delivered; the failure becomes
   // a dedicated error card with a retry action.
   markDelivered(ctx, sid);
-  // turn 以失败告终也算「运行结束」：没在盯的会话点未读小圆点（重试入口
-  // 在错误卡上，别让用户错过）；正盯着则上报已读压掉服务端的 last_finished。
-  if (ctx.g.watchingSession(sid)) ctx.g.clearSessionUnread(sid);
-  else ctx.g.markSessionUnread(sid);
+  ctx.g.markSessionUnread(sid);
   // 失败即时通知（不合并）——⚠️ 前缀，Basso 故障音由 notifyKind:"failure"
   // 在 notifyNative 出口统一推导，一眼分清出事/干完。
   if (shouldNotify("failure", isWatching(ctx, sid))) {

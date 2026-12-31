@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowLeft } from "lucide-react";
+import { bookmarkTop } from "@/components/chat/stream/readingProgress";
 import { getReadingAnchor, saveReadingAnchor, type ReadingAnchor } from "@/lib/sessionReading";
 import { getSession, searchSessions } from "@/lib/api/sessions";
 import { pushNotice } from "@/lib/notice";
@@ -77,7 +78,7 @@ export function useTaskReturn(active: string | null) {
       if (!scroll?.clientHeight) return;
       if (anchor?.messageId && !anchor.atBottom) {
         const row = scroll.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(anchor.messageId)}"]`);
-        if (row) scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
+        if (row) scroll.scrollTop += bookmarkTop(row, anchor) - scroll.getBoundingClientRect().top;
       }
       setRestoring(undefined);
     };

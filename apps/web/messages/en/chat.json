@@ -1352,6 +1352,7 @@
         "hideRaw": "Collapse"
       }
     },
+    "newContent": "New content below",
     "jumpLatest": "Jump to latest message",
     "history": {
       "loadingInitial": "Loading conversation history…",

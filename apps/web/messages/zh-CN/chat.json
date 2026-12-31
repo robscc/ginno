@@ -1352,6 +1352,7 @@
         "hideRaw": "收起"
       }
     },
+    "newContent": "以下是新内容",
     "jumpLatest": "跳到最新一条信息",
     "history": {
       "loadingInitial": "正在加载会话历史…",

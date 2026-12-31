@@ -252,10 +252,11 @@ export function ChatStream({
     if (guidance && !guidanceTarget) setGuidance(undefined);
   }, [guidance, guidanceTarget]);
   useEffect(() => { onSocketLive?.(wsStatus === "live"); }, [onSocketLive, wsStatus]);
+  const unread = !!session?.unread || (!!sessionId && g.unreadSessions[sessionId] !== undefined);
   const {
     scrollRef, innerRef, stickRef, resetTranscriptWindowRef, hasLater, showJumpLatest,
     onWindowEndChange, noteScrollInput, trackScrollPosition, pinToBottom, jumpToLatest: jumpViewportToLatest,
-  } = useTranscriptViewport({ messages, sessionId });
+  } = useTranscriptViewport({ messages, sessionId, unread });
   // Cmd+F 会话内搜索（session-find-bar-design）：索引=数据层全量，
   // 高亮=Highlight API painter，跳转复用转录的行键定位。
   const projection = useTranscriptProjection(messages, session?.id);
@@ -328,7 +329,7 @@ export function ChatStream({
     respond, stopTurn, respondPropose, answerQuestion, decideSubagentPlan,
     retryFailed, editResend, dismissFailed, retryError, retryFromCheckpoint,
     sendModUiPress, sendModUiAnswer, sendBtw, cancelBtw,
-    mapHistory, loadHistory, retryInitialHistory, retryTailHistory, hasOlderHistory, historyRevision,
+    mapHistory, loadHistory, retryInitialHistory, retryTailHistory, hasOlderHistory, historyRevision, canConfirmReading,
   } = useChatStreamEngine({
     g, steerQ, session, onUsageChange, onContextChange, permission, propose,
     input, attachments, fileAttachments, target,
@@ -839,8 +840,9 @@ export function ChatStream({
         resetTranscriptWindowRef={resetTranscriptWindowRef} transcriptScrollInputRef={transcriptScrollInputRef}
         trackScrollPosition={trackScrollPosition} handleTranscriptScrollInput={handleTranscriptScrollInput}
         transcriptTouchY={transcriptTouchY} noteScrollInput={noteScrollInput}
+        unread={unread}
         hasLater={hasLater} showJumpLatest={showJumpLatest} jumpToLatest={jumpToLatest}
-        historyStatus={historyStatus} sessionId={sessionId} retryInitialHistory={retryInitialHistory} retryTailHistory={retryTailHistory}
+        historyStatus={historyStatus} canConfirmReading={canConfirmReading} sessionId={sessionId} retryInitialHistory={retryInitialHistory} retryTailHistory={retryTailHistory}
         sourceMessages={sourceMessages} messages={messages} projection={projection} session={session}
         liveId={liveId} running={running} compacting={compacting} serverRunning={serverRunning}
         wsStatus={wsStatus} parked={parked} decideSubagentPlan={decideSubagentPlan}

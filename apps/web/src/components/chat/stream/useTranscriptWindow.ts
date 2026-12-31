@@ -12,10 +12,10 @@ import {
 } from "@/lib/transcriptSlices";
 import type { foldReportRows } from "../blocks/reportFold";
 import type { ChatMsg } from "../streamCore";
-import { readingMessageId, readingRowKey, visibleSourceIndices } from "./transcriptReading";
+import { visibleSourceIndices } from "./transcriptReading";
 import { pushNotice } from "@/lib/notice";
 import { useChatT } from "@/components/chat/blocks/i18n";
-import { clearReadingAnchor, getReadingAnchor, saveReadingAnchor } from "@/lib/sessionReading";
+import { useReadingProgress, type ReadingStatus } from "./useReadingProgress";
 
 const WINDOW_ROWS = 80;
 const WINDOW_STEP = 60;
@@ -50,10 +50,11 @@ function firstVisibleRow(scroll: HTMLElement) {
 
 export function useTranscriptWindow({
   sessionId, messages, folded, rowKeys, scrollRef, stickRef, resetTranscriptWindowRef,
-  transcriptScrollInputRef, onWindowEndChange, loadHistory,
+  transcriptScrollInputRef, onWindowEndChange, loadHistory, progress,
 }: {
   sessionId: string | undefined;
   messages: ChatMsg[];
+  progress: ReadingStatus;
   folded: ReturnType<typeof foldReportRows<ChatMsg>>;
   rowKeys: string[];
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -123,11 +124,6 @@ export function useTranscriptWindow({
   const position = useRef<{ key: string; edge: ScrollLogicalPosition; focus: boolean; top?: number } | null>(null);
   const pendingMessage = useRef<MessageJump | null>(null);
   const fillTailBeforePaint = useRef(false);
-  const [, setRestoreTick] = useState(0);
-  const restoring = useRef<AbortController | null>(null);
-  const restoreDataRef = useRef({ messages, rowKeys });
-  restoreDataRef.current = { messages, rowKeys };
-
   // The list is keyed by session. The new visit starts with the tail window.
   useLayoutEffect(() => {
     stickRef.current = true;
@@ -199,6 +195,7 @@ export function useTranscriptWindow({
   };
 
   const move = (direction: -1 | 1, focus: boolean, preserveOffset = false) => {
+    interrupt("scroll");
     const nextStart = Math.max(0, Math.min(tailStart, start + direction * WINDOW_STEP));
     const overlap = direction < 0 ? start : Math.max(start, end - 1);
     const key = keyAt(overlap);
@@ -223,6 +220,7 @@ export function useTranscriptWindow({
 
   const pendingPage = useRef<{ sid: typeof sessionId; key: string; length: number; focus: boolean }>();
   const moveAfterLoad = (focus: boolean) => {
+    interrupt("scroll");
     cancelMessageJump();
     const intent = { sid: sessionId, key: keyAt(start), length: indices.length, focus };
     stickRef.current = false;
@@ -278,11 +276,14 @@ export function useTranscriptWindow({
     request?.controller.abort();
   }
 
+  const { interrupt, dividerBefore } = useReadingProgress({
+    ...progress, sessionId, rows: messages, indices, rowKeys, scrollRef, stickRef,
+    later, settled: from === 0 && to === size, reveal, loadHistory,
+  });
+
   const latest = () => {
     stickRef.current = true;
-    if (sessionId) saveReadingAnchor(sessionId, { messageId: "", offset: 0, atBottom: true });
-    temporaryJump.current = false;
-    restoring.current?.abort();
+    interrupt("latest");
     forwardIntentUntil.current = 0;
     cancelMessageJump();
     pendingPage.current = undefined;
@@ -308,102 +309,6 @@ export function useTranscriptWindow({
     handlePendingMessage();
   });
 
-  // ─── 07B reading anchor save / restore (cold session switch) ─────────────
-  // A programmatic jump is temporary until the reader scrolls manually.
-  const temporaryJump = useRef(false);
-  const saveAnchorRef = useRef<() => void>(() => {});
-  saveAnchorRef.current = () => {
-    const scroll = scrollRef.current;
-    if (!scroll || !sessionId || restoring.current || temporaryJump.current) return;
-    // Follow intent survives reflow before the next ResizeObserver frame.
-    if (stickRef.current && !later) {
-      saveReadingAnchor(sessionId, { messageId: "", offset: 0, atBottom: true });
-      return;
-    }
-    const visible = firstVisibleRow(scroll);
-    const key = visible?.row.dataset.findRow;
-    if (!visible || !key) return;
-    const id = readingMessageId(messages, rowKeys, key);
-    if (!id) return;
-    saveReadingAnchor(sessionId, {
-      messageId: id,
-      offset: visible.top - scroll.getBoundingClientRect().top,
-      atBottom: false,
-    });
-  };
-  useEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll || !sessionId) return;
-    let raf = 0;
-    const onScroll = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => { raf = 0; saveAnchorRef.current(); });
-    };
-    scroll.addEventListener("scroll", onScroll, { passive: true });
-    return () => {
-      if (raf) cancelAnimationFrame(raf);
-      scroll.removeEventListener("scroll", onScroll);
-    };
-  }, [sessionId, scrollRef]);
-
-  // Restore only once per visit, after the tail window has mounted. A missing
-  // anchor (compacted/deleted) falls back to the latest messages silently.
-  useEffect(() => {
-    if (!sessionId) return;
-    const anchor = getReadingAnchor(sessionId);
-    if (!anchor || anchor.atBottom || !anchor.messageId) return;
-    const controller = new AbortController();
-    restoring.current = controller;
-    const finish = () => {
-      if (restoring.current === controller) restoring.current = null;
-    };
-    controller.signal.addEventListener("abort", finish, { once: true });
-    const apply = (id: string): boolean => {
-      if (controller.signal.aborted) return false;
-      const latest = restoreDataRef.current;
-      const key = readingRowKey(latest.messages, latest.rowKeys, id);
-      const scroll = scrollRef.current;
-      if (!key || !scroll) return false;
-      if (!actions.current.reveal(key)) return false;
-      stickRef.current = false;
-      position.current = {
-        key, edge: "start", focus: false,
-        top: scroll.getBoundingClientRect().top + anchor.offset,
-      };
-      finish();
-      setRestoreTick((n) => n + 1);
-      return true;
-    };
-    const run = async () => {
-      if (apply(anchor.messageId)) return;
-      let host = null;
-      try {
-        host = await loadHistory(sessionId, anchor.messageId, { signal: controller.signal });
-      } catch { finish(); return; }
-      if (controller.signal.aborted) return;
-      if (!host) {
-        // Compaction / deletion removed the anchor: resume at latest and drop
-        // the stale anchor so every later visit does not refetch it.
-        clearReadingAnchor(sessionId);
-        actions.current.latest();
-        return;
-      }
-      // A queued display commit may take longer than two animation frames.
-      const id = host.id;
-      const until = performance.now() + 3000;
-      const restore = () => {
-        if (controller.signal.aborted || apply(id)) return;
-        if (performance.now() < until) requestAnimationFrame(restore);
-        else finish();
-      };
-      restore();
-    };
-    void run();
-    return () => controller.abort();
-    // One-shot per session visit; later message appends must not re-run it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId, loadHistory]);
-
   useLayoutEffect(() => {
     resetTranscriptWindowRef.current = () => actions.current.latest();
     return () => { resetTranscriptWindowRef.current = null; };
@@ -420,21 +325,19 @@ export function useTranscriptWindow({
         setSlice(current => current.from ? { ...current, from: 0 } : current);
       }
       if (forward !== undefined) {
-        temporaryJump.current = false;
-        restoring.current?.abort();
+        interrupt("scroll");
       }
       // Require user input before advancing. Programmatic reveal and pinning also scroll.
       if (forward !== undefined) forwardIntentUntil.current = forward ? performance.now() + 350 : 0;
       actions.current.advanceAtBottom();
     };
     return () => { transcriptScrollInputRef.current = null; };
-  }, [transcriptScrollInputRef, stickRef]);
+  }, [transcriptScrollInputRef, stickRef, interrupt]);
 
   useLayoutEffect(() => {
     const jump = (id: string) => {
       if (!sessionId) return;
-      temporaryJump.current = true;
-      restoring.current?.abort();
+      interrupt("jump");
       cancelMessageJump();
       cancelToolReveal.current?.();
       const controller = new AbortController();
@@ -464,8 +367,7 @@ export function useTranscriptWindow({
     const onFind = (event: Event) => {
       const { rowKey, scrollEl } = (event as CustomEvent<{ rowKey: string; scrollEl: HTMLElement }>).detail;
       if (scrollEl !== scrollRef.current) return;
-      temporaryJump.current = true;
-      restoring.current?.abort();
+      interrupt("jump");
       cancelMessageJump();
       cancelToolReveal.current?.();
       actions.current.reveal(rowKey);
@@ -478,7 +380,7 @@ export function useTranscriptWindow({
       window.removeEventListener("ginno:scroll-to-message", onMessage);
       window.removeEventListener(FIND_REVEAL_ROW, onFind);
     };
-  }, [sessionId, scrollRef, loadHistory]);
+  }, [sessionId, scrollRef, loadHistory, interrupt]);
 
-  return { rendered, earlier: start, later, move, moveAfterLoad };
+  return { rendered, earlier: start, later, move, moveAfterLoad, dividerBefore };
 }
