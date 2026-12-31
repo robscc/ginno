@@ -4,7 +4,7 @@
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
 import { hasPendingTool, hasPendingLlmCall } from "@/components/chat/blocks";
-import { closePendingBlocks, isReplyPlaceholder, mid } from "../../streamCore";
+import { clearTurnFailure, closePendingBlocks, isReplyPlaceholder, mid } from "../../streamCore";
 import { reconcileTurnFromHistory } from "../connect";
 import { flushSteerQueue, recallSteers } from "../steer";
 import {
@@ -111,6 +111,14 @@ export function onMessageEnd(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   ctx.busyBySessionRef.current[sid] = false;
   ctx.serverRunningRef.current[sid] = false;
   if (compactCommand) return;
+  // 成功收口撤下同回合旧失败视觉（checkpoint 重试复用 turnId）。失败
+  // 气泡只清 failed 红标、保留已产出的半段内容；错误卡是过时恢复入口，
+  // 同回合确认成功后移除。其他回合不受影响。
+  ctx.storeRef.current[sid] = clearTurnFailure(
+    ctx.storeRef.current[sid] ?? [],
+    endTurn,
+    endedLiveId,
+  );
   // Old runtimes send the compact acknowledgement as an untyped message.end.
   if (endTurn && ctx.compactionRef.current[sid] && !ev.meta) {
     ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) =>

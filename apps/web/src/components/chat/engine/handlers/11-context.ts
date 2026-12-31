@@ -3,23 +3,24 @@
 
 import type { EngineCtx } from "../ctx";
 import type { ServerEvent } from "./types";
-import type { Block } from "@/components/chat/blocks";
 import { clearContextActivity, recordContextFrame } from "@/lib/contextActivity";
-import { mid } from "../../streamCore";
 import { compactionAfterFrame } from "../../compactionState";
 import { flushSteerQueue } from "../steer";
+import { pushNotice } from "@/lib/notice";
 
 export function onContextUpdated(ctx: EngineCtx, sid: string, ev: ServerEvent) {
   const visible = recordContextFrame(sid, ev);
-  if (!visible.length) return;
-  const rows = visible.map((change): Block => ({
-    kind: "context", text: change.summary, i18n_key: change.i18n_key, params: change.params,
-  }));
-  ctx.storeRef.current[sid] = [
-    ...(ctx.storeRef.current[sid] ?? []),
-    { id: mid(), role: "system" as const, blocks: rows },
-  ];
-  ctx.syncDisplay(sid);
+  if (!visible.length || ctx.activeSidRef.current !== sid) return;
+  const text = visible
+    .map((change) => ctx.i18nRef.current.evText(change as unknown as Record<string, unknown>, change.summary))
+    .filter(Boolean)
+    .join("\n");
+  if (!text) return;
+  pushNotice("info", text, {
+    source: "general",
+    inbox: false,
+    dedupeKey: `context-event:${sid}:${text}`,
+  });
 }
 
 export function onContextMicrocompacted(_ctx: EngineCtx, sid: string, ev: ServerEvent) {

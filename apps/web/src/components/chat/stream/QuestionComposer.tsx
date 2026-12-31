@@ -112,7 +112,7 @@ export function QuestionComposer({ sid, block, drafts, live, onAnswer, original,
   const compactReply = !multi && !side && !showOriginal && !redirect && !hasOriginal && online && !failed;
   const badge = multi && !side && !confirmSkip && !showOriginal;
   return (
-    <div data-question-composer={multi ? "multi" : "single"} data-waiting-turn tabIndex={-1} data-operation-state="waiting" className={styles.editor}>
+    <div data-question-composer={multi ? "multi" : "single"} data-waiting-turn tabIndex={-1} className={styles.editor}>
       <div className={styles.header} data-testid={side ? "composer-btw-badge" : undefined}>
         <CircleHelp size={16} aria-hidden className="shrink-0" />
         <strong className="min-w-0 flex-1 truncate font-medium" title={block.header}>

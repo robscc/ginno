@@ -170,6 +170,18 @@ describe("retryFromCheckpoint 断线窗兜底（Q3）", () => {
     expect(pushNotice).not.toHaveBeenCalled();
   });
 
+  it("重试开始即撤下同 turn 旧失败气泡红标，保留半段正文", () => {
+    const card = mkCard(CID);
+    const failed: ChatMsg = {
+      id: "live1", role: "assistant", turnId: "t1", failed: true,
+      blocks: [{ kind: "text", text: "半截" }],
+    };
+    const ctx = mkCtx(card, openSock());
+    ctx.storeRef.current.s1 = [failed, card];
+    retryFromCheckpoint(ctx, CID);
+    expect(ctx.storeRef.current.s1).toEqual([{ ...failed, failed: false }]);
+  });
+
   it("非错误卡 / busy 会话 / 无会话：原守卫不变", () => {
     const ok = { ...mkCard(CID), error: false } as unknown as ChatMsg;
     const ctx = mkCtx(ok, openSock());

@@ -142,7 +142,7 @@ def test_artifact_preview_explains_missing_file_record(app, tmp_path):
     expect(page.get_by_role("alert").filter(has_text="Could not load the file record")).to_contain_text(name)
 
 
-def test_mid_turn_compaction_renders_as_short_notice(app):
+def test_mid_turn_compaction_notice_stays_out_of_transcript(app):
     page, port, sid = app
     summary_body = "summary-body-sentinel" * 9_000
     save_messages(sid, [
@@ -151,9 +151,9 @@ def test_mid_turn_compaction_renders_as_short_notice(app):
     ])
     open_session(page, port, sid)
 
-    expect(page.get_by_text("Earlier conversation compacted into a summary")).to_be_visible(timeout=15_000)
+    expect(page.get_by_text("Continue after compaction", exact=True)).to_be_visible(timeout=15_000)
+    expect(page.get_by_text("Earlier conversation compacted into a summary")).to_have_count(0)
     expect(page.get_by_text("summary-body-sentinel", exact=False)).to_have_count(0)
-    expect(page.get_by_text("Continue after compaction", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("legacy", [False, True], ids=["compacted-with-metadata", "legacy"])
@@ -931,25 +931,23 @@ def dismiss_notice(notice):
     expect(notice).to_have_count(0)
 
 
-def test_dismissed_context_notice_stays_closed_during_live_updates(app):
+def test_context_update_is_a_transient_notice_not_a_transcript_row(app):
     page, port, sid = app
-    save_messages(sid, [HumanMessage(id="initial", content="Context dismissal test")])
+    save_messages(sid, [HumanMessage(id="initial", content="Context notice test")])
     capture_socket(page)
     open_session(page, port, sid)
-    expect(page.get_by_text("Context dismissal test", exact=True)).to_be_visible()
+    expect(page.get_by_text("Context notice test", exact=True)).to_be_visible()
     wait_for_session_socket(page, sid, require_turn_state=True)
 
-    # Closing a chip must preserve its siblings, including their original indexes.
     send_frame(page, sid, "context.updated", changes=[
         {"section": "files", "summary": "First context change"},
         {"section": "files", "summary": "Second context change"},
     ])
-    first = page.get_by_text("First context change", exact=False)
-    second = page.get_by_text("Second context change", exact=False)
-    dismiss_notice(first)
-    expect(second).to_be_visible()
-    dismiss_notice(second)
-    expect(first).to_have_count(0)
+    notice = page.get_by_role("status").filter(has_text="First context change")
+    expect(notice).to_contain_text("Second context change")
+    expect(page.locator("[data-chat-scroll]").get_by_text("First context change", exact=False)).to_have_count(0)
+    dismiss_notice(notice)
+    expect(page.get_by_text("First context change", exact=False)).to_have_count(0)
 
 
 @pytest.mark.parametrize("pin", [False, True], ids=["main", "pin"])
@@ -2545,6 +2543,30 @@ def test_document_urls_open_externally_without_file_registration(app):
     with page.expect_response("**/api/files/ensure-registered", timeout=5000):
         page.get_by_role("button", name="Local note", exact=True).click()
     assert paths[-1]["path"] == "notes.md"
+
+
+def test_successful_checkpoint_retry_clears_failed_visual(app):
+    page, port, sid = app
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    turn = "retry-success-clears-red"
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "token.delta", turn_id=turn, content="Partial answer")
+    send_frame(page, sid, "error", turn_id=turn, message="no chunk for 180s")
+
+    expect(page.get_by_test_id("error-card")).to_be_visible()
+    expect(page.get_by_text("Reply interrupted", exact=False)).to_be_visible()
+
+    # 服务端 checkpoint 重试沿用 UI turn id（执行 id 另加 --r 后缀）。
+    send_frame(page, sid, "turn.start", turn_id=turn, agent_id="dev")
+    send_frame(page, sid, "token.delta", turn_id=turn, content="Final answer")
+    send_frame(page, sid, "message.end", turn_id=turn)
+
+    expect(page.get_by_test_id("error-card")).to_have_count(0)
+    expect(page.get_by_text("Reply interrupted", exact=False)).to_have_count(0)
+    expect(page.get_by_text("Partial answer", exact=True)).to_be_visible()
+    expect(page.get_by_text("Final answer", exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize("use_real_path", [False, True])

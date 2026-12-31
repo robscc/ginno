@@ -142,6 +142,36 @@ export function failedTurnBannerVisible(
   return true;
 }
 
+/** 同一 UI turn 重试成功后，旧失败视觉不再成立。
+ *
+ * checkpoint 重试复用原 turn_id（执行 id 另加 --r/--a 后缀），所以旧失败
+ * 气泡、另一窗口未点掉的错误卡都与新回合共用同一个 turnId。成功收口时
+ * 清掉 failed 红标并移除同回合的 error 卡；正文/工具/文件一律保留，不按
+ * 「最后一条」删除消息。 */
+export function clearTurnFailure(
+  messages: readonly ChatMsg[],
+  turnId?: string,
+  liveId?: string | null,
+): ChatMsg[] {
+  if (!turnId && !liveId) return messages.slice();
+  let changed = false;
+  const next = messages.flatMap((m) => {
+    const sameTurn = m.role === "assistant" &&
+      ((!!turnId && m.turnId === turnId) || m.id === liveId);
+    if (!sameTurn) return [m];
+    if (m.error) {
+      changed = true;
+      return [];
+    }
+    if (m.failed) {
+      changed = true;
+      return [{ ...m, failed: false }];
+    }
+    return [m];
+  });
+  return changed ? next : messages.slice();
+}
+
 export interface PermissionPrompt {
   decisionId?: string;
   cuaWaitId?: string;

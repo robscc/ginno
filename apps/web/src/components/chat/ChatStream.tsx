@@ -53,6 +53,7 @@ import { useSummarizeFlow } from "./useSummarizeFlow";
 import { ModAskCard, type ModAskState } from "./mod/ModAskCard";
 import type { ModBandGroup } from "./mod/ModBand";
 import { DelegationStatusBar } from "./stream/DelegationStatusBar";
+import { isContextOnlyRow } from "./stream/contextRows";
 import { useSessionFind } from "./stream/useSessionFind";
 import { FindBar } from "./stream/FindBar";
 import { ChannelStatusBar } from "./stream/ChannelStatusBar";
@@ -166,10 +167,12 @@ export function ChatStream({
   const historyStatus = currentTranscript?.history ?? HISTORY_LOADING;
   const dismissed = sessionId ? dismissedBySession.get(sessionId) : undefined;
   const visibleMessages = useCallback((rows: ChatMsg[]) => {
-    if (!dismissed?.size) return rows;
     const visible: ChatMsg[] = [];
     for (const message of rows) {
-      const indexes = message.role === "system" ? dismissed.get(message.id) : undefined;
+      // Pure context announcements become transient notices; they no longer
+      // occupy a fixed row in the transcript or its search index.
+      if (isContextOnlyRow(message)) continue;
+      const indexes = message.role === "system" ? dismissed?.get(message.id) : undefined;
       if (!indexes) {
         visible.push(message);
         continue;
