@@ -2,6 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { readImageFile } from "./api/workspace";
 
 export interface ChatImageSource {
+  historyImage?: string;
+  width?: number;
+  height?: number;
   url: string;
   fileId?: string;
   name?: string;

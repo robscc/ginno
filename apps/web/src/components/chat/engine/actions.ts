@@ -10,6 +10,7 @@ import { pushNotice } from "@/lib/notice";
 import { uiText } from "@/i18n/uiText";
 import type { SubagentPlanSubtask } from "@/lib/types";
 import type { Block, QuestionBlock } from "../blocks/types";
+import { withOriginals } from "./withOriginals";
 import type { EngineCtx } from "./ctx";
 import { withoutPageReference } from "../mcpApps/pageReference";
 import { enqueueSteer, requeueSteersOnResume } from "./steer";
@@ -26,7 +27,7 @@ export function retryFailed(ctx: EngineCtx, msgId: string) {
   const msg = list.find((m) => m.id === msgId);
   if (!msg || msg.role !== "user" || msg.status !== "failed" || !msg.sendPayload) return;
   if (msg.failReason === "unconfirmed") return;
-  ctx.attemptSend(sid, msg.sendPayload, msg.id);
+  withOriginals(ctx, sid, msg, p => ctx.attemptSend(sid, p, msg.id));
 }
 
 /** Pull the failed payload back into the composer (text, images, files,
@@ -36,25 +37,26 @@ export function editResend(ctx: EngineCtx, msgId: string) {
   if (!sid) return;
   const msg = (ctx.storeRef.current[sid] ?? []).find((m) => m.id === msgId);
   if (!msg || msg.status !== "failed" || !msg.sendPayload) return;
-  const p = msg.sendPayload;
-  ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) => m.id !== msgId);
-  const body = withoutPageReference(p.text);
-  ctx.setInput(body);
-  ctx.setAttachments(p.images);
-  ctx.setFileAttachments(p.files);
-  ctx.setTarget(p.agentId);
-  ctx.mentionsRef.current[sid] = p.mentions;
-  ctx.syncDisplay(sid);
-  requestAnimationFrame(() => {
-    const el = ctx.textareaRef.current;
-    // The user may have switched sessions, started typing or already selected
-    // text before this frame. Never collapse their selection to the old end.
-    if (!el || ctx.curSessionIdRef.current !== sid || el.value !== body) return;
-    if (el.ownerDocument.activeElement !== el) {
-      el.focus();
-      el.setSelectionRange(body.length, body.length);
-    }
-    ctx.recomputeMenu(body);
+  withOriginals(ctx, sid, msg, p => {
+    ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) => m.id !== msgId);
+    const body = withoutPageReference(p.text);
+    ctx.setInput(body);
+    ctx.setAttachments(p.images);
+    ctx.setFileAttachments(p.files);
+    ctx.setTarget(p.agentId);
+    ctx.mentionsRef.current[sid] = p.mentions;
+    ctx.syncDisplay(sid);
+    requestAnimationFrame(() => {
+      const el = ctx.textareaRef.current;
+      // The user may have switched sessions, started typing or already selected
+      // text before this frame. Never collapse their selection to the old end.
+      if (!el || ctx.curSessionIdRef.current !== sid || el.value !== body) return;
+      if (el.ownerDocument.activeElement !== el) {
+        el.focus();
+        el.setSelectionRange(body.length, body.length);
+      }
+      ctx.recomputeMenu(body);
+    });
   });
 }
 
@@ -78,7 +80,7 @@ export function retryError(ctx: EngineCtx, msgId: string) {
   const card = list.find((m) => m.id === msgId);
   if (!card?.error || !card.sendPayload) return;
   // Keep the error card — don't remove it. Just start a fresh turn at the bottom.
-  ctx.attemptSend(sid, card.sendPayload);
+  withOriginals(ctx, sid, card, p => ctx.attemptSend(sid, p));
 }
 
 /** Retry from checkpoint: resume the failed turn from its latest checkpoint

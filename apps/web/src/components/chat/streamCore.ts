@@ -80,6 +80,7 @@ sourceMsgId?: string;
 // floating quick-chat window (steer-queue-shared-brief §3.1).
 
 export interface SendPayload {
+historyImages?: { index: number; path: string }[];
 text: string;
 images: Attachment[];
 files: FileAttachment[];
@@ -346,6 +347,11 @@ for (const b of blocks) {
   } else if (b.kind === "image") {
     // Only user-upload data URLs round-trip into a retry payload; generated
     // images (fileId-based) are display-only and skipped here.
+    if (b.historyImage) {
+      const refs = payload.historyImages ??= [];
+      refs.push({ index: payload.images.length + refs.length, path: b.historyImage });
+      continue;
+    }
     if (!b.url) continue;
     const m = /^data:([^;]+);base64,(.*)$/.exec(b.url);
     if (m) payload.images.push({ data: m[2], mediaType: m[1], preview: b.url, name: "image" });

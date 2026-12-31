@@ -428,7 +428,7 @@ export function getSessionHistoryIndex(id: string, revision?: string, signal?: A
   const query = new URLSearchParams({ index: "true" });
   if (revision !== undefined) query.set("revision", revision);
   return jsonStrict<HistoryIndex | { ok: true; revision: string; unchanged: true }>(
-    `${BASE}/sessions/${encodeURIComponent(id)}/history?${query}`, { signal, cache: "no-store" },
+    `${BASE}/sessions/${encodeURIComponent(id)}/history?${query}`, { signal, cache: "no-store", headers: { "X-Ginno-Image-Refs": "1" } },
   );
 }
 
@@ -442,7 +442,7 @@ export async function getSessionHistoryPage(
   // The transport version is independent of the logical page revision. Log
   // rotation can change the former while leaving the JSON exactly the same.
   const response = await fetch(`${BASE}/sessions/${encodeURIComponent(id)}/history?${query}`, {
-    signal, cache: "no-store", headers: { "X-Ginno-Language": currentLocale() },
+    signal, cache: "no-store", headers: { "X-Ginno-Language": currentLocale(), "X-Ginno-Image-Refs": "1" },
   });
   if (!response.ok) {
     throw Object.assign(new Error(`History HTTP ${response.status}`), { ginnoStatus: response.status });

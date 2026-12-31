@@ -14,7 +14,8 @@ vi.mock("@/lib/runtime", () => ({
   subagentPlanConfirmFrame: vi.fn(),
 }));
 
-import { editResend, retryFromCheckpoint } from "./actions";
+import { payloadFromBlocks } from "../streamCore";
+import { editResend, retryError, retryFromCheckpoint } from "./actions";
 import type { EngineCtx } from "./ctx";
 import type { ChatMsg } from "../streamCore";
 
@@ -193,5 +194,47 @@ describe("retryFromCheckpoint 断线窗兜底（Q3）", () => {
     busyCtx.busyBySessionRef.current.s1 = true;
     retryFromCheckpoint(busyCtx, CID);
     expect(busyCtx.storeRef.current.s1).toHaveLength(1);
+  });
+});
+
+
+describe("history image retry", () => {
+  it.each(["ok", "failure", "switched", "draft"])("restores originals without losing the card: %s", async mode => {
+    const card = mkCard();
+    const path = `/sessions/s1/history/images/${"1".repeat(64)}.${"a".repeat(64)}`;
+    card.sendPayload = payloadFromBlocks([
+      { kind: "image", url: "data:image/png;base64,YQ==" },
+      { kind: "image", historyImage: path },
+      { kind: "image", fileId: "display-only" },
+      { kind: "image", url: "data:image/png;base64,Yw==" },
+    ], null);
+    const ctx = mkCtx(card);
+    const attemptSend = vi.fn();
+    const field = { value: "" };
+    Object.assign(ctx, { attemptSend, textareaRef: { current: field }, i18nRef: { current: { tr: (k: string) => k } } });
+    const fetchImage = vi.fn(async () => ({
+      ok: mode !== "failure", blob: async () => new Blob(["b"], { type: "image/png" }),
+    }));
+    vi.stubGlobal("fetch", fetchImage);
+    vi.stubGlobal("FileReader", class {
+      result = "data:image/png;base64,Yg==";
+      onload?: () => void;
+      readAsDataURL() { this.onload?.(); }
+    });
+    retryError(ctx, card.id);
+    retryError(ctx, card.id);
+    if (mode === "switched") ctx.curSessionIdRef.current = "s2";
+    if (mode === "draft") field.value = "changed";
+    await vi.runAllTimersAsync();
+    expect(fetchImage).toHaveBeenCalledTimes(1);
+    expect(fetchImage).toHaveBeenCalledWith(expect.stringMatching(/a{64}$/), expect.anything());
+    if (mode === "ok") {
+      expect(attemptSend).toHaveBeenCalledTimes(1);
+      expect(attemptSend.mock.calls[0][1].images.map((im: { data: string }) => im.data)).toEqual(["YQ==", "Yg==", "Yw=="]);
+    } else {
+      expect(attemptSend).not.toHaveBeenCalled();
+      expect(ctx.storeRef.current.s1).toEqual([card]);
+      if (mode === "failure") expect(pushNotice).toHaveBeenCalledWith("error", "imageSave.errors.readFailed");
+    }
   });
 });

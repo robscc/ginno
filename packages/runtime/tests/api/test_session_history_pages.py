@@ -187,3 +187,69 @@ def test_preview_preserves_diff_image_mermaid_and_question(client, patch_build_m
     detail = client.get(f"{url}/tools/{blocks[1]['detail']['key']}").json()
     assert detail["content"] == "Edited." and "-a\n+b" in detail["diff"]["text"]
     assert "ginno-images" not in client.get(f"{url}/tools/{blocks[0]['detail']['key']}").json()["content"]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_history_images_opt_in(client, patch_build_model, tmp_path, monkeypatch, indexed):
+    import base64
+    import io
+    import random
+
+    from PIL import Image
+
+    from ginno_runtime import history_images
+
+    monkeypatch.setenv("GINNO_HISTORY_INDEX", "1" if indexed else "0")
+    sid = _session(client, patch_build_model, tmp_path)
+    url = f"/api/sessions/{sid}/history"
+    buf = io.BytesIO()
+    Image.frombytes("RGB", (960, 480), random.Random(9).randbytes(960 * 480 * 3)).save(buf, format="PNG")
+    data = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    _save(sid, [HumanMessage(id="picture", content=[
+        {"type": "image_url", "image_url": {"url": data}}, {"type": "text", "text": "after"},
+    ]), AIMessage(id="answer", content="ok")])
+    headers = {"X-Ginno-Image-Refs": "1"}
+    legacy = client.get(url, params={"turns": 40})
+    page = client.get(url, params={"turns": 40}, headers=headers)
+    search = client.get(url, params={"index": True}, headers=headers)
+    assert legacy.json()["messages"][0]["blocks"][0]["url"] == data
+    assert len(page.content) < 2500 and len(search.content) < 2500
+    assert legacy.json()["page"] == page.json()["page"]
+    assert search.json()["revision"] == page.json()["page"]["revision"]
+    assert search.json()["messages"][0]["blocks"] == [{"kind": "image"}, {"kind": "text", "text": "after"}]
+    block = page.json()["messages"][0]["blocks"][0]
+    assert (block["width"], block["height"]) == (960, 480)
+    image = "/api" + block["historyImage"]
+    assert client.get(image).content == buf.getvalue()
+    assert client.get(image + "?edge=8000").status_code == 404
+    other = _session(client, patch_build_model, tmp_path)
+    _save(other, _turn(1))
+    assert client.get(image.replace(sid, other)).status_code == 404
+    for size in [256, 640]:
+        thumb = client.get(f"{image}?edge={size}")
+        assert Image.open(io.BytesIO(thumb.content)).size == (size, size // 2)
+    if indexed:
+        monkeypatch.setattr(history_images, "_thumbnail", lambda *_: pytest.fail("unexpected regeneration"))
+        assert client.get(image + "?edge=640").content == thumb.content
+        history_images.clear_memory("default", sid)
+        assert client.get(image + "?edge=640").content == thumb.content
+    _save(sid, _turn(1))
+    assert client.get(image + "?edge=640").status_code == 404
+    assert client.get(image).status_code == 404
+
+
+def test_thumbnail_disk_budget_and_cleanup(isolated_home, monkeypatch):
+    from ginno_runtime import history_images as images
+    from ginno_runtime.history_index_db import forget
+
+    monkeypatch.setenv("GINNO_HISTORY_INDEX", "1")
+    monkeypatch.setattr(images, "_DISK", 8)
+    images._disk("p", "a", "one", b"1234")
+    images._disk("p", "b", "two", b"abcd")
+    assert images._disk("p", "a", "one") == b"1234"
+    images._disk("p", "b", "three", b"4567")
+    assert images._disk("p", "b", "two") is None
+    assert images._disk("p", "a", "one") == b"1234"
+    forget("p", "a")
+    assert images._disk("p", "a", "one") is None
+    assert images._disk("p", "b", "three") == b"4567"

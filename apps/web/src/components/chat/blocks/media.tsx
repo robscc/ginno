@@ -6,6 +6,7 @@ import { ChevronLeft, ChevronRight, Ellipsis, FolderOpen, Minus, Plus, RotateCcw
 import type { ChatImageSource } from "@/lib/desktopImageSave";
 import { useLightboxZoom } from "./useLightboxZoom";
 import { useDesktopImageActions } from "./useDesktopImageActions";
+import { BASE } from "@/lib/api/core";
 import { fileInlineUrl } from "@/lib/runtime";
 import { useChatT } from "./i18n";
 import type { Block } from "./types";
@@ -17,6 +18,7 @@ User uploads carry a self-contained data URL in `url`. Code-generated images
 through the inline preview helper, with `?t=mtime` busting the browser cache
 when a same-named image is regenerated. */
 export function imageUrl(b: Extract<Block, { kind: "image" }>): string {
+  if (b.historyImage) return BASE + b.historyImage;
   if (b.url) return b.url;
   return b.fileId ? fileInlineUrl(b.fileId, b.mtime) : "";
 }
@@ -187,24 +189,32 @@ export function Lightbox({
 }
 
 export function chatImageSource(block: Extract<Block, { kind: "image" }>): ChatImageSource {
-  return { url: imageUrl(block), name: block.name, fileId: block.fileId };
+  return { url: imageUrl(block), name: block.name, fileId: block.fileId,
+    historyImage: block.historyImage, width: block.width, height: block.height };
 }
 
 function ImageTile({ image, single, onPreview }: { image: ChatImageSource; single: boolean; onPreview: () => void }) {
   const { tc } = useChatT();
   const actions = useDesktopImageActions(image, onPreview);
   const moreButton = useRef<HTMLButtonElement>(null);
+  const [failed, setFailed] = useState(false);
+  const src = image.historyImage ? `${image.url}?edge=${single ? 640 : 256}` : image.url;
   return (
     <div className="inline-flex max-w-full flex-wrap items-center gap-1">
       <button
         type="button"
         {...actions.menuProps}
-        onClick={onPreview}
+        onClick={failed ? () => setFailed(false) : onPreview}
         className="min-w-0 max-w-full overflow-hidden rounded-lg border border-line hover:border-line2 focus-visible:outline-violet"
-        aria-label={image.name ? `${tc("imageSave.preview")} ${image.name}` : tc("imageSave.preview")}
+        aria-label={failed ? tc("imageSave.retry") : image.name ? `${tc("imageSave.preview")} ${image.name}` : tc("imageSave.preview")}
         title={tc("fileChips.clickPreview")}
       >
-        <img src={image.url} alt="" className={`object-cover ${single ? "max-h-56 max-w-full" : "h-24 w-24"}`} />
+        {failed ? <span className="px-3 py-2 text-xs text-muted">{tc("imageSave.retry")}</span> : (
+          <img src={src} alt="" loading={image.historyImage ? "lazy" : undefined} decoding="async"
+            onError={image.historyImage ? () => setFailed(true) : undefined}
+            width={image.width} height={image.height}
+            className={single ? "h-auto max-h-56 max-w-full object-contain" : "h-24 w-24 object-cover"} />
+        )}
       </button>
       {actions.enabled && (
         <button
@@ -229,7 +239,7 @@ export function ImageGallery({ images }: { images: ChatImageSource[] }) {
     <>
       <div className="my-2 flex flex-wrap gap-2">
         {images.map((image, i) => (
-          <ImageTile key={i} image={image} single={images.length === 1} onPreview={() => setLb(i)} />
+          <ImageTile key={image.historyImage ? `${i}:${image.historyImage}` : i} image={image} single={images.length === 1} onPreview={() => setLb(i)} />
         ))}
       </div>
       {lb !== null && <Lightbox images={images} index={lb} onClose={() => setLb(null)} onNav={setLb} />}
