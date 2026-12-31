@@ -241,3 +241,79 @@ def test_mutating_a_read_cannot_change_nested_cached_data(index_path, index_load
     first.append({"id": "ghost"})
     assert sm._session_meta_list("default") == [row]
     assert index_loads.call_count == 1
+
+
+def test_lookup_copies_only_first_match_and_shares_list_cache(index_path, index_loads, monkeypatch):
+    first = {"id": "a", "items": [{"values": [[1]]}]}
+    _write_rows(index_path, {"id": []}, first, {"id": "a", "items": []})
+    snap = sm._read_index("default")
+    assert snap.by_id["a"] is snap.rows[1]
+    assert sm._session_meta_list("default")[1] == first
+    monkeypatch.setattr(sm, "_session_meta_list", lambda *_: pytest.fail("copied list"))
+    found, slug = sm._find_meta("a")
+    assert slug == "default"
+    found["items"][0]["values"][0].append(2)
+    found["id"] = "changed"
+    assert sm._find_meta("a") == (first, slug)
+    assert sm._find_meta("missing") is None
+    assert index_loads.call_count == 1
+
+
+def test_lookup_preserves_project_order_and_recovers(index_path):
+    other = sm.paths.session_index_path("other")
+    other.parent.mkdir(parents=True)
+    for p in (index_path, other):
+        _write_rows(p, {"id": "shared"})
+    paths = list(sm.paths.home().glob("projects/*/sessions/_index.json"))
+    assert sm._find_meta("shared")[1] == paths[0].parent.parent.name
+    paths[0].write_text("{", encoding="utf-8")
+    assert sm._find_meta("shared")[1] == paths[1].parent.parent.name
+    _write_rows(paths[0], {"id": "shared"})
+    assert sm._find_meta("shared")[1] == paths[0].parent.parent.name
+
+
+def test_lookup_external_replace_and_internal_changes(index_path):
+    _write_rows(index_path, {"id": "a"})
+    assert sm._find_meta("a")
+    tmp = index_path.with_suffix(".tmp")
+    _write_rows(tmp, {"id": "b"})
+    os.utime(tmp, ns=(index_path.stat().st_atime_ns, index_path.stat().st_mtime_ns))
+    os.replace(tmp, index_path)
+    assert sm._find_meta("a") is None
+    assert sm._find_meta("b")
+    sm._session_meta_patch("default", "b", {"title": "new"})
+    assert sm._find_meta("b")[0]["title"] == "new"
+    sm._session_meta_remove("default", "b")
+    assert sm._find_meta("b") is None
+
+
+def test_lookup_during_index_replacement(index_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    def publish(i):
+        sm._session_meta_rewrite_all("default", [{"id": "a", "generation": i, "nested": [i]}])
+
+    def check():
+        row, _ = sm._find_meta("a")
+        assert row["nested"] == [row["generation"]]
+        row["nested"].clear()
+
+    publish(0)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(publish, i) if i % 4 == 0 else pool.submit(check) for i in range(80)]
+        for job in jobs:
+            job.result()
+    check()
+
+
+def test_large_lookup_never_iterates_cached_rows(index_path):
+    class NoScan(list):
+        def __iter__(self):
+            pytest.fail("linear scan of cached session rows")
+
+    _write_rows(index_path, *({"id": str(i), "folders": [i]} for i in range(5000)))
+    snapshot = sm._read_index("default")
+    assert all(snapshot.by_id[row["id"]] is row for row in snapshot.rows)
+    sm._IDX_CACHE[index_path.absolute()] = snapshot._replace(rows=NoScan(snapshot.rows))
+    assert sm._find_meta("4999")[0]["folders"] == [4999]
+    assert sm._find_meta("5000") is None
