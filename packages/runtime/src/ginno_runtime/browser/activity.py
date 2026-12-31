@@ -50,6 +50,7 @@ def take(session: str) -> str | None:
 class Observation:
     last: float = float("-inf")
     stale: bool = False
+    stale_kind: str = ""
     coordinates: bool = True
     refs: set[str] | None = None
 
@@ -123,7 +124,7 @@ class Activity:
             forget_page(session, tab)
             if session == actor:
                 continue
-            obs.stale, obs.coordinates, obs.refs = True, False, set()
+            obs.stale, obs.stale_kind, obs.coordinates, obs.refs = True, kind, False, set()
             recent = self.clock() - obs.last <= RECENT
             if recent:
                 self.emit(session, tab, kind, notify=True)
@@ -171,7 +172,7 @@ class Activity:
         self.invalidate(tab, "takeover" if held else "returned")
         return ticket
 
-    def check(self, ticket, args, level=4, *, wait=False):
+    def check(self, ticket, args, level=4, *, wait=False, name=None):
         from .relay import RelayRejected
 
         state = self.tabs.get(ticket.tab)
@@ -191,9 +192,16 @@ class Activity:
             and self.clock() - state.last_input < QUIET[level][0]
         ):
             raise RelayRejected("USER_ACTIVE: input changed the page; observe again")
+        # A full navigation does not act on observed refs/coordinates: the page
+        # it lands on is chosen by the URL, not by a snapshot. A page-load
+        # "navigation" signal must not veto the next navigate — otherwise
+        # "navigate → read → navigate" always fails STALE_SNAPSHOT. Other
+        # invalidations (another session, takeover, cross-backend tab collision)
+        # still block it.
+        nav_after_load = name == "browser_navigate" and obs.stale_kind == "navigation"
         if (
             ticket.revision != state.revision
-            or obs.stale
+            or (obs.stale and not nav_after_load)
             or (obs.refs is not None and any(ref and ref not in obs.refs for ref in refs))
             or ((args.get("coordinate") or args.get("region")) and not obs.coordinates)
         ):
@@ -213,11 +221,11 @@ class Activity:
                 raise RelayRejected("USER_ACTIVE: input detected; do not replay")
         return 0
 
-    async def avoid(self, ticket, args, level):
+    async def avoid(self, ticket, args, level, name=None):
         from .relay import RelayRejected
 
         deadline = self.clock() + QUIET.get(level, (0, 0))[1]
-        while delay := self.check(ticket, args, level, wait=True):
+        while delay := self.check(ticket, args, level, wait=True, name=name):
             left = deadline - self.clock()
             if left <= 0:
                 raise RelayRejected("USER_ACTIVE: browser busy; do not replay")
@@ -253,7 +261,7 @@ class Activity:
             else:
                 return
             if obs.stale:
-                obs.stale = False
+                obs.stale, obs.stale_kind = False, ""
                 self.emit(ticket.session, ticket.tab, "observed")
 
 
@@ -279,7 +287,7 @@ def recheck(ticket: Ticket, name: str, args: dict):
 
     if args.get("tabId", ticket.tab) != ticket.tab:
         raise RelayRejected("WINDOW_CHANGED: prepare target changed")
-    tracks[ticket.backend].check(ticket, args, level_for(name, args))
+    tracks[ticket.backend].check(ticket, args, level_for(name, args), name=name)
 
 
 _active: ContextVar[Ticket | None] = ContextVar("browser_attempt", default=None)
@@ -336,7 +344,7 @@ async def run(backend, owner, name, args, mutation, dispatch):
     ticket = track.watch(session, tab)
     state = track.tabs[tab]
     if mutation or args.get("ref_id") or args.get("region"):
-        await track.avoid(ticket, args, level_for(name, args))
+        await track.avoid(ticket, args, level_for(name, args), name)
         recheck(ticket, name, args)
     if mutation and state.busy:
         raise RelayRejected("INPUT_BUSY: another browser action is in progress; observe again")

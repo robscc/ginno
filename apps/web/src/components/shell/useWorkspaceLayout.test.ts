@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { panelOpenForContent } from "@/lib/store/useRightPanel";
+import { PANEL_WIDTH_MAX, PANEL_WIDTH_MAX_BROWSER, panelOpenForContent, panelWidthMax } from "@/lib/store/useRightPanel";
 import { workspaceWidths } from "./useWorkspaceLayout";
 
 describe("chat reading space", () => {
@@ -14,6 +14,15 @@ describe("chat reading space", () => {
     expect(workspaceWidths(1032, 288, false).mode).toBe("inline");
     expect(workspaceWidths(1280, 400, true).mode).toBe("drawer");
     expect(workspaceWidths(1120, 288, true, true)).toMatchObject({ mode: "inline", rightMax: 368 });
+    expect(workspaceWidths(1600, 288, true, true).rightMax).toBeGreaterThanOrEqual(720);
+  });
+
+  it("lets the browser tab grow as wide as the code editor", () => {
+    expect(panelWidthMax("browser")).toBe(PANEL_WIDTH_MAX_BROWSER);
+    expect(panelWidthMax("browser")).toBeGreaterThan(PANEL_WIDTH_MAX);
+    expect(panelWidthMax("artifacts")).toBe(PANEL_WIDTH_MAX);
+    // wide=true (code/browser) keeps only the minimum chat width, so at 1600
+    // the panel can reach >= 720 (was capped at 560 before).
     expect(workspaceWidths(1600, 288, true, true).rightMax).toBeGreaterThanOrEqual(720);
   });
 

@@ -17,16 +17,18 @@ const SESSION_WIDTH_RESERVE = CHAT_WIDTH_MIN + PANEL_WIDTH_MIN + 20;
 const WORKSPACE_CHROME = 52;
 const CODE_CHROME = 64;
 
-export function workspaceWidths(viewport: number, leftPreference: number, leftVisible: boolean, code = false) {
+export function workspaceWidths(viewport: number, leftPreference: number, leftVisible: boolean, wide = false) {
   const leftMax = Math.max(SESSION_WIDTH_MIN, Math.min(SESSION_WIDTH_MAX, viewport - SESSION_WIDTH_RESERVE));
   const left = Math.min(leftPreference, leftMax);
-  const reserve = code ? CHAT_WIDTH_MIN + CODE_CHROME : READING_WIDTH + WORKSPACE_CHROME;
+  // wide: code editor / browser panel — chat keeps only CHAT_WIDTH_MIN so the
+  // panel can grow past the reading-width reserve.
+  const reserve = wide ? CHAT_WIDTH_MIN + CODE_CHROME : READING_WIDTH + WORKSPACE_CHROME;
   const rightMax = viewport - (leftVisible ? left : 0) - reserve;
   const mode = viewport < SINGLE_PANE_WIDTH ? "single" : rightMax < PANEL_WIDTH_MIN ? "drawer" : "inline";
   return { left, leftMax, rightMax, mode } as const;
 }
 
-export function useWorkspaceLayout(leftVisible: boolean, code = false) {
+export function useWorkspaceLayout(leftVisible: boolean, wide = false) {
   const [viewport, setViewport] = useState(1280);
   const [leftPreference, setLeftPreference] = usePanelWidth(
     "ginno-sidebar-width", SESSION_WIDTH_DEFAULT, SESSION_WIDTH_MIN, SESSION_WIDTH_MAX,
@@ -38,5 +40,5 @@ export function useWorkspaceLayout(leftVisible: boolean, code = false) {
     return () => window.removeEventListener("resize", measure);
   }, []);
 
-  return { viewport, ...workspaceWidths(viewport, leftPreference, leftVisible, code), setLeftPreference };
+  return { viewport, ...workspaceWidths(viewport, leftPreference, leftVisible, wide), setLeftPreference };
 }

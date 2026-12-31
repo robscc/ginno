@@ -20,6 +20,8 @@ export const PANEL_WIDTH_MAX = 560;
 export const PANEL_WIDTH_DEFAULT = 380;
 // The code tab holds a tree + editor. Keep its preference across window sizes.
 export const PANEL_WIDTH_MAX_CODE = 1100;
+// The browser tab needs real page width (558px was too narrow for most sites).
+export const PANEL_WIDTH_MAX_BROWSER = 1100;
 
 /** Per-tab right-panel widths, all starting at the shared default. Width is
  *  remembered per tab (design §4.5) so switching tabs restores that tab's own
@@ -39,7 +41,9 @@ export function defaultPanelWidths(): Record<RightTab, number> {
 
 /** Preference ceiling. The workspace limits the rendered width separately. */
 export function panelWidthMax(tab: RightTab): number {
-  return tab === "code" ? PANEL_WIDTH_MAX_CODE : PANEL_WIDTH_MAX;
+  if (tab === "code") return PANEL_WIDTH_MAX_CODE;
+  if (tab === "browser") return PANEL_WIDTH_MAX_BROWSER;
+  return PANEL_WIDTH_MAX;
 }
 
 // localStorage key for the persisted right-panel prefs.

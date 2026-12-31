@@ -38,6 +38,7 @@ export {
   PANEL_WIDTH_MAX,
   PANEL_WIDTH_DEFAULT,
   PANEL_WIDTH_MAX_CODE,
+  PANEL_WIDTH_MAX_BROWSER,
   defaultPanelWidths,
   panelWidthMax,
 } from "./store/useRightPanel";
