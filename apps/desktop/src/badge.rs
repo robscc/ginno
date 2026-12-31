@@ -1,7 +1,7 @@
 //! Dock badge: needs = unread sessions + unseen schedule runs + team
 //! blocked/done (agent-team-design.md §5.3.1 — working stays on the team row
 //! inside the app, never the Dock). Polls `GET /api/badge` on the sidecar
-//! every 5s over plain TCP (loopback, no TLS → no HTTP dependency) and
+//! every 1–2s over plain TCP (loopback, no TLS → no HTTP dependency) and
 //! mirrors the `needs` count onto the macOS Dock badge. Sidecar down → badge
 //! cleared (nothing needs you).
 //!
@@ -189,8 +189,7 @@ fn apply_tray_ui_on_main(
             }
         }
         if running_changed {
-            // Rune 托盘面板吃同一个计数：面板在屏上时顺带刷新列表与用量（5s 心跳），
-            // 不在跑时只记状态。
+            // 数量变化时立即提示面板刷新。可见期间的定时刷新由面板工作线程负责。
             crate::rune_panel::set_running(&handle, info.running);
         }
         if let Some(pinned) = pinned {

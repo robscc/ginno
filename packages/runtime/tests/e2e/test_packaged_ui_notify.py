@@ -436,10 +436,21 @@ def test_schedule_notification_bridge_marks_seen_and_route_change_closes_replay(
     expect(page).to_have_url(base + "/team")
     expect(replay_title).to_have_count(0)
 
-    # 重载会重新订阅，snapshot 不补发旧通知，旧 ID 回退到执行记录页。
+    # #643 resolves the specific run on a cold cache. The replay stays on
+    # the current route. A missing run alone falls back to the schedule list.
     page.reload()
     _wait_schedule_subscriptions(page, 1)
-    page.evaluate("id => window.__ginnoOpenScheduleRun(id)", rid)
+    with page.expect_response(f"{base}/api/schedule/runs/{rid}") as lookup, page.expect_response(seen_url):
+        page.evaluate("id => window.__ginnoOpenScheduleRun(id)", rid)
+    assert lookup.value.ok
+    expect(replay_title).to_be_visible()
+    expect(page).to_have_url(base + "/team")
+    assert seen_requests == [{"run_id": rid}, {"run_id": rid}]
+    page.evaluate("window.__ginnoOpenScheduleRun('missing-run')")
     expect(page).to_have_url(base + "/scheduled")
+    # The list also shows the schedule title. Distinguish the two surfaces
+    # by controls belonging specifically to the replay and to the list.
+    expect(page.get_by_role("button", name="Continue in a session", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="New Task", exact=True)).to_be_visible()
     assert _emits(page) == []
-    assert seen_requests == [{"run_id": rid}]
+    assert seen_requests == [{"run_id": rid}, {"run_id": rid}]

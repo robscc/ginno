@@ -21,6 +21,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Loader2, RefreshCw, Square, TerminalSquare, Trash2, X } from "lucide-react";
 import { useTranslations } from "next-intl";
 import {
+  getTask,
   listTasksPage,
   removeTask,
   stopTask,
@@ -187,7 +188,7 @@ function TaskRow({ task, selected, onSelect, originActive, onOriginClick, tr }: 
   );
 }
 
-export function TaskCenter() {
+export function TaskCenter({ target = null }: { target?: string | null }) {
   const tr = useTranslations("tasks");
   const trLoose = tr as unknown as Tr;
   const [page, setPage] = useState<TaskPage | null>(null);
@@ -195,7 +196,11 @@ export function TaskCenter() {
   const [origin, setOrigin] = useState<OriginFilter>(null);
   const [status, setStatus] = useState<StatusFilter>(null);
   const [offset, setOffset] = useState(0);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(target);
+  const [visit, setVisit] = useState(0);
+  const [outside, setOutside] = useState<TaskRecord | null>();
+  const center = useRef<HTMLDivElement>(null);
+  const revealed = useRef(-1);
   const seq = useRef(0);
 
   const refresh = useCallback(async () => {
@@ -219,6 +224,48 @@ export function TaskCenter() {
   }, [refresh]);
 
   const tasks = page?.tasks ?? null;
+  const inList = !!target && !!tasks?.some(task => task.id === target);
+  const external = !!tasks && !!target && selected === target && !inList;
+  useEffect(() => {
+    if (!target) return;
+    const reveal = () => {
+      setSelected(target);
+      setVisit(n => n + 1);
+    };
+    window.addEventListener("ginno:refocus-task", reveal);
+    return () => window.removeEventListener("ginno:refocus-task", reveal);
+  }, [target]);
+
+  // Never page through a large history or replace the user's filters. Reuse
+  // TaskRow for the addressed task until it appears in the normal list.
+  useEffect(() => {
+    if (!external || !target) { setOutside(undefined); return; }
+    let gone = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      try {
+        const task = await getTask(target);
+        if (gone) return;
+        if (task.id !== target) { setOutside(null); return; }
+        setOutside(task);
+        if (task.status === "running") timer = setTimeout(load, 2000);
+      } catch { if (!gone) setOutside(null); }
+    };
+    void load();
+    return () => { gone = true; clearTimeout(timer); };
+  }, [target, external, visit]);
+
+  useEffect(() => {
+    if (!target || selected !== target || revealed.current === visit) return;
+    const button = center.current?.querySelector<HTMLButtonElement>(
+      `[data-task-id="${CSS.escape(target)}"] button[aria-expanded="true"]`,
+    );
+    if (!button) return;
+    revealed.current = visit;
+    button.focus({ preventScroll: true });
+    button.scrollIntoView({ block: "center" });
+  }, [target, selected, visit, inList, outside]);
+
   const { running, recent } = groupTasks(tasks ?? []);
   const filters = { origin, status };
   const filtered = hasAnyFilter(filters);
@@ -245,7 +292,7 @@ export function TaskCenter() {
   const clearFilters = () => { setOffset(0); setOrigin(null); setStatus(null); };
 
   return (
-    <div className="mx-auto max-w-3xl px-6 py-8" data-testid="task-center">
+    <div ref={center} className="mx-auto max-w-3xl px-6 py-8" data-testid="task-center">
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <TerminalSquare className="h-5 w-5 shrink-0 text-violet" />
         <h1 className="text-lg font-semibold text-txt">{tr("title")}</h1>
@@ -330,6 +377,17 @@ export function TaskCenter() {
           )}
         </div>
       )}
+
+      {external && (outside ? (
+        <TaskRow key={outside.id} task={outside} selected tr={trLoose}
+          onSelect={() => setSelected(null)} originActive={isTaskOriginActive(outside, filters)}
+          onOriginClick={() => clickRowOrigin(outside)} />
+      ) : outside === null ? (
+        <div role="status" className="mb-3 flex flex-wrap items-center gap-2 text-body text-muted">
+          {tr("targetUnavailable")}
+          <button className="ui-action" onClick={() => { setOutside(undefined); setVisit(n => n + 1); }}>{tr("refresh")}</button>
+        </div>
+      ) : <p role="status" className="text-body text-muted">{tr("loading")}</p>)}
 
       {!tasks ? (
         <div className="flex items-center gap-2 py-16 text-sm text-faint" role="status">

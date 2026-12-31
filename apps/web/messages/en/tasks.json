@@ -1,6 +1,7 @@
 {
   "tasks": {
     "title": "Background Tasks",
+    "targetUnavailable": "Unable to open this background task. It may have been removed.",
     "refresh": "Refresh",
     "loading": "Loading tasks…",
     "empty": "No background tasks. Ask the agent to run a command in the background (bg_run).",

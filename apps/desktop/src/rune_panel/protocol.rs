@@ -389,6 +389,8 @@ pub(crate) enum Action {
     Quit,
     /// The panel hid itself (Escape): forget it was visible, send nothing.
     Dismiss,
+    OpenTask(String),
+    StopTask(String),
     OpenSession(String),
     OpenScheduleRun(String),
     StopSession(String),
@@ -410,6 +412,12 @@ pub(crate) fn parse_action(line: &str) -> Option<Action> {
     let name = line
         .trim_end_matches(['\r', '\n'])
         .strip_prefix(ACTION_PREFIX)?;
+    if let Some(id) = name.strip_prefix("open-task ") {
+        return valid_id(id).map(Action::OpenTask);
+    }
+    if let Some(id) = name.strip_prefix("stop-task ") {
+        return valid_id(id).map(Action::StopTask);
+    }
     if let Some(id) = name.strip_prefix(OPEN_SESSION) {
         return valid_id(id).map(Action::OpenSession);
     }
@@ -429,7 +437,7 @@ pub(crate) fn parse_action(line: &str) -> Option<Action> {
 }
 
 fn valid_id(id: &str) -> Option<String> {
-    if id.is_empty() || id.len() > MAX_ID_LEN {
+    if id.is_empty() || matches!(id, "." | "..") || id.len() > MAX_ID_LEN {
         return None;
     }
     let ok = id
@@ -651,6 +659,15 @@ mod tests {
     #[test]
     fn action_lines_parse_only_the_exact_helper_form() {
         assert_eq!(parse_action("helper: action tasks\n"), Some(Action::Tasks));
+        assert_eq!(
+            parse_action("helper: action open-task t_123\n"),
+            Some(Action::OpenTask("t_123".into()))
+        );
+        assert_eq!(
+            parse_action("helper: action stop-task t_123\n"),
+            Some(Action::StopTask("t_123".into()))
+        );
+        assert_eq!(parse_action("helper: action stop-task .."), None);
         assert_eq!(
             parse_action("helper: action main-window"),
             Some(Action::MainWindow)

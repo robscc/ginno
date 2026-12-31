@@ -659,3 +659,72 @@ def test_task_page_range_translation(tmp_path, monkeypatch, locale, first, last)
                 browser.close()
     finally:
         _stop(sidecar)
+
+
+@pytest.mark.parametrize("width,height", [(1280, 820), (900, 600), (390, 844)])
+def test_native_task_click_opens_the_addressed_row(tmp_path, width, height):
+    """The tray and system notification share the same id-bearing task bridge."""
+    _require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    _seed_agents(tmp_path)
+    sidecar = _spawn_isolated(tmp_path)
+    try:
+        sidecar.wait_health()
+        sid = _api(sidecar.port, "POST", "/api/sessions", {
+            "project_slug": "default", "title": "Original chat", "workspace": str(tmp_path),
+        })["id"]
+        _seed_tasks(tmp_path, dev_sid=sid, member_sid="member", team_id="team")
+        index = tmp_path / "tasks" / "index.json"
+        tasks = json.loads(index.read_text())
+        for i in range(55):
+            tid = f"t_nav{i:04d}"
+            tasks[tid] = {**tasks["t_res0001"], "id": tid, "created_at": NOW - 1000 - i}
+        index.write_text(json.dumps(tasks))
+        older = "t_nav0054"
+        first_page = _api(sidecar.port, "GET", "/api/tasks?offset=0&limit=50")["tasks"]
+        assert all(row["id"] != older for row in first_page)
+        with sync_playwright() as pw:
+            browser, page = _new_page(pw, width=width, height=height)
+            try:
+                writes = []
+                page.on("request", lambda req: writes.append(req.url) if "/api/tasks/" in req.url and req.method != "GET" else None)
+                page.goto(f"http://127.0.0.1:{sidecar.port}/", wait_until="load")
+                page.wait_for_function("typeof window.__ginnoOpenTasks === 'function'")
+                page.evaluate("id => window.__ginnoOpenSession(id)", sid)
+                chat = page.locator(f'[data-chat-session="{sid}"]')
+                expect(chat).to_be_visible()
+                draft = chat.locator("[data-chat-composer] textarea")
+                draft.fill("draft retained")
+                expect(draft).to_have_value("draft retained")
+                # An older, unresolved schedule click may not surface its
+                # replay over the newer background-task selection.
+                held = []
+                page.route("**/api/schedule/runs/slow-replay", lambda route: held.append(route))
+                with page.expect_request("**/api/schedule/runs/slow-replay"):
+                    page.evaluate("window.__ginnoOpenScheduleRun('slow-replay')")
+                with page.expect_event("requestfailed", predicate=lambda req: req.url.endswith("/slow-replay")):
+                    page.evaluate("window.__ginnoOpenTasks('t_dev0001')")
+                assert len(held) == 1
+                for tid in ["t_dev0001", "t_dev0001", older, "t_sys0001"]:
+                    page.evaluate("id => window.__ginnoOpenTasks(id)", tid)
+                    page.wait_for_url(f"**/tasks?task_id={tid}")
+                    row = page.locator(f'[data-task-id="{tid}"]')
+                    button = row.locator("button[aria-expanded]").first
+                    expect(button).to_have_attribute("aria-expanded", "true", timeout=8000)
+                    expect(button).to_be_in_viewport()
+                    expect(row.locator("pre")).to_be_visible()
+                    expect(page.locator('[data-task-id] button[aria-expanded="true"]')).to_have_count(1)
+                    if tid == "t_dev0001":
+                        button.click()
+                        expect(button).to_have_attribute("aria-expanded", "false")
+                page.evaluate("window.__ginnoOpenTasks('t_missing')")
+                expect(page.get_by_text("Unable to open this background task.", exact=False)).to_be_visible()
+                page.evaluate("id => window.__ginnoOpenSession(id)", sid)
+                expect(draft).to_have_value("draft retained")
+                expect(page.locator(f'[data-chat-session="{sid}"]')).to_be_visible()
+                assert not writes
+            finally:
+                browser.close()
+    finally:
+        _stop(sidecar)

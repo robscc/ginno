@@ -88,11 +88,9 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = [
 objc2-core-text = { version = "0.3", default-features = false, features = [
   "CTFont", "CTLine", "CTStringAttributes", "objc2-core-graphics",
 ] }
-# preview-macos-un: modern UNUserNotificationCenter backend. The default
-# NSUserNotification path is deprecated and, on current macOS, only ever
-# shows the generic first-use banner for background apps — the notification
-# content (and its click) never reaches the user.
-notify-rust = { version = "4", features = ["preview-macos-un"] }
+# Use the async UNUserNotificationCenter response directly. The blocking
+# adapter needs one waiting thread per delivered desktop notification.
+mac-usernotifications = "0.3.1"
 
 [features]
 default = ["custom-protocol"]

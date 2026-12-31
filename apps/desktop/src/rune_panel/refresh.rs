@@ -7,9 +7,10 @@
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
+use std::time::Duration;
 
 use super::data::{self, Fetch};
-use super::protocol::PanelData;
+use super::protocol::{PanelData, RunStatus};
 use super::view::build_data;
 use super::{lock, publish_data, shell_log, PROJECT_SLUG, REFRESH, STOPPED, USAGE_DAYS, VISIBLE};
 
@@ -20,10 +21,11 @@ pub(super) struct FetchSet {
 }
 
 fn fetch_all() -> FetchSet {
+    let client = data::agent();
     FetchSet {
-        running: data::get_json::<data::RunningWork>("/api/running"),
-        sessions: data::fetch_sessions(PROJECT_SLUG),
-        overview: data::fetch_overview(USAGE_DAYS),
+        running: data::get_json::<data::RunningWork>(&client, "/api/running"),
+        sessions: data::fetch_sessions(&client, PROJECT_SLUG),
+        overview: data::fetch_overview(&client, USAGE_DAYS),
     }
 }
 
@@ -104,11 +106,18 @@ impl RefreshScheduler {
     }
 
     pub(super) fn wake(&self) {
+        let _guard = lock(&self.inner);
         self.cv.notify_all();
     }
 
     pub(super) fn run(&self) {
+        self.run_with_intervals(Duration::from_secs(5), Duration::from_secs(1));
+    }
+
+    pub(super) fn run_with_intervals(&self, interval: Duration, retry: Duration) {
         let mut cache = Cache::default();
+        let mut delay = interval;
+        let mut previously_failed = false;
         loop {
             {
                 let mut inner = lock(&self.inner);
@@ -124,14 +133,36 @@ impl RefreshScheduler {
                         inner.in_flight = true;
                         break;
                     }
-                    inner = self
-                        .cv
-                        .wait(inner)
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    // A stable badge count says nothing about the identities
+                    // of the running sessions or the freshness of the cache.
+                    if (self.visible)() {
+                        let (guard, timeout) = self
+                            .cv
+                            .wait_timeout(inner, delay)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inner = guard;
+                        if timeout.timed_out() {
+                            inner.wanted = true;
+                        }
+                    } else {
+                        inner = self
+                            .cv
+                            .wait(inner)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    }
                 }
             }
             let set = (self.fetch)();
             let data = cache.merge(set);
+            // One early retry per failure streak. A sustained outage must
+            // not turn into a tight loop. Explicit refreshes still wake us.
+            let failed = data.stale || data.status == RunStatus::Failed;
+            delay = if failed && !previously_failed {
+                retry
+            } else {
+                interval
+            };
+            previously_failed = failed;
             let visible = (self.visible)();
             {
                 let mut inner = lock(&self.inner);

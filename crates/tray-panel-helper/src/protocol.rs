@@ -389,7 +389,9 @@ fn parse_data(obj: &Obj) -> Result<Data, ParseError> {
         .unwrap_or_default();
     Ok(Data {
         status,
-        stale: field(obj, "stale").and_then(Value::as_bool).unwrap_or(false),
+        stale: field(obj, "stale")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         session: str_field(obj, "session"),
         tokens,
         sessions,
@@ -409,6 +411,8 @@ pub enum Action {
     /// Escape (or a dismiss inside the panel) hid the overlay; the shell
     /// forgets it was visible so the next tray click opens instead of closing.
     Dismiss,
+    OpenTask(String),
+    StopTask(String),
     OpenSession(String),
     OpenScheduleRun(String),
     StopSession(String),
@@ -425,6 +429,8 @@ impl Action {
             Self::MainWindow => "main-window".to_owned(),
             Self::Quit => "quit".to_owned(),
             Self::Dismiss => "dismiss".to_owned(),
+            Self::OpenTask(id) => format!("open-task {id}"),
+            Self::StopTask(id) => format!("stop-task {id}"),
             Self::OpenSession(id) => format!("open-session {id}"),
             Self::OpenScheduleRun(id) => format!("open-schedule-run {id}"),
             Self::StopSession(id) => format!("stop-session {id}"),

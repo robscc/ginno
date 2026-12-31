@@ -239,20 +239,23 @@ fn running_card(p: &Panel, k: &Kit) -> El {
         let title = title_or(&x.title, &x.id);
         let id = x.id.clone();
         let open_id = x.open_id.clone().unwrap_or_else(|| id.clone());
-        let open_action = if x.open_id.is_some() {
+        let open_action = if x.kind == RowKind::Task {
+            Action::OpenTask(id.clone())
+        } else if x.open_id.is_some() {
             Action::OpenScheduleRun(open_id.clone())
         } else {
             Action::OpenSession(open_id.clone())
         };
-        let stop_id = id.clone();
+        let stop_action = match x.kind {
+            RowKind::Session => Action::StopSession(id.clone()),
+            RowKind::Task => Action::StopTask(id.clone()),
+        };
         let stop_key = keyed("stop", &id);
         let stop = IconButton::new(&ic::STOP)
             .label(Tr("Stop", "停止").t(lang))
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
-            .on_press(move |s: &mut Panel, _: &mut Tx| {
-                s.apply(Action::StopSession(stop_id.clone()))
-            })
+            .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(stop_action.clone()))
             .build(k)
             .key(stop_key);
         body = body.child(

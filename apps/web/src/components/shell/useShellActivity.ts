@@ -47,10 +47,14 @@ export function useShellActivity(
   }, [setRightPanelOpenForBridge, setRightTab]);
   // 定时任务完成通知的点击回跳数据：run_finished 事件携带的行与用户点击通知
   // 之间可能相隔数分钟，按 run_id 缓存最近 20 条供回跳查；webview 重载后缓存
-  // 为空 → 退回 /scheduled 执行记录页（Notification Center 里的旧通知仍可用）。
+  // 为空时按 run_id 补读。新点击应取消尚未返回的旧回放请求。
   const scheduleNotifyRowsRef = useRef<Map<string, ScheduleRun>>(new Map());
+  const pendingReplay = useRef<AbortController>();
+  const closeScheduleRunRef = useRef(g.closeScheduleRun);
+  closeScheduleRunRef.current = g.closeScheduleRun;
   const openScheduleRunFromNotifyRef = useRef<(runId: string) => void>(() => {});
   openScheduleRunFromNotifyRef.current = (runId: string) => {
+    pendingReplay.current?.abort();
     const openRow = (row: ScheduleRun | null | undefined) => {
       if (row && row.target_type === "prompt" && row.session_id) {
         // 与 RunsPanel.openRun 同语义：点开 = 已读（后端广播 runs_seen，状态点
@@ -66,11 +70,13 @@ export function useShellActivity(
     // Tray clicks can arrive without the notification cache, including after a
     // webview reload. Resolve the run by id so a scheduled shadow session never
     // falls into the ordinary conversation page.
-    void api.getScheduleRun(runId).then((row) => {
-      if (openRow(row)) return;
+    const request = new AbortController();
+    pendingReplay.current = request;
+    void api.getScheduleRun(runId, request.signal).then((row) => {
+      if (request.signal.aborted || openRow(row)) return;
       if (window.location.pathname !== "/scheduled") router.push("/scheduled");
     }).catch(() => {
-      if (window.location.pathname !== "/scheduled") router.push("/scheduled");
+      if (!request.signal.aborted && window.location.pathname !== "/scheduled") router.push("/scheduled");
     });
   };
   useEffect(() => {
@@ -88,20 +94,29 @@ export function useShellActivity(
       setRightTab("running");
       setRightPanelOpenForBridge(true);
     };
-    // 后台任务完成通知的点击落点（background-tasks-design §6.3）：任务中心
-    // 路由页——任务没有 per-task 路由，id 本身不可定位。
-    const openTasks = () => {
-      if (window.location.pathname !== "/tasks") router.push("/tasks");
+    // The running overview has no background command rows. Carry the id to
+    // the task center even if the target is outside the first page.
+    const openTasks = (id?: string) => {
+      pendingReplay.current?.abort();
+      closeScheduleRunRef.current();
+      if (!id) {
+        if (window.location.pathname !== "/tasks") router.push("/tasks");
+        return;
+      }
+      const url = `/tasks?task_id=${encodeURIComponent(id)}`;
+      if (window.location.pathname !== "/tasks") router.push(url);
+      else if (new URLSearchParams(window.location.search).get("task_id") !== id) router.replace(url);
+      else window.dispatchEvent(new Event("ginno:refocus-task"));
     };
     (window as unknown as { __ginnoOpenSession?: (sid: string) => void }).__ginnoOpenSession =
-      openSession;
+      (sid) => { pendingReplay.current?.abort(); openSession(sid); };
     (window as unknown as { __ginnoOpenWorkflowRun?: () => void }).__ginnoOpenWorkflowRun =
       openWorkflowRun;
     (window as unknown as { __ginnoOpenTasksOverview?: () => void }).__ginnoOpenTasksOverview =
       openTasksOverview;
     (window as unknown as { __ginnoOpenScheduleRun?: (runId: string) => void })
       .__ginnoOpenScheduleRun = (runId: string) => openScheduleRunFromNotifyRef.current(runId);
-    (window as unknown as { __ginnoOpenTasks?: () => void }).__ginnoOpenTasks = openTasks;
+    (window as unknown as { __ginnoOpenTasks?: (id?: string) => void }).__ginnoOpenTasks = openTasks;
     return () => {
       delete (window as unknown as { __ginnoOpenSession?: unknown }).__ginnoOpenSession;
       delete (window as unknown as { __ginnoOpenWorkflowRun?: unknown }).__ginnoOpenWorkflowRun;
@@ -203,10 +218,9 @@ export function useShellActivity(
   // 等其他页面时自动收起,否则回放挡住新页面、看起来像「跳转失灵」。打开回放
   // 本身不换路由,此 effect 不会误伤;workflow 分流的 push("/") 在 openRunView
   // 里已互斥清掉回放。ref 防止 store 重建导致的意外收起。
-  const closeScheduleRunRef = useRef(g.closeScheduleRun);
-  closeScheduleRunRef.current = g.closeScheduleRun;
   useEffect(() => {
     closeScheduleRunRef.current();
+    return () => pendingReplay.current?.abort();
   }, [pathname]);
 
   // 连接器事件通道(#6「提示一次」):B 轨 fallback 首次发生时推一条 notice,
