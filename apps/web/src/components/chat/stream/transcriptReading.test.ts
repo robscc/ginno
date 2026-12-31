@@ -19,6 +19,12 @@ it.each(hidden)("preserves source index after hidden $id including the final row
   expect(indices.map(i => readingMessageId(rows, keys, keys[i]))).toEqual(["host", "next", "tail"]);
   expect(readingMessageId(rows, keys, "missing")).toBeUndefined();
 });
+it("hides context-only event rows like compacted-summary notices", () => {
+  const ctx: ChatMsg = { id: "ctx", role: "system", blocks: [{ kind: "context", text: "Earlier conversation compacted" }] };
+  const rows = [row("host"), ctx, row("tail")];
+  expect(visibleSourceIndices(rows, foldReportRows(rows, { attention: () => null }))).toEqual([0, 2]);
+});
+
 it("restores a cold anchor by ID after paging changes keys and offsets", () => {
   const rows = [row("host"), ...hidden, row("tail")];
   const keys = rows.map((_, i) => `k${i}`);

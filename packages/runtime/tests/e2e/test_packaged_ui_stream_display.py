@@ -23,6 +23,7 @@ def test_stop_before_first_token_keeps_only_the_context_update(app):
     send_frame(page, sid, "context.updated", changes=[{"section": "skills", "summary": "Skills updated for this session"}])
     update = page.get_by_text("Skills updated for this session", exact=False)
     expect(update).to_be_visible()
+    expect(page.locator("[data-chat-scroll]").get_by_text("Skills updated for this session", exact=False)).to_have_count(0)
     send_frame(page, sid, "turn.start", turn_id="silent-1", agent_id="dev")
     expect(bubble).to_be_visible()
     send_frame(page, sid, "turn.stopped", turn_id="silent-1")

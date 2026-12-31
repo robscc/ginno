@@ -41,6 +41,7 @@ def test_question_choices_fit_and_do_not_cover_the_prompt(tmp_path):
                 expect(editor).to_be_visible(timeout=15000)
                 choices = [editor.get_by_role("button", name=label) for label in options]
                 expect(choices[0]).to_be_visible()
+                assert editor.get_attribute("data-operation-state") is None
                 assert editor.evaluate("el => getComputedStyle(el, '::before').content === 'none'")
                 submit = editor.get_by_test_id("question-next")
                 expect(submit).to_be_disabled()

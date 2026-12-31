@@ -9,9 +9,6 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
-/* The composer already has a focus border. An operation rail here sits on
-   the first glyph and runs through the answer field. */
-.editor[data-operation-state]::before { content: none; }
 .header { display: flex; align-items: center; gap: 6px; color: rgb(var(--accent)); }
 .header button { font-size: .75rem; }
 .prompt { font-size: .9375rem; line-height: 1.55; font-weight: 600; }

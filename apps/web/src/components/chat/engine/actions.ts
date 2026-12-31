@@ -13,6 +13,7 @@ import type { Block, QuestionBlock } from "../blocks/types";
 import type { EngineCtx } from "./ctx";
 import { withoutPageReference } from "../mcpApps/pageReference";
 import { enqueueSteer, requeueSteersOnResume } from "./steer";
+import { clearTurnFailure } from "../streamCore";
 
 /** Click on the red ❗: resend the exact payload with a fresh turn id (a
  * retry is a genuinely new turn). Operates on the failed bubble IN PLACE —
@@ -112,7 +113,11 @@ export function retryFromCheckpoint(ctx: EngineCtx, msgId: string) {
       return false; // socket flipped CLOSING/CLOSED between check and send
     }
     // 帧已发出才移除错误卡（失败记录）并置忙——顺序反了会把卡白删。
-    ctx.storeRef.current[sid] = (ctx.storeRef.current[sid] ?? []).filter((m) => m.id !== msgId);
+    // 同 turn 的旧失败气泡同步撤下红标：重试已开始，不再是「回复中断」。
+    ctx.storeRef.current[sid] = clearTurnFailure(
+      (ctx.storeRef.current[sid] ?? []).filter((m) => m.id !== msgId),
+      card.turnId,
+    );
     ctx.syncDisplay(sid);
     ctx.busyBySessionRef.current[sid] = true;
     return true;

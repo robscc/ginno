@@ -719,9 +719,14 @@ const DISPATCH_TABLE: CaseSpec[] = [
 
   // —— 上下文管理 ——
   {
-    event: "context.updated", desc: "非 environment 变更落居中行",
+    event: "context.updated", desc: "非 environment 变更改消息提示，不落固定转录行",
     ev: { changes: [{ section: "files", summary: "挂载变更" }] },
-    probe: (b) => expect(blockOf(b, "context")).toMatchObject({ text: "挂载变更" }),
+    probe: (b) => {
+      expect(blockOf(b, "context")).toBeUndefined();
+      expect(pushNotice).toHaveBeenCalledWith("info", "挂载变更", expect.objectContaining({
+        source: "general", inbox: false,
+      }));
+    },
   },
   {
     event: "context.microcompacted", desc: "旧工具输出清理不会向正文追加消息",
@@ -1184,6 +1189,34 @@ describe("③ message.end 收口契约", () => {
     expect(bag.g.markSessionUnread).toHaveBeenCalledWith(SID);
   });
 
+  it("checkpoint 重试成功：同回合 failed 红标和旧错误卡撤下，已产出内容保留", () => {
+    const bag = makeBag();
+    seedTurn(bag);
+    handle(bag.ctx, SID, { event: "error", message: "no chunk for 180s" });
+    expect(rows(bag).some((m) => m.failed === true)).toBe(true);
+    expect(rows(bag).some((m) => m.error === true)).toBe(true);
+
+    // 重试复用原 UI turn id；另一个窗口/未删卡场景下错误卡仍在 store。
+    handle(bag.ctx, SID, { event: "turn.start", turn_id: "t1", agent_id: "a1" });
+    handle(bag.ctx, SID, { event: "token.delta", content: "继续", turn_id: "t1" });
+    const live = rows(bag).find((m) => m.id === refOf(bag, "liveBySessionRef") as string);
+    expect(live?.error).not.toBe(true); // ensureLive 不得认领错误卡
+    handle(bag.ctx, SID, { event: "message.end", turn_id: "t1", meta: { elapsed_s: 7 } });
+
+    expect(rows(bag).some((m) => m.failed === true)).toBe(false);
+    expect(rows(bag).some((m) => m.error === true)).toBe(false);
+    const replies = rows(bag).filter((m) => m.role === "assistant");
+    expect(replies).toHaveLength(2); // 旧半段保留 + 新续答
+    expect(replies.every((m) => !m.failed && !m.error)).toBe(true);
+    const replyText = replies
+      .flatMap((m) => m.blocks)
+      .filter((b) => b.kind === "text")
+      .map((b) => String((b as { text?: string }).text ?? ""))
+      .join("");
+    expect(replyText).toContain("答案");
+    expect(replyText).toContain("继续");
+  });
+
   it("正盯着该会话：不标未读、上报已读压 last_finished", () => {
     const bag = makeBag({ activeSidRef: { current: SID } });
     vi.stubGlobal("document", { visibilityState: "visible" });
@@ -1204,15 +1237,17 @@ describe("③ 弹层边界与收口复位", () => {
     expect(bag.setPermission).not.toHaveBeenCalled();
   });
 
-  it.each(["turn.stopped", "error"])("%s before output discards telemetry, preserves the context row", event => {
+  it.each(["turn.stopped", "error"])("%s before output discards telemetry, keeps context update as a notice", event => {
     const bag = makeBag();
     handle(bag.ctx, SID, { event: "context.updated", changes: [{ section: "skills", summary: "Skills updated" }] });
+    expect(blockOf(bag, "context")).toBeUndefined();
+    expect(pushNotice).toHaveBeenCalledWith("info", "Skills updated", expect.objectContaining({ inbox: false }));
     handle(bag.ctx, SID, { event: "turn.start", turn_id: "silent", agent_id: "dev" });
     expect(blockOf(bag, "turn_meta")).toBeTruthy();
     handle(bag.ctx, SID, { event, turn_id: "silent", message: "test failure" });
     expect(rows(bag).filter(m => m.role === "assistant" && !m.error)).toHaveLength(0);
     expect(rows(bag).filter(m => m.error)).toHaveLength(event === "error" ? 1 : 0);
-    expect(blockOf(bag, "context")).toMatchObject({ text: "Skills updated" });
+    expect(blockOf(bag, "context")).toBeUndefined();
     expect(refOf(bag, "liveBySessionRef")).toBeNull();
     expect(refOf(bag, "busyBySessionRef")).toBe(false);
   });
@@ -1249,6 +1284,20 @@ describe("③ 弹层边界与收口复位", () => {
     const live = rows(bag).find((m) => m.failed === true);
     expect(live).toBeTruthy();
     expect((notifyNative.mock.calls[0] as unknown[])[0]).toMatchObject({ notifyKind: "failure", body: "网关 502" });
+  });
+
+  it("续段流事件不把同回合错误卡认领成 live 气泡", () => {
+    const bag = makeBag();
+    handle(bag.ctx, SID, { event: "turn.start", turn_id: "t1", agent_id: "a1" });
+    handle(bag.ctx, SID, { event: "token.delta", content: "半截", turn_id: "t1" });
+    handle(bag.ctx, SID, { event: "error", message: "网关 502" });
+    const failedId = rows(bag).find((m) => m.failed === true)?.id;
+    const errorId = rows(bag).find((m) => m.error === true)?.id;
+    bag.ctx.liveBySessionRef.current[SID] = null;
+
+    handle(bag.ctx, SID, { event: "token.delta", content: "续", turn_id: "t1" });
+    expect(refOf(bag, "liveBySessionRef")).toBe(failedId);
+    expect(rows(bag).find((m) => m.id === errorId)?.error).toBe(true);
   });
 });
 

@@ -52,7 +52,7 @@ export function ensureLive(ctx: EngineCtx, sid: string, evTurn?: string): string
     const rows = ctx.storeRef.current[sid] ?? [];
     for (let i = rows.length - 1; i >= 0; i--) {
       const m = rows[i];
-      if (m.role === "assistant" && m.turnId === evTurn) {
+      if (m.role === "assistant" && !m.error && m.turnId === evTurn) {
         ctx.liveBySessionRef.current[sid] = m.id;
         if (!ctx.streamAgentRef.current[sid]) ctx.streamAgentRef.current[sid] = m.agentId ?? null;
         return m.id;

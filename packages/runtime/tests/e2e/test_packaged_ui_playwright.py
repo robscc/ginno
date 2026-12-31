@@ -153,8 +153,8 @@ def test_packaged_ui_context_chip_and_usage(tmp_path):
 
     * after a turn the TopBar shows the cumulative usage pill (↑/↓ + cache %);
     * editing the active agent's prompt mid-session makes the NEXT turn
-      announce a context chip ("The persona prompt of … was updated"), and the
-      chip survives a page reload (history replay renders system context rows).
+      announce a transient context notice ("The persona prompt of … was
+      updated"), and it is not kept as a fixed transcript row after reload.
 
     The chip text is the runtime's t() render under the pinned `language: en`
     (see _settings) — before the i18n switch it was hardcoded Chinese
@@ -234,20 +234,16 @@ def test_packaged_ui_context_chip_and_usage(tmp_path):
             )
             page.wait_for_timeout(300)
 
-            # ---- turn 2 → context chip announces the change ----
-            # (runtime t() render under the pinned en locale; the row carries
-            # no i18n_key — plain finished text from the checkpoint replay)
+            # ---- turn 2 → transient context notice announces the change ----
             send_msg("再来一句")
             chip = page.get_by_text("persona prompt", exact=False)
             chip.first.wait_for(timeout=15000)
+            assert page.locator("[data-chat-scroll]").get_by_text("persona prompt", exact=False).count() == 0
 
-            # ---- reload → chip persists via history replay ----
+            # ---- reload → notices are transient, not fixed transcript rows ----
             page.reload(wait_until="load")
             page.wait_for_timeout(2500)
-            assert page.get_by_text("persona prompt", exact=False).count() >= 1, (
-                "context chip should survive reload (history endpoint maps "
-                "world-state messages to system context blocks)"
-            )
+            assert page.get_by_text("persona prompt", exact=False).count() == 0
             browser.close()
     finally:
         sc.stop_sidecar(proc)

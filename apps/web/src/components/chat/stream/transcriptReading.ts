@@ -1,10 +1,11 @@
 import type { foldReportRows } from "../blocks/reportFold";
 import { failedTurnBannerVisible, type ChatMsg } from "../streamCore";
 import { isSpawnOnlyRow } from "./spawnRows";
+import { isContextOnlyRow } from "./contextRows";
 
 export function visibleSourceIndices(messages: ChatMsg[], folded: ReturnType<typeof foldReportRows<ChatMsg>>) {
   return folded.rows.flatMap((row, i) => folded.absorbed.has(i) ||
-    (row.error && !failedTurnBannerVisible(messages, i)) || isSpawnOnlyRow(row) ? [] : [i]);
+    (row.error && !failedTurnBannerVisible(messages, i)) || isSpawnOnlyRow(row) || isContextOnlyRow(row) ? [] : [i]);
 }
 
 // A passive history read replaces the temporary message ID with the saved ID.
