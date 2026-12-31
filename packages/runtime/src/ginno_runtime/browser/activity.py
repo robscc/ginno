@@ -128,6 +128,14 @@ class Activity:
             if recent:
                 self.emit(session, tab, kind, notify=True)
 
+    def forget_session(self, session):
+        from ..tools.read_snapshot import forget_page
+
+        for tab, state in self.tabs.items():
+            if session in state.sessions:
+                forget_page(session, tab)
+                state.sessions[session] = Observation(stale=True, coordinates=False, refs=set())
+
     def signal(self, generation, tab, window, kind):
         if (
             generation != self.generation
@@ -249,7 +257,7 @@ class Activity:
                 self.emit(ticket.session, ticket.tab, "observed")
 
 
-tracks = {name: Activity(name) for name in ("extension", "profile")}
+tracks = {name: Activity(name) for name in ("extension", "profile", "embedded")}
 
 
 def level_for(name, args):
@@ -315,9 +323,10 @@ async def run(backend, owner, name, args, mutation, dispatch):
         return result
     # Numeric tab IDs can collide across the extension and the fallback profile.
     # A read on a different backend cannot validate the old target or vice versa.
-    other = tracks["profile" if backend == "extension" else "extension"]
-    previous = other.tabs.get(tab)
-    if session and previous and session in previous.sessions:
+    for other in tracks.values():
+        previous = other.tabs.get(tab)
+        if other is track or not session or not previous or session not in previous.sessions:
+            continue
         current = track.tabs.setdefault(tab, WindowTab())
         current.sessions.setdefault(session, Observation(stale=True, coordinates=False, refs=set()))
         old = previous.sessions[session]

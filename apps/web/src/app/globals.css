@@ -316,6 +316,10 @@ html.light [data-operation-state="failed"] {
 html.light [data-operation-state="interrupted"] {
   --operation-edge-colors: #566b88, #50536c, #696f88;
 }
+/* Browser handoff and its receipt share a quiet edge in both themes. */
+[data-operation-state="waiting"]:is([data-browser-wait], [data-browser-takeover])::before {
+  background: rgb(var(--muted) / 0.55);
+}
 @media (prefers-reduced-motion: no-preference) {
   html:not([data-operation-motion-paused]) [data-operation-state="running"]::before {
     background-size: 100% 200%;

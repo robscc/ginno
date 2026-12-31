@@ -10,6 +10,7 @@ export type RightTab =
   | "memory"
   | "synthesis"
   | "code"
+  | "browser"
   | "notice";
 
 // Right panel width bounds (right-panel-redesign.md §3.4). The panel renders
@@ -32,6 +33,7 @@ export function defaultPanelWidths(): Record<RightTab, number> {
     synthesis: PANEL_WIDTH_DEFAULT,
     code: PANEL_WIDTH_DEFAULT,
     notice: PANEL_WIDTH_DEFAULT,
+    browser: PANEL_WIDTH_DEFAULT,
   };
 }
 
@@ -55,7 +57,9 @@ export function useRightPanel() {
   // turn autoFollow off (sticky) so the agent can't yank focus repeatedly;
   // visiting Artifacts manually or starting fresh re-enables it. Default is
   // Artifacts — first tab of the reordered bar (right-panel-redesign.md §3.1).
-  const [rightTab, setRightTabState] = useState<RightTab>("artifacts");
+  const [rightTab, setRightTabState] = useState<RightTab>(
+    process.env.NEXT_PUBLIC_GINNO_CEF_LAB === "1" ? "browser" : "artifacts",
+  );
   const [artifactsFollow, setArtifactsFollow] = useState(true);
   const artifactsFollowRef = useRef(true);
   useEffect(() => {

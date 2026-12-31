@@ -196,6 +196,7 @@ class Access:
                     session=k in self.sessions.get(sid, ()),
                 )
                 for k in sorted(self.permanent.keys() | self.sessions.get(sid, set()))
+                if not k.startswith("embedded-auto:")
             ],
             "pending": [
                 dict(
@@ -238,6 +239,7 @@ class Access:
     def manage(self, sid: str, resource: str, generation: str, decision: str) -> None:
         if (
             generation != self.generation(sid, resource)
+            or resource.startswith("embedded-auto:")
             or self.state(sid, resource) == "ask"
             or root_session(sid) != sid
         ):

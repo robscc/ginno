@@ -263,6 +263,39 @@ async def test_no_unattended_mcp_or_forged_identity(browser):
 
 
 @pytest.mark.asyncio
+async def test_foreground_profile_checks_owner_before_identity_and_approval(browser):
+    browser.relay.connected = False
+    browser.profile.bind_foreground = AsyncMock(side_effect=auth.Blocked("CEF_USER_CONTROL"))
+    args = {"tabId": 3}
+    with pytest.raises(auth.Blocked, match="CEF_USER_CONTROL"):
+        await prepare_browser("a", "browser_read_page", args, "profile")
+    browser.profile.bind_foreground.assert_awaited_once_with("a", "browser_read_page", args)
+    browser.profile.conn.targets.assert_not_awaited()
+    assert not auth.access().pending
+    browser.relay.connected = True
+    with pytest.raises(auth.Blocked, match="CUA_AUTH_REQUIRED"):
+        await prepare_browser("a", "browser_read_page", args, "extension")
+    assert browser.profile.bind_foreground.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_foreground_handoff_requires_grant_and_native_confirmation(browser):
+    from ginno_runtime.browser.relay import RelayRejected
+
+    browser.relay.connected = False
+    browser.profile.bind_foreground = AsyncMock()
+    browser.profile.handoff_foreground = AsyncMock(side_effect=RelayRejected("CEF_STALE"))
+    tool = next(t for t in bt.build_browser_tools("a") if t.name == "browser_handoff")
+    assert "CUA_AUTH_REQUIRED" in await tool.ainvoke({"tabId": 3})
+    browser.profile.handoff_foreground.assert_not_awaited()
+    store = auth.access()
+    store.decide("a", next(iter(store.pending)), "session")
+    assert "CEF_STALE" in await tool.ainvoke({"tabId": 3})
+    browser.profile.handoff_foreground.assert_awaited_once()
+    assert "3" not in bt._handoff_events
+
+
+@pytest.mark.asyncio
 async def test_profile_snapshot_live_recheck(browser):
     browser.relay.connected = False
     args = {"tabId": 3}
@@ -716,7 +749,7 @@ def test_parked_browser_target_requires_original_peers_but_accepts_new_subscribe
     peers = server_shared._SESSION_WS["a"]
     original = tuple(peers)
     frame = SimpleNamespace(
-        backend="extension", tab_id=17, current="https://example.org", target="",
+        backend="extension", route_revision="", control=None, tab_id=17, current="https://example.org", target="",
         grant=auth.access().snapshot("a", ("profile",)), document=(1,), connection=object(), files=(),
     )
     stamp = browser_target(frame, original_sockets=original)
@@ -725,3 +758,286 @@ def test_parked_browser_target_requires_original_peers_but_accepts_new_subscribe
     assert browser_target(frame) != stamp
     peers.pop(0)
     assert browser_target(frame, original_sockets=original) != stamp
+
+
+@pytest.fixture
+def browser_routes(sessions, monkeypatch, browser):
+    from ginno_runtime.browser import routing
+    from ginno_runtime import session_meta
+
+    for sid, row in sessions.items():
+        row.update(id=sid, updated=42)
+        session_meta._session_meta_upsert("default", row)
+    monkeypatch.setattr(auth, "_find_meta", session_meta._find_meta)
+    embedded = SimpleNamespace(
+        connected=True,
+        tabs={},
+        conn=SimpleNamespace(
+            targets=AsyncMock(return_value=[{"targetId": "cef", "url": "https://example.org/"}])
+        ),
+        bind_foreground=AsyncMock(return_value=None),
+    )
+    embedded.tabs[3] = SimpleNamespace(conn=embedded.conn, target_id="cef")
+    monkeypatch.setattr(routing, "_embedded", embedded)
+    return routing, embedded
+
+
+def test_browser_preference_local_idle_revision_and_no_grants(browser_routes, monkeypatch):
+    from ginno_runtime import session_meta
+
+    routing, _ = browser_routes
+    base = "http://127.0.0.1:8787"
+    local = TestClient(server.app, base_url=base, client=("127.0.0.1", 3311))
+    url = "/api/sessions/a/browser-preferences"
+    headers = {"Origin": base, "X-CUA-Session": "a"}
+    choice = {
+        "backend": "extension",
+        "reveal": False,
+        "revision": "",
+        "background": False,
+        "share_login": False,
+    }
+    assert local.post(url, headers=headers).json()["effective"] == "embedded"
+    assert (
+        local.post(url, headers={**headers, "X-CUA-Session": "b"}, json=choice).status_code == 403
+    )
+    assert local.post(url, headers=headers, json={**choice, "allow": True}).status_code == 422
+    assert local.post(url, headers=headers, json={**choice, "backend": "bad"}).status_code == 422
+    monkeypatch.setitem(server_shared._RUNNING_TURNS, "a", object())
+    assert local.post(url, headers=headers, json=choice).status_code == 409
+    monkeypatch.delitem(server_shared._RUNNING_TURNS, "a")
+    changed = local.post(url, headers=headers, json=choice)
+    assert changed.status_code == 200 and changed.json()["effective"] == "extension"
+    assert local.post(url, headers=headers, json=choice).status_code == 409
+    assert local.post(url, headers=headers).json() == changed.json()
+    assert session_meta._find_meta("a")[0]["updated"] == 42
+    assert routing.get("b").backend == "auto" and routing.get("b").reveal
+    assert not auth.access().sessions and not auth.access().permanent
+    monkeypatch.setattr(server_shared, "_SESSION_WS", {})
+    assert local.post(url, headers=headers, json=choice).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_explicit_backend_pins_approvals_and_dispatch(browser_routes, browser):
+    from ginno_runtime.browser.dispatch import Guard
+
+    routing, embedded = browser_routes
+    initial = routing.update("a", "", "profile", True)
+    routing.update("b", "", "extension", True)
+    assert routing.selected("a") == "profile" and routing.selected("b") == "extension"
+    auth.access().sessions["a"] = {"profile", "profile|https://example.org"}
+    auth.access().sessions["b"] = {"extension:chrome1", "extension:chrome1|https://example.org"}
+    args = {"tabId": 3}
+    frame = await prepare_browser("a", "browser_form_input", args, "profile")
+    guard = Guard(frame, args)
+    guard()
+    for sid in ("a", "b"):
+        await bt._dispatch("browser_read_page", dict(args), owner=sid)
+    assert bt._profile_run.await_args.args[0] is browser.profile
+    bt.invoke_tool.assert_awaited_once()
+    embedded.bind_foreground.assert_not_awaited()
+    browser.relay.connected = False
+    failure = await bt._dispatch("browser_form_input", dict(args), owner="b")
+    assert "BROWSER_UNAVAILABLE" in failure[0]
+    bt._profile_run.assert_awaited_once()
+    current = routing.update("a", initial["revision"], "embedded", True)
+    with pytest.raises(auth.Blocked, match="CUA_AUTH_REQUIRED"):
+        await prepare_browser("a", "browser_page_text", args, "embedded")
+    token, card = next(iter(auth.access().pending.items()))
+    assert card.grant.resources == ("embedded", "embedded|https://example.org")
+    auth.access().decide("a", token, "session")
+    browser.relay.connected = True
+    await bt._dispatch("browser_read_page", dict(args), owner="a")
+    assert bt._profile_run.await_args.args[0] is embedded
+    routing.update("a", current["revision"], "profile", True)
+    with pytest.raises(bt.RelayRejected, match="CUA_STALE"):
+        guard()
+    with pytest.raises(auth.Blocked, match="CUA_STALE"):
+        await revalidate_browser(frame, "browser_form_input", args)
+
+
+@pytest.mark.asyncio
+async def test_embedded_disconnect_stays_pinned_and_disabled_does_not_fall_back(
+    browser_routes, browser
+):
+    routing, host = browser_routes
+    host.connected = False
+    assert routing.selected("a") == "embedded"
+    failure = await bt._dispatch("browser_form_input", {"tabId": 3}, owner="a")
+    assert "BROWSER_UNAVAILABLE" in failure[0]
+    bt._profile_run.assert_not_awaited()
+    bt.invoke_tool.assert_not_awaited()
+    routing.install_embedded(None)
+    assert routing.selected("a") == "extension"
+    browser.relay.connected = False
+    assert routing.selected("a") == "profile"
+
+
+def test_browser_selection_blocks_pending_and_direction_is_per_session(browser_routes, monkeypatch):
+    routing, _ = browser_routes
+    pending(auth.access())
+    with pytest.raises(auth.Blocked):
+        routing.update("a", "", "profile", True)
+    monkeypatch.setitem(bt._handoff_owners, "8", "b")
+    with pytest.raises(auth.Blocked):
+        routing.update("b", "", "extension", True)
+
+
+@pytest.mark.asyncio
+async def test_handoff_same_tab_number_does_not_cross_backends(monkeypatch):
+    import asyncio
+
+    keys = [bt.handoff_key(name, 3) for name in ("extension", "profile", "embedded")]
+    events = {k: asyncio.Event() for k in keys}
+    assert len(events) == 3
+    monkeypatch.setattr(bt, "_handoff_events", events)
+    monkeypatch.setattr(bt, "_handoff_owners", dict(zip(keys, ("a", "b", "c"), strict=True)))
+    assert bt.release_handoff("chrome-extension")
+    assert [event.is_set() for event in events.values()] == [True, False, False]
+    assert bt.return_control("b", 3)
+    assert not bt.return_control("c", 3)
+    assert not bt.release_handoff("embedded:3")
+    assert [event.is_set() for event in events.values()] == [True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_pinned_extension_read_never_retries_on_profile(browser_routes, browser):
+    routing, _ = browser_routes
+    routing.update("a", "", "extension", False)
+    auth.access().sessions["a"] = {"extension:chrome1", "profile"}
+    bt.invoke_tool.side_effect = bt.RelayError("Extension connection lost")
+    with pytest.raises(bt.RelayError, match="Extension connection lost"):
+        await bt._dispatch("browser_tabs_context", {}, owner="a")
+    bt._profile_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stop_is_bound_to_session_for_profile_and_extension(browser, monkeypatch):
+    import asyncio
+
+    from ginno_runtime.browser import relay
+
+    state = relay.RelayState()
+    state.ws = SimpleNamespace(send_text=AsyncMock())
+    state._tickets = {
+        mid: SimpleNamespace(session=owner) for mid, owner in [(1, "a"), (2, "b"), (3, "a")]
+    }
+    pending_a, pending_b = (asyncio.get_running_loop().create_future() for _ in range(2))
+    state._pending = {1: pending_a, 2: pending_b}
+    monkeypatch.setattr(relay, "_state", state)
+    a, b = asyncio.Event(), asyncio.Event()
+    monkeypatch.setattr(bt, "_input_signals", {"a": {a}, "b": {b}})
+    stop = next(t for t in bt.build_browser_tools("a") if t.name == "browser_stop")
+    await stop.ainvoke({})
+    await asyncio.sleep(0)
+    assert isinstance(pending_a.exception(), relay.RelayError)
+    assert not pending_b.done() and state._pending == {2: pending_b}
+    assert a.is_set() and not b.is_set()
+    assert state._stop_flags == {3}
+    state.ws.send_text.assert_awaited_once()
+    assert "tools/cancel" in state.ws.send_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_profile_key_loop_cleans_up_even_on_error(monkeypatch):
+    from ginno_runtime.browser import activity
+
+    backend = SimpleNamespace(press_key=AsyncMock(side_effect=bt.CDPError("interrupted")))
+    monkeypatch.setattr(activity, "current_ticket", lambda: SimpleNamespace(session="a"))
+    with pytest.raises(bt.CDPError):
+        await bt._profile_run(
+            backend, "browser_computer", {"tabId": 3, "action": "key", "text": "x"}
+        )
+    assert "a" not in bt._input_signals
+
+
+@pytest.mark.asyncio
+async def test_user_control_scope_only_follows_this_native_tab(sessions, monkeypatch):
+    from ginno_runtime.browser import embedded, routing
+
+    conn = embedded.PaneConnection(None, None)
+    host = embedded.PaneBackend(conn)
+    monkeypatch.setattr(routing, "_embedded", host)
+    monkeypatch.setattr(bt, "load_browser_config", lambda: BrowserConfig(enabled=True))
+    token = "8" * 32
+    host.approved_control = ("a", token, 2, 61)
+    current = dict(id=2, epoch=61, controlEpoch=61, title="Demo", url="https://example.org/page",
+                   continuous=True, controlRequest=token)
+    conn.rpc = AsyncMock(return_value=current)
+    store = auth.access()
+    args = {"tabId": 2}
+    frame = await prepare_browser("a", "browser_read_page", args, "embedded")
+    assert frame.control == (token, 2, 61) and not store.sessions and not store.permanent
+    current.update(epoch=63, url="https://other.example.org/next")
+    with pytest.raises(auth.Blocked, match="CUA_STALE"):
+        await revalidate_browser(frame, "browser_read_page", args)
+    next_frame = await prepare_browser("a", "browser_read_page", args, "embedded")
+    assert next_frame.control == frame.control and next_frame.document != frame.document
+    with pytest.raises(auth.Blocked, match="CUA_AUTH_REQUIRED"):
+        await prepare_browser("b", "browser_read_page", args, "embedded")
+    store.permanent["embedded|https://other.example.org"] = "deny"
+    with pytest.raises(auth.Blocked, match="CUA_DENIED"):
+        await prepare_browser("a", "browser_read_page", args, "embedded")
+    del store.permanent["embedded|https://other.example.org"]
+    with pytest.raises(auth.Blocked, match="CUA_TARGET_UNKNOWN"):
+        await prepare_browser("a", "browser_navigate", {**args, "url":"http://example.org/"}, "embedded")
+    current.update(epoch=65, controlEpoch=65)
+    with pytest.raises(auth.Blocked, match="CUA_AUTH_REQUIRED"):
+        await prepare_browser("a", "browser_read_page", args, "embedded")
+    conn.rpc.side_effect = TimeoutError()
+    with pytest.raises(auth.Blocked, match="BROWSER_UNAVAILABLE"):
+        await prepare_browser("a", "browser_tabs_context", {}, "embedded")
+
+
+@pytest.mark.asyncio
+async def test_preapproved_control_respects_takeover_and_never_replays_timeout(sessions, monkeypatch):
+    from ginno_runtime.browser import embedded, routing
+
+    conn = embedded.PaneConnection(None, None)
+    conn.rpc = AsyncMock(side_effect=TimeoutError())
+    host = embedded.PaneBackend(conn)
+    monkeypatch.setattr(routing, "_embedded", host)
+    monkeypatch.setattr(bt, "load_browser_config", lambda: BrowserConfig(enabled=True))
+    monkeypatch.setattr(server_shared, "_RUNNING_TURNS", {"a": "first", "b": "second"})
+    store = auth.access()
+    store.sessions["a"] = {"embedded"}
+    assert routing.automatic_scope("a") == "connection"
+    assert routing.automatic_scope("b") == "manual"
+    with pytest.raises(auth.Blocked, match="BROWSER_UNAVAILABLE"):
+        await host.acquire_authorized("a", "first", "connection", None)
+    assert conn.rpc.await_count == 1 and not host.approved_control
+    host.remember_turn("a", "first")
+    host.remember_turn("b", "second")
+    with pytest.raises(auth.Blocked, match="USER_ACTIVE"):
+        await host.acquire_authorized("a", "first", "connection", None)
+    assert conn.rpc.await_count == 1
+    server_shared._RUNNING_TURNS["a"] = "third"
+    store.permanent["embedded"] = "deny"
+    assert routing.automatic_scope("a") == "manual"
+    with pytest.raises(auth.Blocked, match="CUA_STALE"):
+        await host.acquire_authorized("a", "third", "connection", None)
+    assert conn.rpc.await_count == 1
+
+
+def test_auto_control_is_local_session_specific_and_revocable(browser_routes, monkeypatch):
+    routing, _ = browser_routes
+    base = "http://127.0.0.1:8787"
+    local = TestClient(server.app, base_url=base, client=("127.0.0.1", 3001))
+    url = "/api/sessions/a/browser-preferences"
+    headers = {"Origin": base, "X-CUA-Session":"a"}
+    settings = {"revision":"", "backend":"auto", "reveal":True, "share_login":True,
+                "background":False, "auto_control":True}
+    assert local.post(url, json=settings).status_code == 403
+    monkeypatch.setitem(server_shared._RUNNING_TURNS, "a", "in progress")
+    assert local.post(url, headers=headers, json=settings).status_code == 409
+    monkeypatch.delitem(server_shared._RUNNING_TURNS, "a")
+    saved = local.post(url, headers=headers, json=settings).json()
+    assert saved["auto_control"] and routing.automatic_scope("a") == "tab"
+    assert not routing.describe("b")["auto_control"]
+    assert not auth.access().view("b")["resources"]
+    assert "auto_control" not in auth._find_meta("a")[0]["browser_preference"]
+    assert local.post(url, headers=headers, json=settings).status_code == 409
+    assert auth.Access(auth.access().path).state("a", "embedded-auto:a") == "allow"
+    settings.update(revision=saved["revision"],auto_control=False)
+    assert not local.post(url, headers=headers, json=settings).json()["auto_control"]
+    assert routing.automatic_scope("a") == "manual"

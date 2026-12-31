@@ -476,7 +476,11 @@ pub(crate) fn spawn_sidecar<M: tauri::Manager<tauri::Wry>>(
     // 壳硬死（崩溃/强退/kill -9）时自请优雅退出——不再作为孤儿占着 8787、
     // 后台命令陪跑（2026-11-04 PID 60637 事故）。prod/dev 两分支都要。
     cmd.env("GINNO_SHELL_PID", std::process::id().to_string());
-    cmd.stdin(Stdio::null());
+    cmd.stdin(Stdio::null())
+        .env_remove("GINNO_EMBEDDED_CHANNEL");
+    #[cfg(all(feature = "embedded-browser", not(debug_assertions)))]
+    crate::embedded::connect(app.app_handle().clone(), &mut cmd)
+        .map_err(|e| format!("browser IPC: {e}"))?;
     // Mods broker endpoint (design §2.1 step 2): socket + token-file env so
     // the runtime's ModChannel connects to the in-shell broker, plus the
     // bundled runner path. Absent entries simply don't get set — the runtime

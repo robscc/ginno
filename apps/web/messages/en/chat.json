@@ -780,6 +780,8 @@
       "remoteTitle": "Remote file (on {peer})\n{path}\nNot available locally; click shows the remote path"
     },
     "browserHandoff": {
+      "returnUnavailable": "Return not confirmed. Wait for the original tab to finish loading before trying again.",
+      "openEmbedded": "Done, return this tab",
       "title": "The browser is now in your hands",
       "body": "After finishing login, CAPTCHA, or payment confirmation, click the button below to hand control back to Ginno to continue the task.",
       "continue": "Taken over, continue",
@@ -1437,7 +1439,37 @@
       "result": "Returned to the model",
       "approvalTool": "Code Mode step"
     },
+    "browserPreferences": {
+      "auto_control": "Automatically control the built-in browser in this chat",
+      "autoScope": "Remember on this device. Allow browsing and actions on HTTPS sites in the active tab. Taking over stops automatic control for the rest of this turn. Denied sites and sensitive checks still apply.",
+      "label": "Browser for this chat",
+      "openPane": "Open built-in browser",
+      "auto": "Automatic",
+      "embedded": "Built-in browser",
+      "extension": "Chrome extension",
+      "profile": "Separate Chrome",
+      "unavailable": "Unavailable",
+      "disconnected": "Disconnected",
+      "unavailableHint": "The selected browser is unavailable. Connect it or choose another one.",
+      "off": "Browser tools are off in Connectors.",
+      "reveal": "Open the browser pane when requested",
+      "background": "Keep controlling the visible page when switching apps",
+      "share_login": "Share this chat’s sign-in state with new tabs",
+      "foreground": "Only the visible tab can be controlled. Switching chats or hiding the pane returns control to you. Sign-in data is cleared when you quit the app.",
+      "external": "This setting applies only to this chat. Your browser manages sign-ins. Website permissions are separate.",
+      "saved": "Saved for this chat.",
+      "conflict": "Cannot switch yet. Refresh and check for pending actions or permission requests.",
+      "offline": "Could not confirm browser settings. Refresh from this chat.",
+      "loading": "Checking settings…"
+    },
     "browserAccess": {
+      "takeoverTitle": "Let the agent take control of the browser?",
+      "takeoverScope": "Allow browsing, reading, clicking and filling forms on all HTTPS sites in this tab, including after navigation. Take over, switch tabs or hide the pane to stop.",
+      "allowTakeover": "Allow control",
+      "noTakeover": "Decline and stop",
+      "takingOver": "Connecting…",
+      "takeoverFailed": "The tab is loading or has changed. Check the browser and try again.",
+      "desktopOnly": "Respond in the Ginno desktop app with a built-in browser.",
       "openLocal": "Open a local chat to manage access",
       "manageCurrent": "Manage browser access in current chat",
       "title": "Browser access",
@@ -1555,6 +1587,10 @@
       }
     },
     "actionNotice": {
+      "waitControl": "Awaiting handoff",
+      "waitPermission": "Awaiting permission",
+      "pausedControl": "You have control or the browser is out of view. This action did not run.",
+      "pausedPermission": "This action did not run. Browser permission is required.",
       "observe": "Observe · No clicks or typing. Attaching may show a debugging banner.",
       "create": "May interrupt · The extension activates the new tab.",
       "resize": "Visible change · Resizes the browser window.",

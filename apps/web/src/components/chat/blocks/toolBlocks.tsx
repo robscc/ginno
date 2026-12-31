@@ -1,12 +1,14 @@
 "use client";
 
+import { handOverFromChat, hasEmbeddedBrowser, registerBrowserReturn } from "@/lib/embeddedBrowser";
 import { ActionNotice, Impact, SnapshotNotice } from "./ActionNotice";
 import { receipt } from "../actionEvidence";
 import { ConfirmModal } from "@/components/ConfirmModal";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, Copy, Loader2, Sparkles } from "lucide-react";
 import { authorizeShellHandoff, getShellHandoff, transferShellHandoff } from "@/lib/api/tasks";
 import { connectorAction } from "@/lib/runtime";
+import { readBrowserSettings } from "@/lib/browserPreferences";
 import { copyText } from "../copyText";
 import { loadHistoryTool } from "./historyTool";
 import type { HistoryToolDetail } from "@/lib/api/sessions";
@@ -33,28 +35,54 @@ function BrowserHandoffCard({ sessionId, preview }: { sessionId?: string; previe
   const [failed, setFailed] = useState(false);
   const [released, setReleased] = useState(false);
   const [sending, setSending] = useState(false);
+  const browserRevision = useRef("");
+  const transfer = useRef<AbortController | null>(null);
+  const [embedded, setEmbedded] = useState<boolean | undefined>(hasEmbeddedBrowser ? undefined : false);
+  useEffect(() => {
+    if (!sessionId || !hasEmbeddedBrowser) return;
+    let mounted = true;
+    readBrowserSettings(sessionId).then(status => {
+      if (mounted) { browserRevision.current = status.revision; setEmbedded(status.effective === "embedded"); }
+    }).catch(() => { if (mounted) setFailed(true); });
+    return () => { mounted = false; transfer.current?.abort(); };
+  }, [sessionId]);
+  const resume = useCallback(async (event: Event) => {
+    if (!event.isTrusted || !sessionId || !Number.isSafeInteger(tabId) || embedded === undefined
+        || sending || released || transfer.current) return;
+    const abort = new AbortController();
+    transfer.current = abort;
+    setSending(true);
+    setFailed(false);
+    try {
+      if (embedded) {
+        await handOverFromChat(event, sessionId, browserRevision.current, { tabId }, abort.signal);
+        setReleased(true);
+        return;
+      }
+      const reply = await connectorAction("chrome-extension", "browser_return_control", { sessionId, tabId });
+      if (reply.ok === true) setReleased(true);
+      else setFailed(true);
+    } catch { setFailed(true); } finally { transfer.current = null; setSending(false); }
+  }, [embedded, released, sending, sessionId, tabId]);
+  useEffect(() => {
+    if (!embedded || !sessionId || !Number.isSafeInteger(tabId) || released || sending) return;
+    return registerBrowserReturn({ sid: sessionId, tabId, revision: browserRevision.current, resume });
+  }, [embedded, released, resume, sending, sessionId, tabId]);
   const { tc } = useChatT();
   return (
-    <div data-operation-state={released ? undefined : "waiting"} className="my-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-2.5 text-xs">
+    <div data-browser-wait="" data-operation-state={released ? undefined : "waiting"} className="my-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-3 py-2.5 text-xs">
       <div className="font-medium text-txt">{tc("browserHandoff.title")}</div>
       <div className="mt-0.5 text-faint">
         {Number.isSafeInteger(tabId) && <strong>#{tabId} · </strong>}
         {tc("browserHandoff.hint")}
-        {(failed || !sessionId || !Number.isSafeInteger(tabId)) && <p role="alert">{tc("browserHandoff.unconfirmed")}</p>}
+        {(failed || !sessionId || !Number.isSafeInteger(tabId)) && <p role="alert">{tc(embedded ? "browserHandoff.returnUnavailable" : "browserHandoff.unconfirmed")}</p>}
       </div>
       <button
-        disabled={sending || failed || released || !sessionId || !Number.isSafeInteger(tabId)}
-        onClick={async () => {
-          setSending(true);
-          try {
-            const reply = await connectorAction("chrome-extension", "browser_return_control", { sessionId, tabId });
-            if (reply.ok === true) setReleased(true);
-            else setFailed(true);
-          } catch { setFailed(true); } finally { setSending(false); }
-        }}
+        disabled={embedded === undefined || sending || (failed && !embedded) || released || !sessionId || !Number.isSafeInteger(tabId)}
+        onClick={event => void resume(event.nativeEvent)}
         className="mt-2 rounded-lg bg-violet-600 px-3 py-1.5 font-medium text-white hover:bg-violet-500 disabled:opacity-50"
       >
-        {sending ? "…" : released ? tc("browserHandoff.handedBack") : tc("browserHandoff.continue")}
+        {sending ? "…" : released ? tc("browserHandoff.handedBack") : embedded ? tc("browserHandoff.openEmbedded") : tc("browserHandoff.continue")}
       </button>
     </div>
   );
@@ -155,7 +183,12 @@ export const ToolBlock = memo(function ToolBlock({ snapshot, evidence, name, con
     lineCount > LONG_OUTPUT_LINES || charCount > LONG_OUTPUT_CHARS;
   // The latest edit diff is visible by default even when replay gives us a
   // lightweight header. Other deferred outputs stay closed until opened.
-  const expanded = open ?? ((diff ? isLatestTurn : !detail) && !isLong);
+  const proof = receipt(evidence);
+  // A browser pause is a terminal non-dispatch, not an in-flight command.
+  // Only a validated runtime receipt may soften the failure presentation.
+  const browserWait = name.startsWith("browser_") && proof?.code === "REJECTED"
+    && (proof.reason === "USER_ACTIVE" || proof.reason === "CUA_AUTH_REQUIRED");
+  const expanded = open ?? (!browserWait && (diff ? isLatestTurn : !detail) && !isLong);
   useEffect(() => {
     if (!detail || !expanded || pending || !key || value) return;
     let alive = true;
@@ -226,12 +259,11 @@ export const ToolBlock = memo(function ToolBlock({ snapshot, evidence, name, con
   const fail = toolFailed(content, failed);
   const interrupted = !fail && toolInterrupted(content);
   const reason = fail ? shell?.stderr?.trim().split("\n")[0] || content.trim().split("\n")[0] : "";
-  const proof = receipt(evidence);
-  const state = proof && proof.code !== "VERIFIED"
+  const state = browserWait ? "waiting" : proof && proof.code !== "VERIFIED"
     ? proof.code === "REJECTED" || proof.code === "VERIFY_FAILED" ? "failed" : "waiting"
     : fail ? "failed" : interrupted ? "interrupted" : "success";
   return (
-    <ToolRow state={state}>
+    <ToolRow state={state} data-browser-wait={browserWait ? "" : undefined}>
       <ToolRowHeader
         label={label}
         preview={argsPreview}
@@ -240,7 +272,11 @@ export const ToolBlock = memo(function ToolBlock({ snapshot, evidence, name, con
         title={`${name} — ${expanded ? tc("tools.collapse") : tc("tools.expand")}`}
       >
         {interrupted && <span className="shrink-0 text-faint">{tc("process.interrupted")}</span>}
-        {reason && <span className="max-w-[42%] truncate text-red-500" title={reason}>{reason}</span>}
+        {browserWait ? (
+          <span className="shrink-0 font-sans text-muted">
+            {tc(proof.reason === "USER_ACTIVE" ? "actionNotice.waitControl" : "actionNotice.waitPermission")}
+          </span>
+        ) : reason && <span className="max-w-[42%] truncate text-red-500" title={reason}>{reason}</span>}
         {diff && (
           <span className="flex shrink-0 gap-1 font-semibold text-[11px]">
             <span className="text-emerald-600 dark:text-emerald-400">+{diff.added}</span>
@@ -253,11 +289,11 @@ export const ToolBlock = memo(function ToolBlock({ snapshot, evidence, name, con
             {del.backend} · {del.mode} · {del.stop}
           </span>
         )}
-        <span className={toolRowMetaClass}>
+        {(!browserWait || expanded) && <span className={toolRowMetaClass}>
           {tc("tools.stats", { lines: lineCount, chars: charCount })}
-        </span>
+        </span>}
       </ToolRowHeader>
-      <ActionNotice evidence={evidence} />
+      <ActionNotice evidence={evidence} browserWait={browserWait} />
       {expanded && <SnapshotNotice snapshot={snapshot} />}
       {del?.sid && (
         <button

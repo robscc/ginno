@@ -19,11 +19,19 @@ export function Impact({ name, action }: { name: string; action?: unknown }) {
   return text ? <p data-action-impact className="my-1 font-sans text-xs leading-5 text-txt">{text}</p> : null;
 }
 
-export function ActionNotice({ evidence, hasDiagnostic = false }: { evidence: unknown; hasDiagnostic?: boolean }) {
+export function ActionNotice({ evidence, hasDiagnostic = false, browserWait = false }: {
+  evidence: unknown; hasDiagnostic?: boolean; browserWait?: boolean;
+}) {
   const t = useTranslations("chat.actionNotice");
   const result = receipt(evidence);
   if (!result) return null;
   const { code, foreground } = result;
+  if (browserWait && code === "REJECTED") {
+    return <p data-action-evidence={code} data-pause={result.reason}
+      className="px-3 pb-1.5 font-sans text-xs leading-5 text-muted">
+      {t(result.reason === "USER_ACTIVE" ? "pausedControl" : "pausedPermission")}
+    </p>;
+  }
   const text = {
     VERIFIED: t("verified"),
     REJECTED: hasDiagnostic ? t("rejectedShort") : t("rejected"),

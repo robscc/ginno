@@ -35,7 +35,9 @@ def inputs():
         files.extend((WEB / name).rglob("*"))
     for name in ("next", "tailwind", "postcss"):
         files.extend(WEB.glob(f"{name}.config.*"))
-    return digest(ROOT, files)
+    # A plain export and the bundled Chromium host require different tab registries.
+    flags = (os.getenv("NEXT_PUBLIC_GINNO_EMBEDDED_BROWSER", "0"), os.getenv("NEXT_PUBLIC_GINNO_CEF_LAB", "0"))
+    return hashlib.sha256(f"{digest(ROOT, files)}:{flags}".encode()).hexdigest()
 
 
 def build_id():

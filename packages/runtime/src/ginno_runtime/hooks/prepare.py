@@ -261,6 +261,8 @@ def browser_target(frame, *, original_sockets=None):
     return fingerprint(
         (
             frame.grant,
+            frame.route_revision,
+            frame.control,
             tuple(id(ws) for ws in peers if local_ui(ws)),
             frame.tab_id, frame.current, frame.target,
             frame.document,
@@ -299,9 +301,9 @@ async def admission(sid, name, args, cwd):
         return generation
     if name.startswith("browser_"):
         from ..browser.access import prepare_browser
-        from ..tools.browser_tools import relay_state
+        from ..browser.routing import selected
 
-        backend = "extension" if relay_state().connected else "profile"
+        backend = selected(sid)
         frame = await prepare_browser(sid, name, args, backend)
         return label_browser(frame)
     return local_target(Path(cwd), args.get("path", "."), name)

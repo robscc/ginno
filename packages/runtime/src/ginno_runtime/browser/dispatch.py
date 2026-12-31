@@ -3,7 +3,7 @@
 from contextvars import ContextVar
 
 from ..hooks import prepare
-from . import activity, owned_tabs
+from . import activity, owned_tabs, routing
 from .access import BrowserSnapshot, revalidate_browser
 from .relay import RelayRejected
 
@@ -19,19 +19,19 @@ class Guard:
         self.attempt = prepare.current()
 
     def __call__(self):
-        from ..tools import browser_tools as bt
-
         frame = self.frame
         try:
             if self.attempt:
                 self.attempt.check()
                 if self.attempt.sid != frame.grant.session_id:
                     raise ValueError
+            if routing.selected(frame.grant.root) != frame.backend:
+                raise ValueError
             if frame.backend == "extension":
                 frame.before_send()
             else:
-                profile = bt.get_profile_backend()
-                if bt.relay_state().connected or profile.conn is not frame.connection:
+                profile = routing.cdp_backend(frame.backend)
+                if profile.conn is not frame.connection:
                     raise ValueError
                 if frame.tab_id is not None:
                     tab = profile.tabs.get(frame.tab_id)
@@ -86,7 +86,7 @@ def check_profile(method, params=None):
     from .relay import RelayError
 
     guard = active.get()
-    if not guard or guard.frame.backend != "profile":
+    if not guard or guard.frame.backend not in ("profile", "embedded"):
         return
     if method.startswith("Input.") and (params or {}).get("type") in ("mouseReleased", "keyUp"):
         return

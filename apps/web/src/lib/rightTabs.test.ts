@@ -3,7 +3,7 @@
 // ./store 的 RightTab 是 type-only import（构建期擦除，不拉 React 模块图）。
 
 import { describe, expect, it } from "vitest";
-import { Activity, Bell, Brain, Code2, FileBox, Sparkles, Zap } from "lucide-react";
+import { Activity, Bell, Brain, Code2, FileBox, Globe, Sparkles, Zap } from "lucide-react";
 import {
   ALL_RIGHT_TAB_IDS,
   RIGHT_TABS,
@@ -42,6 +42,7 @@ describe("注册表", () => {
       synthesis: Sparkles,
       code: Code2,
       notice: Bell,
+      browser: Globe,
     };
     for (const t of RIGHT_TABS) expect(t.icon).toBe(expected[t.id]);
   });

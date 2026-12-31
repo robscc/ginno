@@ -1,5 +1,7 @@
 "use client";
 
+import { hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
+import { rememberBrowserPane, shouldResumeBrowser } from "@/lib/browserTabs";
 import { TaskReturnSource } from "./taskNavigation";
 import { captureReading, TaskReturn, useTaskReturn } from "./taskReturn";
 import Link from "next/link";
@@ -179,9 +181,22 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
       } catch {
         /* storage unavailable */
       }
-      if (last && g.sessions.some((s) => s.id === last)) g.setActiveSession(last);
+      if (last && g.sessions.some((s) => s.id === last)) {
+        g.setActiveSession(last);
+        if (hasEmbeddedBrowser && g.visibleRightTabs.includes("browser") && shouldResumeBrowser(last)) {
+          g.setRightTab("browser", { manual: true });
+        }
+      }
     }
   }, [g.ready, g.sessions, g.activeSessionId, g]);
+
+  // Remember the selected workspace pane independently from its open/collapsed
+  // preference. Never force a drawer open or unhide a tab on relaunch.
+  useEffect(() => {
+    if (hasEmbeddedBrowser && g.ready && g.activeSessionId && pathname === "/") {
+      rememberBrowserPane(g.activeSessionId, g.rightTab === "browser");
+    }
+  }, [g.activeSessionId, g.ready, g.rightTab, pathname]);
 
   const listedSession = g.sessions.find((s) => s.id === g.activeSessionId);
   const lastViewedSession = useRef<SessionMeta | null>(null);

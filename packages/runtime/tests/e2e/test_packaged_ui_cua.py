@@ -40,6 +40,43 @@ def test_packaged_receipts_and_legacy_output(app):  # noqa: F811
     assert page.locator('[data-action-evidence="TIMEOUT"]').evaluate("el => el.scrollWidth <= el.clientWidth")
 
 
+@pytest.mark.parametrize("app", ["zh-CN", "en"], indirect=True)
+def test_browser_pause_is_not_a_red_failure(app):  # noqa: F811
+    page, port, sid = app
+    messages = [HumanMessage(content="Browser wait UI")]
+    for reason in ("USER_ACTIVE", "CUA_AUTH_REQUIRED", "CUA_DENIED"):
+        name = "browser_read_page"
+        evidence = dict(code="REJECTED", dispatched=False, verified=None, reason=reason)
+        messages.extend([
+            AIMessage(content="", tool_calls=[dict(id=reason, name=name, args={"tabId": 17})]),
+            ToolMessage(content=f"[blocked:{name}] {reason}", tool_call_id=reason, name=name,
+                        artifact={"ginno_action": evidence}, status="error"),
+        ])
+    save_messages(sid, messages)
+    open_session(page, port, sid)
+    for width, light in [(1050, True), (390, False)]:
+        page.set_viewport_size({"width": width, "height": 780})
+        page.evaluate("light => document.documentElement.classList.toggle('light',light)", light)
+        for reason in ("USER_ACTIVE", "CUA_AUTH_REQUIRED"):
+            row = page.locator(f'[data-tool-row]:has([data-pause="{reason}"])')
+            expect(row).to_be_visible()
+            expect(row).to_have_attribute("data-operation-state", "waiting")
+            expect(row).not_to_contain_text("[blocked:")
+            expect(row).not_to_contain_text("✗")
+            assert row.evaluate("""el => {
+                const edge=getComputedStyle(el,'::before');
+                return el.scrollWidth <= el.clientWidth && edge.backgroundImage === 'none'
+                    && !el.matches('[class*="-red-"]') && !el.querySelector('[class*="-red-"]');
+            }""")
+        failed = page.locator('[data-tool-row]:has([data-pause="CUA_DENIED"])')
+        expect(failed).to_have_attribute("data-operation-state", "failed")
+        expect(failed).to_contain_text("✗")
+    pause = page.locator('[data-tool-row]:has([data-pause="USER_ACTIVE"])')
+    pause.locator("[data-reveal-record]").press("Enter")
+    expect(pause).to_contain_text("[blocked:browser_read_page] USER_ACTIVE")
+    expect(pause).to_have_attribute("data-operation-state", "waiting")
+
+
 def test_packaged_session_resource_recovery(app):  # noqa: F811
     page, port, sid = app
     key = dict(kind="browser_tab", generation="a" * 32, resource_id="extension:7")
@@ -225,6 +262,9 @@ def test_packaged_browser_authority_and_handback(browser_script, app):  # noqa: 
     page.evaluate("window.signal('takeover')")
     submit("Check activity handling", "Paused safely")
     expect(page.locator('[data-pause="USER_ACTIVE"]')).to_have_count(1)
+    expect(page.locator('[data-tool-row]:has([data-pause="USER_ACTIVE"])')).to_have_attribute(
+        "data-operation-state", "waiting"
+    )
     assert page.evaluate("window.calls") == ["browser_read_page"]
     submit("Wait for control")
     page.wait_for_function("window.handoff === 17", timeout=15000)
@@ -269,6 +309,9 @@ def test_packaged_browser_authority_and_handback(browser_script, app):  # noqa: 
     open_session(page, port, sid)
     expect(page.get_by_text("Observed again", exact=True)).to_be_visible()
     expect(page.locator('[data-pause="USER_ACTIVE"]')).to_have_count(1)
+    expect(page.locator('[data-tool-row]:has([data-pause="USER_ACTIVE"])')).to_have_attribute(
+        "data-operation-state", "waiting"
+    )
     for fold in page.locator('[data-process-fold] > button').all():
         if fold.get_attribute("aria-expanded") == "false":
             fold.click()

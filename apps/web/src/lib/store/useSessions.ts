@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import { forgetBrowserTabs } from "../browserTabs";
 import { useSessionSync } from "./useSessionSync";
 import { hiddenSessionIds } from "../sessionVisibility";
 import * as api from "../runtime";
@@ -375,7 +376,10 @@ export function useSessions({
     // 可接受的次要损失）。返回结果交调用方落侧栏提示条。
     try {
       const r = await api.deleteSession(id, opts?.cascade).finally(() => finishDelete(doomed));
-      if (r && r.ok !== false) return { ok: true };
+      if (r && r.ok !== false) {
+        forgetBrowserTabs(doomed);
+        return { ok: true };
+      }
       await reloadSessions();
       return { ok: false, references: r?.references };
     } catch {
@@ -410,6 +414,7 @@ export function useSessions({
         return { ok: false, cleared: [] as string[], skipped: [] as api.SubsessionSkip[], keptRunning: 0 };
       }
       const cleared = r.cleared ?? [];
+      forgetBrowserTabs(cleared);
       const skipped = r.skipped ?? [];
       if (skipped.length) await reloadSessions();
       return { ok: true, cleared, skipped, keptRunning: r.kept_running ?? 0 };

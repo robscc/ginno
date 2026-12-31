@@ -1,3 +1,4 @@
+import { hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
 import { useEffect, useRef, useState } from "react";
 import type { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -12,7 +13,7 @@ import { setKeepAwake } from "@/lib/desktop";
 import type { ScheduleRun } from "@/lib/types";
 
 type ShellActivityStore = Pick<ReturnType<typeof useGinno>,
-  "setRightTab" | "setRightPanelOpen" | "openScheduleRun" | "closeScheduleRun" | "ready"
+  "activeSessionId" | "setRightTab" | "setRightPanelOpen" | "openScheduleRun" | "closeScheduleRun" | "ready"
 >;
 
 export function useShellActivity(
@@ -29,8 +30,21 @@ export function useShellActivity(
   // while the window is hidden, so the globals are always registered.
   // Stable setters destructured out of `g` so the effect doesn't re-arm on
   // every provider render; the route is read live inside the handlers.
+  const activeChat = useRef({ sid: g.activeSessionId, pathname });
+  activeChat.current = { sid: g.activeSessionId, pathname };
   const setRightTab = g.setRightTab;
   const setRightPanelOpenForBridge = g.setRightPanelOpen;
+  useEffect(() => {
+    if (!hasEmbeddedBrowser) return;
+    const reveal = (event: Event) => {
+      const sid = (event as CustomEvent<string>).detail;
+      if (!sid || sid !== activeChat.current.sid || activeChat.current.pathname !== "/" || document.hidden) return;
+      setRightTab("browser");
+      setRightPanelOpenForBridge(true);
+    };
+    window.addEventListener("ginno:reveal-browser", reveal);
+    return () => window.removeEventListener("ginno:reveal-browser", reveal);
+  }, [setRightPanelOpenForBridge, setRightTab]);
   // 定时任务完成通知的点击回跳数据：run_finished 事件携带的行与用户点击通知
   // 之间可能相隔数分钟，按 run_id 缓存最近 20 条供回跳查；webview 重载后缓存
   // 为空 → 退回 /scheduled 执行记录页（Notification Center 里的旧通知仍可用）。
@@ -200,7 +214,10 @@ export function useShellActivity(
       ws = openSocket(wsConnectorsUrl());
       ws.onmessage = (ev) => {
         try {
-          const msg = JSON.parse(ev.data) as { type: string; hint?: string };
+          const msg = JSON.parse(ev.data) as { type: string; hint?: string; sessionId?: string };
+          if (msg.type === "browser_reveal" && msg.sessionId) {
+            window.dispatchEvent(new CustomEvent("ginno:reveal-browser", { detail: msg.sessionId }));
+          }
           if (msg.type === "browser_fallback_used" && msg.hint) {
             // 8s 自动消失;dedupeKey 防多帧重弹;一次性提示(sessionStorage 防重复打扰)
             pushNotice("info", `${t("fallbackToast.title")}\n${msg.hint}`, {
