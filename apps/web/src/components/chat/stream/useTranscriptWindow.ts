@@ -279,6 +279,8 @@ export function useTranscriptWindow({
   }
 
   const latest = () => {
+    stickRef.current = true;
+    if (sessionId) saveReadingAnchor(sessionId, { messageId: "", offset: 0, atBottom: true });
     temporaryJump.current = false;
     restoring.current?.abort();
     forwardIntentUntil.current = 0;
@@ -313,8 +315,8 @@ export function useTranscriptWindow({
   saveAnchorRef.current = () => {
     const scroll = scrollRef.current;
     if (!scroll || !sessionId || restoring.current || temporaryJump.current) return;
-    const away = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-    if (stickRef.current && away < 48) {
+    // Follow intent survives reflow before the next ResizeObserver frame.
+    if (stickRef.current && !later) {
       saveReadingAnchor(sessionId, { messageId: "", offset: 0, atBottom: true });
       return;
     }
@@ -462,6 +464,7 @@ export function useTranscriptWindow({
     const onFind = (event: Event) => {
       const { rowKey, scrollEl } = (event as CustomEvent<{ rowKey: string; scrollEl: HTMLElement }>).detail;
       if (scrollEl !== scrollRef.current) return;
+      temporaryJump.current = true;
       restoring.current?.abort();
       cancelMessageJump();
       cancelToolReveal.current?.();

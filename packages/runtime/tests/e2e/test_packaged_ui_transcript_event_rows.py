@@ -1661,6 +1661,40 @@ def test_jump_latest_fills_viewport_before_showing_the_tail(app):
     assert abs(first["offset"] - final_offset) <= 2, (first, final_offset)
 
 
+@pytest.mark.parametrize("mode", ["find", "manual"])
+def test_sidebar_return_follows_latest_after_reading(app, tmp_path, mode):
+    page, port, sid = app
+    save_long_transcript(sid)
+    other = harness._api(port, "POST", "/api/sessions", {
+        "project_slug": "default", "workspace": str(tmp_path), "title": "Another conversation",
+    })["id"]
+    save_messages(other, [HumanMessage(id="other-row", content="Other short message")])
+    open_session(page, port, sid)
+    scroll = page.locator("[data-chat-scroll]")
+    latest = scroll.locator('[data-msg-id="reading-answer-639"]')
+    expect_transcript_bottom(page, latest)
+    if mode == "find":
+        field = find_in_session(page, "Reading request 0070")
+        expect_active_find(page, "Reading request 0070", row="reading-user-70")
+        field.press("Escape")
+        expect(scroll.locator('[data-msg-id="reading-user-70"]')).to_be_in_viewport()
+        assert page.evaluate("id => !JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.messageId", sid)
+    else:
+        scroll.hover()
+        page.mouse.wheel(0, -1100)
+        page.wait_for_function("id => !!JSON.parse(sessionStorage.getItem('ginno.reading.v1:'+id))?.messageId", arg=sid)
+        expect(latest).not_to_be_in_viewport()
+    page.get_by_text("Another conversation", exact=True).first.click()
+    expect(scroll.get_by_text("Other short message", exact=True)).to_be_in_viewport()
+    targets = []
+    page.on("request", lambda req: targets.append(req.url) if "/history?" in req.url and "target=" in req.url else None)
+    page.get_by_text("Transcript event rows", exact=True).first.click()
+    expect_transcript_bottom(page, latest)
+    expect(scroll.locator("[data-find-row]")).to_have_count(80)
+    expect_transcript_bottom(page, latest)
+    assert not targets
+
+
 def test_sidebar_opens_at_latest_after_cold_load_and_return(app, tmp_path):
     page, port, sid = app
     save_long_transcript(sid)

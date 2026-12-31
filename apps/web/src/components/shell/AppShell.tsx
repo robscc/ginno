@@ -3,6 +3,7 @@
 import { hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
 import { rememberBrowserPane, shouldResumeBrowser } from "@/lib/browserTabs";
 import { TaskReturnSource } from "./taskNavigation";
+import { clearReadingAnchor } from "@/lib/sessionReading";
 import { captureReading, TaskReturn, useTaskReturn } from "./taskReturn";
 import Link from "next/link";
 import { Focus, PanelLeft, PanelRight } from "lucide-react";
@@ -566,11 +567,12 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     });
   }, [clearSubsTarget, activeSessionId, clearSubSessions, openSession, t]);
 
-  // PERF-07B: a sidebar switch must not cancel the destination's reading anchor.
-  // Re-selecting the current session and explicit notification jumps still go to the tail.
+  // Clear before mounting: an old anchor could otherwise start a target-page
+  // fetch before the shell delivers focus-latest. Task return has its own path.
   const selectSidebarSession = useCallback((id: string) => {
-    openSession(id, undefined, id !== activeSessionId);
-  }, [activeSessionId, openSession]);
+    clearReadingAnchor(id);
+    openSession(id);
+  }, [openSession]);
   const renderSessionRow = useRenderSessionRow({
     childrenOf, agents, activeSessionId, onWorkspace, selectMode, selected, unreadSessions,
     runningIds, compactingIds, blockedGoalIds, waitingMap, treeCollapsed, editingId, editTitle,
