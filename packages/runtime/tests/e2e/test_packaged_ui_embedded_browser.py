@@ -135,7 +135,13 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
             _wait_health(port)
             with sync_playwright() as pw:
                 browser = pw.chromium.launch(headless=True, chromium_sandbox=True)
-                page = browser.new_page(viewport={"width": 1360, "height": 820}, locale="en-US")
+                # Deliberately disagree with the explicit English setting on one
+                # platform, then switch to automatic in a second local window.
+                system = "zh-CN" if width == 1360 else "en-US"
+                context = browser.new_context(
+                    viewport={"width": 1360, "height": 820}, locale=system
+                )
+                page = context.new_page()
                 page.set_default_timeout(10000)
                 page.route(
                     "**/*", lambda r: r.continue_() if r.request.url.startswith(base) else r.abort()
@@ -205,6 +211,29 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
                 button("Open built-in browser").click()
                 page.wait_for_function("calls.some(c => c.action === 'layout')")
                 expect(page.get_by_role("textbox", name="Enter an HTTPS address")).to_be_visible()
+                assert page.evaluate("calls.find(c => c.action === 'layout').locale") == "en"
+                if accept is False:
+                    mirror = page.context.new_page()
+                    mirror.goto(base + "api/health")
+                    mark = page.evaluate("calls.length")
+                    for setting, effective in [
+                        ("zh-CN", "zh-CN"),
+                        ("en", "en"),
+                        ("auto", "zh-CN" if system == "zh-CN" else "en"),
+                        ("en", "en"),
+                    ]:
+                        before = page.evaluate("calls.length")
+                        mirror.evaluate("v => localStorage.setItem('ginno.language', v)", setting)
+                        page.wait_for_function(
+                            """([index,lang]) =>
+                          document.documentElement.lang===lang &&
+                          calls.slice(index).some(c=>c.action==='layout'&&c.locale===lang)""",
+                            arg=[before, effective],
+                        )
+                    assert page.evaluate(
+                        "i=>calls.slice(i).every(c=>c.action==='layout' && c.tab===1)", mark
+                    )
+                    mirror.close()
                 expect(button("Let agent control")).to_have_count(0)
                 strip = page.locator("[data-browser-strip]")
                 expect(strip).to_be_visible()

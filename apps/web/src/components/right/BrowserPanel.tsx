@@ -4,6 +4,8 @@ import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
 import { ArrowLeft, ArrowRight, Home, Plus, RotateCw, Square, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { locales } from "@/i18n/config";
+import { currentLocale, setLocale } from "@/i18n/provider";
 import { useGinno } from "@/lib/store";
 
 import { BROWSER_CHOICE, readBrowserSettings, type BrowserSettings } from "@/lib/browserPreferences";
@@ -25,7 +27,11 @@ const icon = "ui-action-icon shrink-0 rounded-md text-muted hover:bg-card2 hover
 
 type Indicator = { request?: string; background: boolean; status: string; take: string; accent: number[] };
 function send(session: string, tab: number, action: Op, rect?: number[], url?: string, epoch?: number, indicator?: Indicator, shareLogin = false) {
-  return invoke<Tab>("cef_view", { request: { action, session, tab, rect, url, epoch, indicator, seq: ++sequence, shareLogin } });
+  // Read the effective language at dispatch, including auto and settings-window
+  // changes. Restarting the layout effect would hide the page and revoke control.
+  return invoke<Tab>("cef_view", { request: {
+    action, session, tab, rect, url, epoch, indicator, seq: ++sequence, shareLogin, locale: currentLocale(),
+  } });
 }
 
 function atCapacity() {
@@ -242,6 +248,10 @@ function SessionBrowser({ session, visible, setWidth }: {
         if (!info.home && task.op !== "finish") return;
         if (task.op === "give" && !selected) return;
         if (task.session !== session) { setActiveSession(task.session); return; }
+        if (task.op === "locale" && locales.includes(task.value)) {
+          if (currentLocale() !== task.value) await setLocale(task.value);
+          return;
+        }
         if (task.width) setWidth(task.width);
         if (task.op === "new" && current.tabs.length === 1) {
           const id = ++nextId;

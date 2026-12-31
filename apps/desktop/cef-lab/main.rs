@@ -123,6 +123,9 @@ fn main() {
             main = main.initialization_script(format!(
                 "localStorage.setItem('ginno-last-session', '{initial}')"
             ));
+            if std::env::var_os("LAB_LANGUAGE").is_some() {
+                main = main.initialization_script("localStorage.setItem('ginno.language','zh-CN');");
+            }
             if demo {
                 main=main.initialization_script("window.__GINNO_HANDOFF_DEMO__=true;localStorage.setItem('ginno.language','zh-CN');localStorage.setItem('ginno-right-panel',JSON.stringify({open:true,widths:{browser:460}}));");
             }

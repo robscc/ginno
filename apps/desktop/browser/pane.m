@@ -10,6 +10,7 @@
 #include "include/capi/cef_load_handler_capi.h"
 #include "include/capi/cef_request_context_capi.h"
 #include "include/capi/cef_request_handler_capi.h"
+#include "include/capi/cef_values_capi.h"
 #include "include/cef_api_hash.h"
 #import "include/cef_application_mac.h"
 #import <Cocoa/Cocoa.h>
@@ -80,6 +81,9 @@ static int active = -1;
 static uint32_t lastSeq;
 static NSInteger generation;
 static NSString *startURL;
+// All tabs live in the main WK window. Receive only the two supported locales,
+// never a user-supplied HTTP header or CEF preference name.
+static NSString *webLanguages;
 #ifdef GINNO_CEF_LAB
 static NSString *fixtureOrigin;
 #endif
@@ -245,6 +249,41 @@ static void loadError(cef_load_handler_t *h, cef_browser_t *b, cef_frame_t *f,
   hold(p);
   p->failed = YES;
 }
+// Use Chromium's live preferences on the CEF UI thread. A fixed
+// cs.accept_language_list pins the HTTP header at context creation even when
+// navigator.language subsequently changes. Do not rebuild the login context.
+static BOOL setLanguagePref(cef_preference_manager_t *prefs, NSString *name) {
+  cef_string_t key = {0}, languages = {0}, error = {0};
+  setstr(&key, name);
+  setstr(&languages, webLanguages);
+  BOOL ok = NO;
+  if (prefs->can_set_preference(prefs, &key)) {
+    cef_value_t *value = cef_value_create();
+    if (value && value->set_string(value, &languages)) {
+      // The C API unwraps the supplied value reference when setting the pref.
+      ok = prefs->set_preference(prefs, &key, value, &error);
+    } else if (value) {
+      value->base.release(&value->base);
+    }
+  }
+  cef_string_clear(&error);
+  cef_string_clear(&languages);
+  cef_string_clear(&key);
+  return ok;
+}
+
+static void updateLanguages(Pane *p) {
+  cef_request_context_t *context = p->host->get_request_context(p->host);
+  if (!context)
+    return;
+  BOOL selected = setLanguagePref(&context->base, @"intl.selected_languages");
+  BOOL accepted = setLanguagePref(&context->base, @"intl.accept_languages");
+  if (!selected || !accepted)
+    fprintf(stderr, "browser: language preferences selected=%d accepted=%d\n",
+            selected, accepted);
+  context->base.base.release(&context->base.base);
+}
+
 static void after(cef_life_span_handler_t *h, cef_browser_t *b) {
   Pane *p = OWNER(life, h);
   p->opening = NO;
@@ -252,6 +291,9 @@ static void after(cef_life_span_handler_t *h, cef_browser_t *b) {
   p->view = (__bridge NSView *)p->host->get_window_handle(p->host);
   if (closing || p->closing)
     p->host->close_browser(p->host, 1);
+  else
+    // CEF fires on_after_created before the initial or restored navigation.
+    updateLanguages(p);
 }
 static int detach(cef_life_span_handler_t *h, cef_browser_t *b) {
   Pane *p = OWNER(life, h);
@@ -719,11 +761,20 @@ static NSDictionary *view(WKWebView *wk, NSString *sid, int tid, int op,
 }
 int ginno_cef_view(void *raw, uint32_t seq, int op, int tid, const char *sid,
                    const double *r, const char *url, uint64_t expected,
-                   int share, const char *skin, char *buf, size_t cap) {
+                   int share, int chinese, const char *skin, char *buf, size_t cap) {
   @autoreleasepool {
     if (seq <= lastSeq)
       return -1;
     lastSeq = seq;
+    NSString *languages = chinese ? @"zh-CN,zh,en-US,en" : @"en-US,en";
+    if (![webLanguages isEqual:languages]) {
+      webLanguages = languages;
+      for (int i = 0; i < CAP; ++i) {
+        Pane *p = &pages[i];
+        if (p->host && !p->closing)
+          updateLanguages(p);
+      }
+    }
     NSDictionary *indicator =
         skin ? [NSJSONSerialization
                    JSONObjectWithData:[NSData dataWithBytes:skin

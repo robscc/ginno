@@ -12,6 +12,7 @@ extern "C" {
         url: *const c_char,
         expected: u64,
         share_login: i32,
+        chinese: i32,
         indicator: *const c_char,
         out: *mut c_char,
         cap: usize,
@@ -39,6 +40,14 @@ struct Indicator {
 }
 
 #[derive(serde::Deserialize)]
+enum BrowserLocale {
+    #[serde(rename = "zh-CN")]
+    Chinese,
+    #[serde(rename = "en")]
+    English,
+}
+
+#[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
     action: String,
@@ -50,6 +59,7 @@ pub(crate) struct Request {
     epoch: Option<u64>,
     indicator: Option<Indicator>,
     share_login: bool,
+    locale: Option<BrowserLocale>,
 }
 // Restoring is a creation hint only. Validate it as strictly as a typed
 // navigation before giving it to the native host. No restore on malformed input.
@@ -80,6 +90,7 @@ pub(crate) async fn cef_view(
         epoch,
         indicator,
         share_login,
+        locale,
     } = request;
     let caller = window.url().map_err(|_| "origin")?;
     if window.label() != "main"
@@ -160,6 +171,7 @@ pub(crate) async fn cef_view(
                     url.as_ptr(),
                     epoch.unwrap_or_default(),
                     share_login as i32,
+                    matches!(locale, Some(BrowserLocale::Chinese)) as i32,
                     indicator.as_ref().map_or(std::ptr::null(), |s| s.as_ptr()),
                     bytes.as_mut_ptr(),
                     bytes.len(),
