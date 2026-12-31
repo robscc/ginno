@@ -1,5 +1,17 @@
 {
   "settings": {
+    "recap": {
+      "title": "Session recap",
+      "model": "Recap model",
+      "follow": "Use each session’s chat model",
+      "scope": "Applies to manual and automatic recaps in all sessions. Your chat models stay unchanged.",
+      "destination": "Visible conversation text and any previous summary are sent to the selected connection.",
+      "missing": "The saved recap model is unavailable. Select another option.",
+      "empty": "Add or enable a chat model in Model API first.",
+      "loadError": "Could not load recap settings. Try again.",
+      "saveError": "Could not save. Check the model configuration and retry.",
+      "loading": "Loading recap settings…"
+    },
     "voice": {
       "title": "Voice input",
       "model": "Speech recognition model",

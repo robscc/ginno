@@ -66,7 +66,7 @@ export function useSessionRecap(
             recap: res.recap,
             loaded: true,
             loading: false,
-            error: null,
+            error: manual && !res.ok ? res.outcome : null,
             expanded: manual ? true : prev.expanded,
             dismissedAt: same ? prev.dismissedAt : null,
           };

@@ -2,8 +2,8 @@
 
 The recap summarizes the visible conversation turns (user / assistant text rows,
 never tool bodies or system scaffolding) and suggests 1-3 next actions. It is an
-auxiliary LLM call on the session's own provider/model, like ``title_gen`` and
-the compaction summary: it never runs as part of a turn, never blocks the turn
+auxiliary LLM call using the global recap model or the session model by default.
+It never runs as part of a turn, never blocks the turn
 or the transcript, and is recorded with ``source="recap"`` under the
 non-context usage sources (a recap is not part of the session's context window).
 
@@ -34,6 +34,7 @@ from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from . import providers, settings_store
 from . import usage as usage_mod
 from .models import build_model
 from .session_meta import _find_meta, _session_meta_patch
@@ -291,7 +292,14 @@ async def _generate_locked(session_id: str, trigger: str) -> dict:
         return _result(ok=False, outcome="not_found", recap=None)
     meta, slug = found
     cached = _cached_recap(meta)
-    if not meta.get("provider") or not meta.get("model"):
+    doc = settings_store.load_doc()
+    choice = doc.data.get("recap_model")
+    if doc.corrupt or (choice is not None and not providers.available_recap_model(doc.data, choice)):
+        return _result(ok=False, outcome="model_unavailable", recap=cached)
+    source = choice if choice is not None else meta
+    model_name = str(source.get("model") or "")
+    provider = str(source.get("provider") or "")
+    if not provider or not model_name:
         return _result(ok=False, outcome="model_unavailable", recap=cached)
     if os.environ.get("GINNO_FAKE_LLM"):
         # Deterministic-demo/test seam: never consume scripted models with an
@@ -305,20 +313,23 @@ async def _generate_locked(session_id: str, trigger: str) -> dict:
     if not turns:
         return _result(ok=True, outcome="insufficient_context", recap=cached, cached=bool(cached))
 
-    covered_ids = [str(t) for t in (cached or {}).get("covered_turn_ids") or []]
+    # Keep the prior card for failures, but rebuild from visible turns after a model change.
+    identity = f"{provider}/{model_name}"
+    base = cached or {}
+    if base.get("model") != identity and (choice is not None or base.get("model")):
+        base = {}
+    covered_ids = [str(t) for t in base.get("covered_turn_ids") or []]
     unseen = select_uncovered_turns(turns, covered_ids)
-    if cached and not unseen:
+    if base and not unseen:
         return _result(ok=True, outcome="cached", recap=cached, cached=True)
 
-    previous = str((cached or {}).get("summary") or "")
+    previous = str(base.get("summary") or "")
     entries = budget_turns(unseen, previous=previous)
     if not entries:
         return _result(ok=True, outcome="insufficient_context", recap=cached, cached=bool(cached))
 
-    model_name = str(meta.get("model") or "")
-    provider = str(meta.get("provider") or "")
     content_hash = recap_content_hash(model_name, entries, previous)
-    if trigger == "auto" and cached and cached.get("content_hash") == content_hash:
+    if trigger == "auto" and base.get("content_hash") == content_hash:
         return _result(ok=True, outcome="cached", recap=cached, cached=True)
 
     try:
@@ -368,7 +379,7 @@ async def _generate_locked(session_id: str, trigger: str) -> dict:
         "trigger": trigger,
         "covered_turn_ids": new_covered,
         "last_turn_id": new_covered[-1] if new_covered else "",
-        "model": f"{provider}/{model_name}",
+        "model": identity,
         "content_hash": content_hash,
     }
     try:

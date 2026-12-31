@@ -1681,7 +1681,7 @@
       "retry": "Regenerate recap",
       "entryTitle": "Generate a session recap (/recap)",
       "entryAria": "Generate session recap",
-      "errorModel": "No model is available for this session, so no recap was generated",
+      "errorModel": "Recap model unavailable. Check Models & connections → Session recap.",
       "errorEmpty": "There is not enough conversation to recap yet",
       "errorNetwork": "Network error: could not fetch the recap",
       "errorFailed": "Recap generation failed — try again later",

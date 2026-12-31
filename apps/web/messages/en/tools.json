@@ -34,6 +34,7 @@
       "groupSystem": "System",
       "diagnosticsBadge": "Diagnostics: {n} warnings",
       "items": {
+        "recap": "Session recap",
         "voice": "Voice input",
         "modelApi": "Model API",
         "skills": "Skills",

@@ -1681,7 +1681,7 @@
       "retry": "重新生成回顾",
       "entryTitle": "生成会话回顾（/recap）",
       "entryAria": "生成会话回顾",
-      "errorModel": "当前会话没有可用模型，无法生成回顾",
+      "errorModel": "回顾模型不可用，请检查「模型与连接 → 会话回顾」",
       "errorEmpty": "对话内容还不够生成回顾",
       "errorNetwork": "网络异常，未能获取回顾",
       "errorFailed": "回顾生成失败，可稍后重试",

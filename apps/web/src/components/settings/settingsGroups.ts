@@ -22,6 +22,7 @@ export type SettingsGroupId =
   | "diagnostics";
 
 export type SettingsTabKey =
+  | "recap"
   | "voice"
   | "modelApi"
   | "mcp"
@@ -63,6 +64,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
       { id: "voice", label: "voice" },
       { id: "web", label: "webSearch" },
       { id: "external-agents", label: "externalAgents" },
+      { id: "recap", label: "recap" },
     ],
   },
   {

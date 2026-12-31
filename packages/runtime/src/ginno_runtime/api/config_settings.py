@@ -75,7 +75,14 @@ async def list_tool_label_names() -> dict[str, list[str]]:
 
 
 @with_config(ConfigDict(extra="forbid", strict=True))
+class RecapModel(TypedDict):
+    provider: str
+    model: str
+
+
+@with_config(ConfigDict(extra="forbid", strict=True))
 class GeneralSettingsPatch(TypedDict, total=False):
+    recap_model: RecapModel | None
     language: Literal["auto", "en", "zh-CN"]
     bypass_permissions: bool
     subagent_max_concurrent: Annotated[
@@ -107,9 +114,14 @@ _GENERAL_PREFERENCE_PATHS = {
 def patch_general_settings(body: GeneralSettingsPatch) -> dict | JSONResponse:
     """Apply only the submitted preferences to the latest settings document."""
 
+    class InvalidRecapModel(ValueError):
+        pass
+
     def mutate(settings: dict) -> dict | None:
         changed = False
         for key, value in body.items():
+            if key == "recap_model" and value is not None and not prov_mod.available_recap_model(settings, value):
+                raise InvalidRecapModel
             if key == "tool_label_changes":
                 stored = settings.get("tool_labels")
                 current = stored if isinstance(stored, dict) else {}
@@ -138,6 +150,8 @@ def patch_general_settings(body: GeneralSettingsPatch) -> dict | JSONResponse:
 
     try:
         settings_store.update(mutate)
+    except InvalidRecapModel:
+        return JSONResponse(status_code=422, content={"ok": False, "error": "invalid_recap_model"})
     except settings_store.SettingsCorruptError as e:
         return env_settings_api.corrupt_response(e)
     except settings_store.SettingsWriteError as e:

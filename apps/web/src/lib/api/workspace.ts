@@ -497,6 +497,7 @@ export async function putSettings(data: Record<string, unknown>) {
 export type RestartRecovery = "notify" | "auto" | "off";
 
 export interface GeneralSettingsPatch {
+  recap_model?: { provider: string; model: string } | null;
   language?: LanguageSetting;
   bypass_permissions?: boolean;
   subagent_max_concurrent?: number;

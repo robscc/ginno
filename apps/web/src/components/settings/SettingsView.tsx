@@ -7,6 +7,7 @@ import { SettingsNav } from "./SettingsNav";
 import styles from "./SettingsView.module.css";
 import { SettingsTabs } from "./SettingsTabs";
 import { defaultTab, getGroup, isValidSub } from "./settingsGroups";
+import { RecapSettings } from "./RecapSettings";
 import { VoiceSettings } from "./VoiceSettings";
 import { ModelApiSettings } from "./ModelApiSettings";
 import { SkillsSettings } from "./SkillsSettings";
@@ -52,6 +53,8 @@ function AgentMemoryDeepLink() {
 function TabPanel({ tab, leaveRef }: { tab: string; leaveRef: React.MutableRefObject<LeaveGuard | null> }) {
   const agentParam = tab === "memory" ? readAgentParam(null) : null;
   switch (tab) {
+    case "recap":
+      return <RecapSettings />;
     case "voice":
       return <VoiceSettings />;
     case "model-api":
