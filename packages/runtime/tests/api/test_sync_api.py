@@ -27,14 +27,30 @@ def tailnet(monkeypatch):
     monkeypatch.setattr(api, "locate_session", api.locate_session)  # keep real lookup
 
 
-def test_status_identifies_the_home_and_is_not_listening_by_default(client, isolated_home, tailnet):
+def test_status_identifies_the_home_and_is_not_listening_by_default(client, isolated_home, monkeypatch):
+    from ginno_runtime.api import sync as api
+
+    # /status must never spawn the tailscale probe (CLI control detection and
+    # pairing polling both hit it); a failing probe proves it is not called.
+    def no_probe(*a, **k):
+        raise AssertionError("/api/sync/status must not probe Tailscale")
+
+    monkeypatch.setattr(api, "tailscale_ipv4", no_probe)
     body = client.get("/api/sync/status").json()
     assert body["ok"] and body["listening"] is False and body["ip"] is None
-    assert body["home_tag"] == service.home_tag() and body["tailscale_ip"] == IP
+    assert body["home_tag"] == service.home_tag() and body["tailscale_ip"] is None
     assert body["device"]["name"] and "cert_pem" not in body["device"]
     assert body["peers"] == [] and body["inbox"] == {"pending": 0, "total": 0}
     assert body["auto_start"] is False and body["auto_accept"] is False
     assert client.get("/api/sync/inbox").json()["offers"] == []
+
+
+def test_address_endpoint_probes_tailscale_on_demand(client, isolated_home, tailnet, monkeypatch):
+    from ginno_runtime.api import sync as api
+
+    assert client.get("/api/sync/address").json() == {"ok": True, "tailscale_ip": IP}
+    monkeypatch.setattr(api, "tailscale_ipv4", lambda *a, **k: None)
+    assert client.get("/api/sync/address").json() == {"ok": True, "tailscale_ip": None}
 
 
 def test_export_import_and_follow_across_any_project(client, seeded_session, capsys, tailnet):
@@ -110,6 +126,7 @@ def test_listener_runs_inside_the_runtime_and_the_cli_reaches_it(client, isolate
         assert started["ok"] and started["ip"] == "127.0.0.1", started
         status = client.get("/api/sync/status").json()
         assert status["listening"] is True and status["auto_start"] is True
+        assert status["tailscale_ip"] == "127.0.0.1"  # known from the listener, no probe needed
         assert status["error"] is None
         # A plain CLI in another thread talks to it through the control socket.
         via_cli = service.control("GET", "/control/status")
