@@ -4,11 +4,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { BASE, H } from "@/lib/api/core";
+import { handOverFromChat, hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
+import { BrowserPreferences } from "./BrowserPreferences";
 import { Impact } from "../blocks/ActionNotice";
 
 type Resource = { resource: string; generation: string; session: boolean; decision: "allow" | "deny" | "ask" };
 type Operation = { tool: string; tab_id?: number; action?: string };
-type Card = Operation & { session_id: string; request_id: string; operations?: Operation[]; expired?: boolean;
+type Card = Operation & { takeover?: boolean; revision?: string; session_id: string; request_id: string; operations?: Operation[]; expired?: boolean;
   resources: string[]; missing: string[]; expires_in: number };
 type Access = { wait_id?: string; busy?: boolean; pending: Card[]; resources: Resource[] };
 const button = "min-h-10 rounded-lg border border-line2 bg-card px-3 text-body text-txt hover:bg-hover focus-visible:ring-2 focus-visible:ring-violet disabled:opacity-50";
@@ -45,6 +47,11 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft, waitId, o
   const focus = useRef(false);
   const posting = useRef(false);
   const revision = useRef(0);
+  const [refresh, setRefresh] = useState(0);
+  const [transferring, setTransferring] = useState(false);
+  const [transferFailed, setTransferFailed] = useState(false);
+  const transfer = useRef<AbortController | null>(null);
+  useEffect(() => () => { transfer.current?.abort(); }, [sid, waitId]);
   const request = useCallback(async (method: "list" | "manage" | "decide", body?: Record<string, string>) => {
     if (posting.current) return;
     posting.current = method !== "list";
@@ -59,12 +66,14 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft, waitId, o
       if (!response.ok) throw new Error();
       const next: Access = await response.json();
       if (current !== revision.current) return;
+      if (body?.decision === "takeover" && waitId && next.wait_id === waitId) setTransferFailed(true);
       if (waitId && next.wait_id !== waitId) {
         setView(undefined);
         setOpen(false);
         onResolved(sid, waitId);
-        return;
+        return true;
       }
+      setRefresh(n => n + 1);
       const pending = next.pending.filter(c => c.session_id === sid);
       setView({ ...next, pending });
       if (pending.length) setOpen(true);
@@ -120,6 +129,42 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft, waitId, o
     setOpen(false);
     previous.current?.focus();
   }
+  const takeover = waitId && view?.wait_id === waitId && view.pending.length === 1
+    && view.pending[0].takeover ? view.pending[0] : undefined;
+  if (takeover) {
+    const accept = async (event: React.MouseEvent<HTMLButtonElement>) => {
+      if (!event.isTrusted || transfer.current || busy || waiting || takeover.expired) return;
+      const abort = new AbortController();
+      transfer.current = abort;
+      setTransferring(true);
+      setTransferFailed(false);
+      try {
+        const release = await handOverFromChat(event.nativeEvent, sid, takeover.revision ?? "",
+          { request: takeover.request_id }, abort.signal);
+        if (abort.signal.aborted || !await request("decide", { request_id: takeover.request_id, decision: "takeover" })) release();
+      } catch { setTransferFailed(true); } finally {
+        transfer.current = null;
+        setTransferring(false);
+      }
+    };
+    return <section data-browser-access={sid} data-browser-takeover="" data-operation-state="waiting"
+      aria-labelledby="browser-control-title" aria-busy={busy || transferring}
+      className="mx-auto mb-2 w-full min-w-0 max-w-3xl shrink-0 rounded-xl border border-violet/40 bg-card p-3 text-body leading-5 text-txt">
+      <h3 id="browser-control-title" className="font-semibold">{t("takeoverTitle")}</h3>
+      <p className="mt-1 text-muted">{t("takeoverScope")}</p>
+      {transferFailed && <p role="alert">{t("takeoverFailed")}</p>}
+      {!hasEmbeddedBrowser && <p role="status">{t("desktopOnly")}</p>}
+      {takeover.expired && <p role="status">{t("expired")}</p>}
+      <div className="mt-2 flex flex-wrap gap-2">
+        {takeover.expired ? <button type="button" className={button} disabled={busy || transferring}
+          onClick={() => void request("decide", { request_id: takeover.request_id, decision: "recheck" })}>{t("recheck")}</button>
+        : <button type="button" className={`${button} font-medium text-violet`} disabled={!hasEmbeddedBrowser || busy || waiting || transferring}
+          onClick={accept}>{t(transferring ? "takingOver" : "allowTakeover")}</button>}
+        <button type="button" className={button} disabled={busy || transferring}
+          onClick={() => void request("decide", { request_id: takeover.request_id, decision: "cancel" })}>{t("noTakeover")}</button>
+      </div>
+    </section>;
+  }
   const label = {
     allow: t("alwaysAllow"), deny: t("alwaysDeny"),
     session: t("allowSession"), ask: t("clearRule"),
@@ -144,6 +189,7 @@ export function BrowserAccess({ sid, running, parked, hasDraft, draft, waitId, o
       <button type="button" className={button} disabled={busy} onClick={() => void request("list")}>{t("refresh")}</button>
       {!waitId && <button type="button" className={button} onClick={close}>{t("close")}</button>}
     </div>
+    {!waitId && view && <BrowserPreferences sid={sid} disabled={busy || !!waiting || !!view.pending.length} refresh={refresh} onOpen={close} />}
     <p>{t("scope")} · <code>{sid}</code></p>
     <p>{t("explanation")}</p>
     {waitId && <p role="status">{t("resume")}</p>}

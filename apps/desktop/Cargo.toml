@@ -97,3 +97,10 @@ notify-rust = { version = "4", features = ["preview-macos-un"] }
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+cef-window-lab = []
+embedded-browser = []
+
+[[example]]
+name = "cef-window"
+path = "cef-lab/main.rs"
+required-features = ["cef-window-lab"]

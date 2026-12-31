@@ -65,8 +65,13 @@ CACHE := $(ROOT)/.build-cache
 # 已知故障 #1). FORCE=1 skips the guard.
 # 内层 $(MAKE) -j app-impl：mod-broker / mod-runner / sidecar(web→runtime)
 # 三条独立链并行（guard 先串行通过，保持 fail-fast）。
+# The macOS Apple Silicon release includes the native browser. Other hosts and
+# explicit fallback builds retain the extension / standalone profile backends.
+GINNO_CEF ?= $(if $(filter Darwin-arm64,$(shell uname -s)-$(shell uname -m)),1,0)
+CEF_ARGS := $(if $(filter 1,$(GINNO_CEF)),--features embedded-browser --config target/ginno-cef/bundle.json,)
+
 app: check guard-app-not-running
-	@$(MAKE) -j app-impl
+	@$(MAKE) -j app-impl NEXT_PUBLIC_GINNO_EMBEDDED_BROWSER=$(GINNO_CEF) NEXT_PUBLIC_GINNO_CEF_LAB=0
 	@# Unlock the dedicated codesign keychain (locked after sleep/reboot). It
 	@# holds the self-signed "Ginno Local Code Signing" identity that keeps a
 	@# stable designated requirement across rebuilds, so macOS TCC grants
@@ -86,7 +91,8 @@ app: check guard-app-not-running
 	fi
 	@$(MAKE) tray-frames
 	cd $(ROOT)/apps/desktop && node node_modules/@tauri-apps/cli/tauri.js build \
-	  --config tauri.package.conf.json $(TAURI_ARGS)
+	  --config tauri.package.conf.json $(CEF_ARGS) $(TAURI_ARGS)
+	@if [ "$(GINNO_CEF)" = 1 ]; then python3 scripts/package_browser.py verify "$(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app"; fi
 	@# Regression guard: an only-linker-signed .app makes WKWebView's
 	@# Networking helper reject every request -> the webview white-screens
 	@# while the sidecar looks perfectly healthy. bundle.macOS.signingIdentity
@@ -141,7 +147,11 @@ tray-frames:
 	bash "$$check"
 
 ## app-impl: app 的并行构建段（mod-broker / mod-runner / sidecar / tray-panel-helper 四链并发）
-app-impl: mod-broker mod-runner sidecar tray-panel-helper-bundle
+app-impl: mod-broker mod-runner sidecar tray-panel-helper-bundle $(if $(filter 1,$(GINNO_CEF)),embedded-browser)
+
+.PHONY: embedded-browser
+embedded-browser:
+	@python3 scripts/package_browser.py prepare
 
 ## pnpm-deps: 单次串行的 workspace 安装。mod-runner 与 web 两条链在 -j 下
 ## 并行，各自 `pnpm install` 会同时改根 node_modules 的 .pnpm hoist——

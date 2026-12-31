@@ -780,6 +780,8 @@
       "remoteTitle": "远端文件（位于 {peer}）\n{path}\n本机无法直接打开，点击查看远端路径提示"
     },
     "browserHandoff": {
+      "returnUnavailable": "交回尚未确认。请等原标签加载完成后重试。",
+      "openEmbedded": "已完成，交回当前标签",
       "title": "浏览器现在交到你手上",
       "body": "完成登录、验证码或支付确认后，点击下方按钮把控制权交还给 Ginno 继续任务。",
       "continue": "已接管，继续",
@@ -1437,7 +1439,37 @@
       "result": "返回给模型",
       "approvalTool": "Code Mode 内置步骤"
     },
+    "browserPreferences": {
+      "auto_control": "自动接管本会话的内置浏览器",
+      "autoScope": "在这台设备记住选择。任务需要时自动接管当前标签，允许浏览和操作各 HTTPS 网站。你接管后，本轮不会再自动接管。拒绝规则和敏感确认仍生效。",
+      "label": "本会话浏览器",
+      "openPane": "打开内置浏览器",
+      "auto": "自动",
+      "embedded": "Ginno 内置浏览器",
+      "extension": "Chrome 扩展",
+      "profile": "独立 Chrome",
+      "unavailable": "不可用",
+      "disconnected": "未连接",
+      "unavailableHint": "所选浏览器暂不可用，请连接它或手动更换。",
+      "off": "浏览器工具已在连接器中关闭。",
+      "reveal": "需要操作时自动展开浏览器",
+      "background": "切到其他应用后继续操作当前可见页面",
+      "share_login": "新标签共享本会话登录状态",
+      "foreground": "只操作可见标签。切换会话或收起右栏会交还控制权。退出应用后清除内置浏览器的登录状态。",
+      "external": "仅更改本会话。登录状态由所选浏览器管理，网站权限单独授权。",
+      "saved": "已保存到本会话。",
+      "conflict": "暂时无法切换。请刷新并检查是否有未完成的任务、接管或授权。",
+      "offline": "未能确认设置，请在本机会话中刷新。",
+      "loading": "正在核对设置…"
+    },
     "browserAccess": {
+      "takeoverTitle": "是否允许智能体接管浏览器？",
+      "takeoverScope": "允许后，当前标签内所有 HTTPS 网站的浏览、读取、点击和填表将自动同意，跳转后继续。你可随时接管，切换标签或收起面板即停止。",
+      "allowTakeover": "允许接管",
+      "noTakeover": "不接管并停止",
+      "takingOver": "正在接管…",
+      "takeoverFailed": "当前标签尚未就绪或已变化，请检查浏览器加载状态后重试。",
+      "desktopOnly": "请在支持内置浏览器的 Ginno 桌面应用中处理。",
       "openLocal": "打开本机会话管理授权",
       "manageCurrent": "在当前会话管理浏览器授权",
       "title": "浏览器授权",
@@ -1555,6 +1587,10 @@
       }
     },
     "actionNotice": {
+      "waitControl": "等待交回",
+      "waitPermission": "等待授权",
+      "pausedControl": "浏览器由你操作或暂不可见，本次操作未执行。",
+      "pausedPermission": "本次操作未执行，需要浏览器授权。",
       "observe": "观察 · 不发送点击或输入，连接浏览器时可能出现调试提示。",
       "create": "可能切换前台 · 扩展会激活新标签。",
       "resize": "影响窗口 · 会调整浏览器窗口大小。",

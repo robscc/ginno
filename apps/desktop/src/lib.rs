@@ -41,6 +41,8 @@
 mod autostart;
 mod badge;
 mod dingdocs;
+#[cfg(feature = "embedded-browser")]
+mod embedded;
 
 /// 前端把「主题偏好 + 系统是否浅色」上报给壳，供菜单栏 Rune 面板（rune_panel，
 /// 独立 helper 进程）选皮肤。必须两项都传：像素皮肤恒为浅色底，但偏好要原样到达，
@@ -104,6 +106,13 @@ use crate::sidecar::{
 };
 use crate::tray::install_tray;
 
+fn finish_quit(app: tauri::AppHandle) {
+    #[cfg(feature = "embedded-browser")]
+    embedded::drain(app);
+    #[cfg(not(feature = "embedded-browser"))]
+    app.exit(0);
+}
+
 pub fn run() {
     // Set while a real quit is in flight (⌘Q / menu / ExitRequested) so the
     // CloseRequested handler below destroys the window instead of hiding it.
@@ -163,6 +172,8 @@ pub fn run() {
             None,
         ))
         .invoke_handler(tauri::generate_handler![
+            #[cfg(feature = "embedded-browser")]
+            embedded::cef_view,
             dingdocs::dingdocs_view,
             autostart::ginno_autostart_is_enabled,
             autostart::ginno_autostart_set,
@@ -333,6 +344,14 @@ pub fn run() {
                     }
                 }
             }
+        })
+        .on_page_load(|webview, payload| {
+            #[cfg(feature = "embedded-browser")]
+            if webview.label() == "main" && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                let _ = webview.run_on_main_thread(embedded::reset);
+            }
+            #[cfg(not(feature = "embedded-browser"))]
+            let _ = (webview, payload);
         })
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -610,6 +629,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Ginno desktop shell");
 
+    #[cfg(feature = "embedded-browser")]
+    if !embedded::initialize() {
+        shell_log(app.handle(), "native browser initialization failed");
+    }
     app.run(move |app_handle, event| {
         match event {
             // A real quit (⌘Q / menu / programmatic exit) is starting — gate
@@ -626,7 +649,11 @@ pub fn run() {
                     ),
                 );
                 if quitting.load(Ordering::SeqCst) {
-                    // 已确认的退出:窗口销毁引发的后续 ExitRequested 直接放行。
+                    // A second ⌘Q must not destroy WK while CEF still owns child views.
+                    #[cfg(feature = "embedded-browser")]
+                    if embedded::draining() {
+                        api.prevent_exit();
+                    }
                     return;
                 }
                 if !quit_checking.swap(true, Ordering::SeqCst) {
@@ -648,7 +675,7 @@ pub fn run() {
                                     }
                                     quit_checking_cb.store(false, Ordering::SeqCst);
                                     if confirmed {
-                                        app.exit(0);
+                                        finish_quit(app.clone());
                                     }
                                 },
                             )
@@ -657,7 +684,7 @@ pub fn run() {
                             shell_log(&app, "quit gate: check panicked — allowing exit");
                             quitting.store(true, Ordering::SeqCst);
                             quit_checking.store(false, Ordering::SeqCst);
-                            app.exit(0);
+                            finish_quit(app);
                         }
                     });
                 }
@@ -724,6 +751,8 @@ pub fn run() {
                 if let Some(state) = app_handle.try_state::<RuntimeProcess>() {
                     shell_log(app_handle, &state.shutdown());
                 }
+                #[cfg(feature = "embedded-browser")]
+                embedded::shutdown();
                 // Rune 托盘面板 helper 是本进程的子进程，wire 上没有 quit：
                 // 退出时由壳 SIGKILL 回收（否则成为孤儿常驻）。
                 #[cfg(target_os = "macos")]

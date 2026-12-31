@@ -138,7 +138,12 @@ async def lifespan(app: FastAPI):
     shell watch / lastwords recover）经 :class:`startup_tasks.LifespanHandles`
     跨两阶段传递。
     """
-    with _claim_runtime_home():
+    from contextlib import AsyncExitStack
+    from .browser.embedded import desktop_browser
+
+    async with AsyncExitStack() as stack:
+        stack.enter_context(_claim_runtime_home())
+        await stack.enter_async_context(desktop_browser())
         handles = startup_tasks.LifespanHandles()
         await startup_tasks.execute_phase(
             startup_tasks.STARTUP_TASKS, startup_tasks.PHASE_STARTUP, handles

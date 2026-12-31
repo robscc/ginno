@@ -141,6 +141,7 @@ async def _request(params: dict, timeout: float) -> dict:
     finally:
         _state._checks.pop(mid, None)
         _state._tickets.pop(mid, None)
+        _state._stop_flags.discard(mid)
         if fut.cancelled() and _state._pending.pop(mid, None) is fut:
             asyncio.create_task(_cancel_on_extension(ws, mid))
 
@@ -175,6 +176,21 @@ async def interrupt_tab(tab_id: int) -> None:
             pass
 
 
+def stop_session(sid: str) -> None:
+    """Cancel just this chat's tickets, including work still in the FIFO."""
+    ws = _state.ws
+    for mid, ticket in tuple(_state._tickets.items()):
+        if ticket.session != sid:
+            continue
+        future = _state._pending.pop(mid, None)
+        if future is None:
+            _state._stop_flags.add(mid)
+        elif not future.done():
+            future.set_exception(RelayError("Stopped. Inspect the page; do not replay."))
+            if ws is not None:
+                asyncio.create_task(_cancel_on_extension(ws, mid))
+
+
 def request_stop() -> None:
     """页内 Stop 按钮 / 前端停止:中断当前正在执行的扩展调用。"""
     _state._stop_flags.update(_state._pending.keys())
@@ -206,7 +222,9 @@ def _report_status(detail: str = "", status: str | None = None) -> None:
 async def _queue_worker() -> None:
     while True:
         ws, mid, params, fut = await _state._queue.get()
-        ticket = _state._tickets.pop(mid, None)
+        ticket = _state._tickets.get(mid)
+        if mid in _state._stop_flags and not fut.done():
+            fut.set_exception(RelayRejected("Stopped before dispatch"))
         if fut.done():
             continue
         if _state.ws is not ws:

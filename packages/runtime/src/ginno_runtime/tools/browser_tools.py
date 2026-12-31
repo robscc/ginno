@@ -1,8 +1,8 @@
 """Browser tools (browser-companion-extension-design.md §4).
 
-16 tools behind one dispatch gateway: when the companion extension is
-connected (扩展轨) calls go through the relay; otherwise the dedicated-profile
-Chrome backend (B 轨) serves them per ``fallback_profile_mode``. Tool schemas
+The gateway binds the browser choice to the calling session. Auto prefers an
+installed embedded host, otherwise uses the extension and falls back to the
+dedicated Chrome profile per ``fallback_profile_mode``. Tool schemas
 embed their own usage guidance (设计 §4 — guidance lives in the schema, not
 the system prompt).
 
@@ -24,7 +24,7 @@ from langchain_core.tools import tool
 
 from ..browser.dispatch import active, guarded
 from ..browser.access import authorize, origin
-from ..browser import activity, owned_tabs
+from ..browser import activity, owned_tabs, routing
 from ..browser.cdp import CDPError
 from ..browser.config import load_browser_config
 from ..browser.executor import get_profile_backend, single_run_js
@@ -47,8 +47,9 @@ _COMPUTER_ACTIONS = (
     "key", "wait",
 )
 
-# module-level stop flag (browser_stop sets it; long loops check it)
-_stop_requested = False
+# One signal per in-flight CDP action. A stop in one chat must never poison
+# future calls or interrupt a different session using the same backend.
+_input_signals: dict[str, set[asyncio.Event]] = {}
 
 # handoff release event (browser_handoff blocks on it; the Connectors UI
 # "已接管/继续" button sets it via api/connectors)
@@ -140,27 +141,26 @@ async def _dispatch(tool_name: str, args: dict, slow: bool = False, *, owner: st
 
 
 async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owner: str | None = None) -> Any:
-    """Gateway: relay if the extension is connected, else the profile backend."""
+    """Use the session selection; only Auto may fall back after a read failure."""
     cfg = load_browser_config()
     reg_state = relay_state()
     tid = args.get("tabId")
     if tool_name not in BROWSER_TOOL_NAMES:
         raise RelayRejected("APP_APPROVAL_UNAVAILABLE")
-    backend_name = "extension" if reg_state.connected else "profile"
+    preference = routing.get(owner)
+    backend_name = preference.resolve(reg_state.connected)
     if tool_name == "browser_tabs_close":
         frame = await authorize(owner, tool_name, args, backend_name)
         owned_tabs.require_owned(owner, f"{backend_name}:{tid}")
         async def close():
             return await owned_tabs.close_owned(owner, f"{backend_name}:{tid}"), DISPATCHED
         return await activity.run(backend_name, owner, tool_name, args, True, partial(guarded, frame, args, close))
-    if reg_state.connected:
+    if backend_name == "extension":
         owned_tabs.check(f"extension:{tid}")
 
         frame = await authorize(owner, tool_name, args, backend_name)
         async def extension():
-            global _stop_requested
             ws = reg_state.ws
-            _stop_requested = False
             command = {**args, "text": single_run_js(args["text"])} if tool_name == "browser_js" else args
             res = await invoke_tool(tool_name, command, slow=slow, before_send=active.get() or frame.before_send)
             if tool_name == "browser_read_page" and args.get("snapshot"):
@@ -192,37 +192,38 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
         except RelayRejected:
             raise
         except RelayError as e:
-            if mutation or not _looks_recoverable(e):
+            if (mutation or preference.backend != "auto" or not _looks_recoverable(e)
+                    or routing.get(owner) != preference):
                 raise
-    # B 轨 fallback
-    if cfg.fallback_profile_mode == "off":
+            backend_name = "profile"
+    if backend_name == "profile" and cfg.fallback_profile_mode == "off":
         raise RelayRejected(_fallback_note(cfg))
     try:
         args.pop("expectedOrigin", None)
         args.pop("expectedRevision", None)
-        frame = await authorize(owner, tool_name, args, "profile")
+        frame = await authorize(owner, tool_name, args, backend_name)
         if tool_name == "browser_navigate" and args.get("url") not in ("back", "forward"):
             _normalize_url((args.get("url") or "").strip())
     except (CDPError, ValueError, OSError) as exc:
         return _err(tool_name, exc), REJECTED.rejection(exc)
-    if cfg.fallback_profile_mode == "ask":
+    if backend_name == "profile" and preference.backend == "auto" and cfg.fallback_profile_mode == "ask":
         # 「提示一次」(设计 §3):首降提示,经事件通道出 toast;工具照常执行
         # —— 不阻塞 agent,用户知情后可在连接器页改 off/auto。
         _emit_event("browser_fallback_used", {
             "tool": tool_name,
             "hint": t(
-                "Extension not installed; used Ginno's built-in browser "
-                "instance (change this in Connectors settings)",
-                "未安装扩展,已使用 Ginno 自带浏览器实例(可在 连接器 设置更改)"),
+                "Extension unavailable. Using the separate Chrome profile "
+                "(change this in Connectors settings).",
+                "扩展不可用，已使用独立 Chrome（可在连接器设置中更改）。"),
         })
-    owned_tabs.check(f"profile:{tid}")
-    backend = get_profile_backend()
+    owned_tabs.check(f"{backend_name}:{tid}")
+    backend = routing.cdp_backend(backend_name)
     backend.cfg = cfg
     try:
         if not mutation and tid is not None and hasattr(backend, "ensure_running"):
             await backend.ensure_running()
         run = partial(_profile_run, backend, tool_name, args)
-        out = await activity.run("profile", owner, tool_name, args, mutation,
+        out = await activity.run(backend_name, owner, tool_name, args, mutation,
                                  partial(guarded, frame, args, run) if mutation else run)
         if tool_name == "browser_tabs_create":
             owned_tabs.created(owner, out, profile=backend)
@@ -230,9 +231,11 @@ async def _route(tool_name: str, args: dict, slow: bool, *, mutation: bool, owne
         raise
     except Exception:
         # 状态上抛给连接器卡片,但异常继续走 never-raise 之外的真实路径
-        _report_profile("error", t("B-track execution failed", "B 轨执行失败"))
+        if backend_name == "profile":
+            _report_profile("error", t("B-track execution failed", "B 轨执行失败"))
         raise
-    _report_profile("connected", t("Running", "运行中"))
+    if backend_name == "profile":
+        _report_profile("connected", t("Running", "运行中"))
     if not mutation or isinstance(out, tuple):
         return out
     return out, DISPATCHED
@@ -278,7 +281,6 @@ def _looks_recoverable(e: RelayError) -> bool:
 
 async def _profile_run(b, name: str, a: dict) -> Any:
     """Map a tool invocation onto the ProfileBackend (B 轨)."""
-    global _stop_requested
     tid = a.get("tabId") or 0
     if name == "browser_computer":
         action = a.get("action", "")
@@ -306,19 +308,27 @@ async def _profile_run(b, name: str, a: dict) -> Any:
             s, e = a.get("start_coordinate") or [], a.get("coordinate") or []
             await b.drag(tid, s[0], s[1], e[0], e[1], mods)
             return f"Dragged from ({round(s[0])},{round(s[1])}) to ({round(e[0])},{round(e[1])})"
-        if action == "type":
-            r = await b.type_text(tid, a.get("text", ""),
-                                  stop_check=lambda: _stop_requested)
-            if r["typed"] != len(a.get("text", "")):
-                raise CDPError("Typing interrupted")
-            return f"Typed {r['typed']} characters"
-        if action == "key":
-            r = await b.press_key(tid, a.get("text", ""), a.get("repeat", 1),
-                                  stop_check=lambda: _stop_requested)
-            if r["repeat"] != a.get("repeat", 1):
-                raise CDPError("Key sequence interrupted")
-            extra = f" ({r['repeat']}x)" if r["repeat"] > 1 else ""
-            return f"Pressed key: {r['pressed']}" + extra
+        if action in ("type", "key"):
+            ticket = activity.current_ticket()
+            owner = ticket.session if ticket else ""
+            signals = _input_signals.setdefault(owner, set())
+            stop = asyncio.Event()
+            signals.add(stop)
+            try:
+                if action == "type":
+                    r = await b.type_text(tid, a.get("text", ""), stop_check=stop.is_set)
+                    if r["typed"] != len(a.get("text", "")):
+                        raise CDPError("Typing interrupted")
+                    return f"Typed {r['typed']} characters"
+                r = await b.press_key(tid, a.get("text", ""), a.get("repeat", 1), stop_check=stop.is_set)
+                if r["repeat"] != a.get("repeat", 1):
+                    raise CDPError("Key sequence interrupted")
+                extra = f" ({r['repeat']}x)" if r["repeat"] > 1 else ""
+                return f"Pressed key: {r['pressed']}" + extra
+            finally:
+                signals.discard(stop)
+                if not signals:
+                    _input_signals.pop(owner, None)
         if action == "scroll":
             r = await b.scroll(tid, a.get("scroll_direction", "down"),
                                a.get("scroll_amount", 3),
@@ -345,7 +355,7 @@ async def _profile_run(b, name: str, a: dict) -> Any:
 
             async def identity():
                 frame = (await tab.cmd("Page.getFrameTree"))["frameTree"]["frame"]
-                return ("profile", tab.session_id, frame["loaderId"], frame["url"], frame.get("urlFragment"))
+                return (getattr(b, "name", "profile"), tab.session_id, frame["loaderId"], frame["url"], frame.get("urlFragment"))
 
             before = await identity()
         out = await b.read_page(tid, a.get("filter", "all"),
@@ -392,6 +402,13 @@ async def _profile_run(b, name: str, a: dict) -> Any:
                 "discard them, retry with force=true.",
                 "[error] 页面的 beforeunload 处理器拦下了导航(有未保存的更改,"
                 "已按默认策略保留)。确认要丢弃更改请带 force=true 重试。"), MISMATCH
+        if getattr(b, "name", None) == "embedded":
+            if r.get("continuous"):
+                return (f"Navigated to: {r['url']}\nDuration: {r['durationS']}s\n"
+                        "[embedded] The user authorized this tab. Observe the new document before acting.")
+            return (f"Navigated to: {r['url']}\nDuration: {r['durationS']}s\n"
+                    "[embedded] Control returned to the user. Wait for them to give control "
+                    "again before observing the new document.")
         redir = "" if r["url"] == url else f" (redirected from {url})"
         return (f"Navigated to: {r['url']}{redir}\nTitle: {r['title']}\n"
                 f"Duration: {r['durationS']}s")
@@ -463,7 +480,10 @@ async def _profile_run(b, name: str, a: dict) -> Any:
             except ValueError:
                 site = "[restricted]"
             labels.append(f'- tabId={row["tabId"]} {site}')
-        return "[tabs]\n" + "\n".join(labels)
+        listing = "[tabs]\n" + "\n".join(labels)
+        if getattr(b, "name", None) == "embedded":
+            return listing + "\n[embedded] Use this tab for HTTPS. The user manages tabs in the toolbar."
+        return listing
     if name == "browser_tabs_create":
         r = await b.new_tab(a.get("url") or "about:blank")
         return f'Created tab tabId={r["tabId"]}'
@@ -814,9 +834,9 @@ def build_browser_tools(session_id: str | None = None,
     @_action_tool
     async def browser_tabs_context() -> str:
         """List the browser tabs Ginno can drive, with tabId and origin.
-        Call this FIRST in any browser task — existing tabs may
-        belong to other sessions; for a new conversation prefer
-        browser_tabs_create for a fresh tab."""
+        Call this first. With [embedded], use only the visible tab the user
+        gave you. The user manages tabs. Follow the navigation receipt for control status.
+        With external browsers, prefer a new tab for a new conversation."""
         try:
             return await dispatch("browser_tabs_context", {})
         except (CDPError, RelayError) as e:
@@ -827,7 +847,7 @@ def build_browser_tools(session_id: str | None = None,
     @_action_tool
     async def browser_tabs_create(url: str | None = None) -> str:
         """Open a new empty tab (or navigate it to `url`) in Ginno's browser
-        tab group and return its tabId."""
+        tab group and return its tabId. External browsers only."""
         try:
             return await dispatch(
                 "browser_tabs_create",
@@ -850,13 +870,22 @@ def build_browser_tools(session_id: str | None = None,
         takeover card; this call WAITS (up to 5 min) until the user releases
         it. Use when a page asks for credentials/OTP or a sensitive
         confirmation — never type passwords yourself."""
-        if str(tabId) in _handoff_events:
-            return _err("browser_handoff", RelayError("Takeover already pending"))
         try:
-            backend_name = "extension" if relay_state().connected else "profile"
+            backend_name = routing.selected(session_id)
+            key = handoff_key(backend_name, tabId)
+            if key in _handoff_events:
+                raise RelayRejected("Takeover already pending")
             args = {"tabId": tabId}
             frame = await authorize(session_id, "browser_handoff", args, backend_name)
+            wait_for_return = None
             async def transfer():
+                nonlocal wait_for_return
+                if backend_name in ("profile", "embedded"):
+                    transfer_view = getattr(routing.cdp_backend(backend_name), "handoff_foreground", None)
+                    if transfer_view:
+                        handler = await transfer_view()
+                        if backend_name == "embedded":
+                            wait_for_return = handler
                 owned_tabs.handoff(session_id, f"{backend_name}:{tabId}")
             await guarded(frame, args, transfer)
         except RelayError as e:
@@ -865,7 +894,6 @@ def build_browser_tools(session_id: str | None = None,
             return _err("browser_handoff", e)
         track = activity.tracks[backend_name]
         ticket = track.handoff(session_id or "", tabId, True)
-        key = str(tabId)
         ev = asyncio.Event()
         _handoff_events[key] = ev
         _handoff_owners[key] = session_id
@@ -874,7 +902,11 @@ def build_browser_tools(session_id: str | None = None,
             if backend_name == "extension":
                 from ..browser.relay import interrupt_tab
                 await interrupt_tab(tabId)
-            await asyncio.wait_for(ev.wait(), timeout=300)
+            if backend_name == "embedded":
+                if not wait_for_return or not await asyncio.wait_for(wait_for_return(ev), timeout=300):
+                    return "[error] WINDOW_CHANGED: browser handoff no longer matches this tab", UNKNOWN
+            else:
+                await asyncio.wait_for(ev.wait(), timeout=300)
             if ticket.generation != track.generation:
                 return "[error] WINDOW_CHANGED: request a new handoff", UNKNOWN
             track.handoff(session_id or "", tabId, False)
@@ -899,13 +931,12 @@ def build_browser_tools(session_id: str | None = None,
         """Request the in-flight browser action to stop (interrupts typing /
         key-repeat loops at the next character). The user's Stop button does
         the same; call this when the model itself notices a wrong action."""
-        global _stop_requested
-        _stop_requested = True
-        try:
-            from ..browser.relay import request_stop
-            request_stop()
-        except Exception:  # noqa: BLE001
-            pass
+        from ..browser.relay import stop_session
+
+        if session_id:
+            for signal in _input_signals.get(session_id, ()):
+                signal.set()
+            stop_session(session_id)
         return t("Stop requested for the in-flight browser action.",
                  "已请求停止当前浏览器动作。"), DISPATCHED
 
@@ -918,22 +949,34 @@ def build_browser_tools(session_id: str | None = None,
     ]
 
 
+def handoff_key(backend: str, tab_id: int) -> str:
+    # Keep the deployed extension's numeric IDs. A tab in another process can
+    # have the same ID and must never resolve this future.
+    return str(tab_id) if backend == "extension" else f"{backend}:{tab_id}"
+
+
 def return_control(owner: str, tab_id: int) -> bool:
-    if not owner or type(tab_id) is not int or _handoff_owners.get(str(tab_id)) != owner:
+    if not owner or type(tab_id) is not int:
         return False
-    return release_handoff(tab_id)
+    for backend in ("extension", "profile"):
+        key = handoff_key(backend, tab_id)
+        if _handoff_owners.get(key) == owner:
+            return release_handoff(key)
+    return False
 
 
 def release_handoff(tab_id: int | str | None = None) -> bool:
     """Release one pending handoff, or ALL when no tabId given (the chat card
     doesn't carry the id — a single pending takeover at a time is the norm)."""
     if tab_id is None or str(tab_id) == "chrome-extension":
-        keys = list(_handoff_events.keys())
+        keys = [k for k in _handoff_events if k.isdecimal()]
         if not keys:
             return False
         for k in keys:
             _handoff_events[k].set()
         return True
+    if str(tab_id).startswith("embedded:"):
+        return False  # Only the native confirmation for the original page may resume it.
     ev = _handoff_events.get(str(tab_id))
     if ev:
         ev.set()

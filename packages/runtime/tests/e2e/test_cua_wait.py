@@ -182,3 +182,165 @@ def test_browser_wait(client, create_session, monkeypatch, isolated_home, scenar
         assert invoke.await_count == (0 if scenario == "revoke" else 1), rest
         assert decide().status_code == 409
         assert not server_shared._PENDING_KIND.get(sid)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "allow",
+        "cancel",
+        "forged",
+        "wrong-tab",
+        "manual",
+        "deny",
+        "connection",
+        "auto",
+        "existing",
+        "legacy-int",
+    ],
+)
+def test_embedded_control_question(client, create_session, monkeypatch, isolated_home, scenario):
+    """No browser command or setting can confirm a parked request on its own."""
+    from ginno_runtime.browser import embedded, routing
+    from ginno_runtime.browser.cdp import CDPError
+
+    settings = isolated_home / "settings.json"
+    data = jsonx.loads(settings.read_text())
+    data.update(
+        bypass_permissions=False,
+        browser={"enabled": True, "fallback_profile_mode": "off"},
+        permissions={"allow": ["use_skill", "browser_tabs_context"], "ask": [], "deny": []},
+    )
+    settings.write_text(jsonx.dumps(data))
+    sid = create_session(
+        [
+            script(tool_calls=[script_tool_call("use_skill", {"name": "browser"}, "skill")]),
+            script(tool_calls=[script_tool_call("browser_tabs_context", {}, "tabs")]),
+            script(text="done"),
+        ]
+    )
+    conn = embedded.PaneConnection(None, None)
+    conn.rpc = AsyncMock(side_effect=CDPError("control changed"))
+    host = embedded.PaneBackend(conn)
+    host.tabs_context = AsyncMock(wraps=host.tabs_context)
+    monkeypatch.setattr(routing, "_embedded", host)
+    monkeypatch.setattr(cua_wait, "waiting", {})
+    base = "http://127.0.0.1:8787"
+    local = TestClient(
+        server.app,
+        base_url=base,
+        client=("127.0.0.1", 3001),
+        headers={"Host": "127.0.0.1:8787", "Origin": base, "X-Cua-Session": sid},
+    )
+    local.portal = client.portal
+    url = f"/api/sessions/{sid}/cua-access/"
+    with WSConversation(local, sid) as conv:
+        automatic = scenario in ("auto", "existing")
+        if automatic:
+            if scenario == "existing":
+                cua_access.access().sessions[sid] = {"embedded"}
+            else:
+                res = local.post(
+                    f"/api/sessions/{sid}/browser-preferences",
+                    json={
+                        "revision": "",
+                        "reveal": True,
+                        "backend": "auto",
+                        "share_login": True,
+                        "background": False,
+                        "auto_control": True,
+                    },
+                )
+                assert res.status_code == 200 and res.json()["auto_control"]
+            attempts = []
+            tab = {}
+
+            async def peer(key, **kw):
+                assert key == sid
+                if "acquire" in kw:
+                    attempts.append(kw)
+                    if len(attempts) == 1:
+                        return "opening"
+                    tab.update(
+                        id=2,
+                        epoch=14,
+                        title="Synthetic",
+                        url="https://example.org/",
+                        continuous=True,
+                        controlRequest=kw["acquire"]["request"],
+                        controlEpoch=14,
+                    )
+                    return "acquired"
+                if not tab:
+                    raise CDPError("no tab yet")
+                return tab
+
+            conn.rpc.side_effect = peer
+        conv.invoke("Which browser tab?")
+        events = conv.recv_until("permission.request", "error", "message.end")
+        if automatic:
+            assert events[-1]["event"] == "message.end" and not cua_wait.parked(sid), events
+            assert host.tabs_context.await_count == 1 and len(attempts) == 2, events
+            assert bool(host.approved_control) == (scenario == "auto")
+            assert not local.post(url + "list").json()["pending"]
+            return
+        assert events[-1].get("cuaWaitId"), [
+            (e["event"], e.get("name"), e.get("content")) for e in events
+        ]
+        view = local.post(url + "list").json()
+        (card,) = view["pending"]
+        assert card["takeover"] and not card["missing"] and not host.tabs_context.called
+        assert not host.approved_control
+        rid = card["request_id"]
+        body = {"decision": "takeover", "request_id": rid}
+        assert local.post(url + "decide", json=dict(body, decision="allow")).status_code == 409
+        assert not host.approved_control and cua_wait.parked(sid)
+        if scenario == "cancel":
+            body["decision"] = "cancel"
+        elif scenario == "connection":
+            monkeypatch.setattr(
+                routing, "_embedded", embedded.PaneBackend(embedded.PaneConnection(None, None))
+            )
+        if scenario != "forged":
+            conn.rpc.side_effect = None
+            conn.rpc.return_value = dict(
+                id=2,
+                epoch=17,
+                title="Test",
+                url="https://example.org/private",
+                # Legacy Objective-C boxed a logical AND as 1, never as JSON true.
+                continuous=1 if scenario == "legacy-int" else scenario != "manual",
+                controlRequest="e" * 32 if scenario == "wrong-tab" else rid,
+                controlEpoch=17,
+            )
+        if scenario == "deny":
+            cua_access.access().permanent["embedded"] = "deny"
+        response = local.post(url + "decide", json=body)
+        if scenario == "forged":
+            # Missing native evidence cannot grant access or silently stop a pending turn.
+            assert response.status_code == 200 and cua_wait.parked(sid)
+            fresh = response.json()["pending"][0]["request_id"]
+            assert fresh != rid and not host.approved_control and not host.tabs_context.called
+            assert local.post(url + "decide", json=body).status_code == 409
+            assert (
+                local.post(
+                    url + "decide", json={"decision": "cancel", "request_id": fresh}
+                ).status_code
+                == 200
+            )
+            assert conv.recv_until("turn.stopped", "error")[-1]["event"] == "turn.stopped"
+            return
+        assert response.status_code == (200 if scenario in ("allow", "cancel") else 409), (
+            response.text
+        )
+        if scenario == "allow":
+            rest = conv.recv_until("message.end", "error")
+            assert rest[-1]["event"] == "message.end", rest
+            assert host.tabs_context.await_count == 1, rest
+            assert host.approved_control == (sid, rid, 2, 17)
+        else:
+            assert conv.recv_until("turn.stopped", "error")[-1]["event"] == "turn.stopped"
+            assert host.approved_control is None and not host.tabs_context.called
+        assert not cua_access.access().sessions
+        assert "embedded" not in cua_access.access().permanent or scenario == "deny"
+        assert local.post(url + "decide", json=body).status_code == 409

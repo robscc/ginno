@@ -23,6 +23,29 @@ fn main() {
             .flag("-fblocks")
             .compile("ginno_dingdocs");
     }
+    if std::env::var_os("CARGO_FEATURE_EMBEDDED_BROWSER").is_some() {
+        assert_eq!(std::env::var("TARGET").unwrap(), "aarch64-apple-darwin");
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/ginno-cef");
+        let sdk = dir.join(
+            std::fs::read_to_string(dir.join("sdk-path"))
+                .expect("run make embedded-browser before building the native host"),
+        );
+        println!("cargo:rerun-if-changed=target/ginno-cef/sdk-path");
+        println!("cargo:rerun-if-changed=browser");
+        cc::Build::new()
+            .files(["browser/pane.m", "browser/ControlOverlay.m"])
+            .include(&sdk)
+            .flag("-Wno-unused-parameter")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("ginno_cef");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
+        println!(
+            "cargo:rustc-link-search=framework={}",
+            sdk.join("Release").display()
+        );
+        println!("cargo:rustc-link-lib=framework=Chromium Embedded Framework");
+    }
     tauri_build::build()
 }
 

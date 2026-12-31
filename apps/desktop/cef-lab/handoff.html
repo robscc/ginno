@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Postcard-__DOC__-blank</title>
+<style>
+:root{color-scheme:light dark;--paper:#fff;--ink:#211f32;--muted:#615c70;--purple:#6541bd;--line:#ded9eb;--soft:#f1edff;--ok:#087456}
+@media(prefers-color-scheme:dark){:root{--paper:#1b1925;--ink:#f5f3ff;--muted:#c1bdce;--purple:#c5acff;--line:#474058;--soft:#30264c;--ok:#78dfbd}}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:14px/1.55 -apple-system,"PingFang SC",sans-serif}main{margin:auto;max-width:500px;padding:clamp(12px,4vw,22px)}
+header{display:flex;align-items:center;justify-content:space-between;gap:8px;color:var(--muted);font-size:12px}header b{color:var(--purple);font-weight:600}
+h1{font-size:21px;line-height:1.4;margin:10px 0 5px}p{margin:0}#hint{min-height:44px;color:var(--muted)}.card{margin:13px 0 12px;border:1px solid var(--line);border-radius:12px;overflow:hidden;box-shadow:0 4px 12px #3226540b}
+.art{position:relative;background:#eddbca}.art svg{display:block;width:100%;height:clamp(96px,28vh,165px)}
+#stamp{position:absolute;right:13px;top:14px;padding:6px 7px;color:#8b4028;background:#ffeed5;border:3px dotted white;outline:2px solid #eec694;transform:rotate(7deg);font:600 11px/1.3 Georgia;letter-spacing:1px;text-align:center}
+body[data-page=blank] .art{filter:grayscale(95%);opacity:.65}body:not([data-page=done]) #stamp{display:none}
+.letter{padding:12px 14px 14px}label{font-weight:500;font-size:13px}input{border:0;border-bottom:1px dashed var(--line);background:transparent;display:block;width:100%;font:inherit;color:inherit;padding:7px 1px}input:focus-visible{outline:none;border-color:var(--purple)}input::placeholder{color:var(--muted)}
+button{cursor:pointer;font:inherit;font-weight:500;min-height:33px;border:1px solid var(--line);background:var(--paper);border-radius:7px;color:var(--purple);padding:4px 10px}button:hover{background:var(--soft);border-color:var(--purple)}button:focus-visible{outline:2px solid var(--purple);outline-offset:2px}
+#action{width:100%;background:var(--soft);min-height:38px}#action:hover{border-color:var(--purple)}#hint strong{color:var(--purple)}#result{white-space:pre-wrap;overflow-wrap:anywhere;font:500 17px/1.6 Georgia,"Songti SC",serif;padding-top:6px}.foot{font-size:12px;color:var(--muted);margin-top:12px}#state{border-radius:6px;background:var(--soft);padding:3px 8px}body[data-page=done] #state{color:var(--ok)}#presets{display:flex;gap:7px;margin-top:10px;flex-wrap:wrap}#presets button{font-size:12px} [hidden]{display:none!important}
+</style>
+</head>
+<body data-page="blank"><main>
+<header><b>Ginno · 接管体验</b><span id="state">等待开始</span></header>
+<section aria-live="polite"><h1 id="heading">一起写张明信片</h1><p id="hint">点右上角的 <strong>交给智能体</strong>。它会选好图案，停下来等你写一句话。</p></section>
+<div class="card">
+<div class="art">
+<svg aria-hidden="true" viewBox="0 0 360 158" preserveAspectRatio="xMidYMid slice">
+ <defs><linearGradient id="sky" x2="0" y2="1"><stop stop-color="#7587c0"/><stop offset=".65" stop-color="#ffbf99"/></linearGradient><linearGradient id="sea" x2="0" y2="1"><stop stop-color="#5998a9"/><stop offset="1" stop-color="#214768"/></linearGradient></defs>
+ <path d="M0 0h360v158H0z" fill="url(#sky)"/><circle cx="206" cy="76" r="30" fill="#fff0bd"/>
+ <path d="M0 76L52 53 103 79 123 75 163 96H0ZM234 96l47-17 38-16 41 6v30Z" fill="#797593"/>
+ <path d="M0 94h360v64H0z" fill="url(#sea)"/><path d="M184 96h43l-9 4h-25l19 4h-36l24 6h18l-28 5 36 3-52 6 18-4-14-5 14-5-16-4 11-5Z" fill="#ffdaa1" opacity=".88"/>
+ <path d="M0 79l51 7 12 10 42 13 15 23 36 26H0zM360 96l-41 6-29 22-33 9-26 25h129Z" fill="#244361"/>
+ <path d="M0 114l59 8 68 36H0zM360 119l-29 5-54 34h83Z" fill="#182f4c"/>
+ <path d="M79 48h12l3 49H76Z" fill="#fff5d8"/><path d="M77 85h16l-1-7H78zm2-24h13v-7H79zM74 46l11-8 11 8z" fill="#b4493c"/>
+ <path d="M73 48h24M79 39h12" stroke="#253f59" stroke-width="3"/><path d="M117 35q6-1 10 4 3-5 10-6m8 17q5 0 8 3 4-5 9-5" fill="none" stroke="#3d4c78" stroke-width="1.5"/>
+</svg><span id="stamp">GINNO<br>POST</span></div>
+<div class="letter"><label for="note">给未来的自己</label><input id="note" aria-label="测试留言" maxlength="36" autocomplete="off" placeholder="留一句话，或选用下面的短句" disabled>
+<div id="presets" hidden><button>一路有风</button><button>记得去看海</button></div>
+<p id="result" hidden></p></div></div>
+<button id="action">选用海岸图案</button>
+<p class="foot">本地演示 · 只生成预览，不发送。请勿填写真实资料。</p>
+</main>
+<script>
+const el=id=>document.getElementById(id), note=el('note'), action=el('action');
+function stage(name){document.body.dataset.page=name;document.title='Postcard-__DOC__-'+name;}
+function message(state,heading,hint){el('state').textContent=state;el('heading').textContent=heading;el('hint').textContent=hint;}
+function update(){action.textContent=note.value.trim()?'生成明信片':'使用默认留言生成';}
+note.oninput=update;
+for(const choice of el('presets').children)choice.onclick=()=>{note.value=choice.textContent;update()};
+action.onclick=()=>{
+ const step=document.body.dataset.page;
+ if(step==='blank'){
+  note.disabled=false;el('presets').hidden=false;update();stage('note');
+  message('轮到你了','写一句想说的话','输入测试文字，或选一句。写好后点右上角「交给智能体」，让它完成预览。');
+ }else if(step==='note'){
+  el('result').textContent=note.value.trim()||'愿你常有时间去看海。';
+  note.hidden=true;el('presets').hidden=true;el('result').hidden=false;action.textContent='再试一次';stage('done');
+  message('已完成','明信片做好了','留言和邮票都在这张卡片上。再试一次时，也可以在操作中点「我来接管」。');
+ }else location.reload();
+};
+</script></body></html>

@@ -381,7 +381,7 @@ async def handoff_status() -> dict:
     from ..tools.browser_tools import _handoff_events
 
     return {"active": [
-        {"tabId": k, "since": None} for k in _handoff_events.keys()
+        {"tabId": k, "since": None} for k in _handoff_events if not k.startswith("embedded:")
     ]}
 
 

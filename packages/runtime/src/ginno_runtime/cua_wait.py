@@ -13,7 +13,9 @@ from dataclasses import dataclass, replace
 from langgraph.types import Command, interrupt
 
 from . import server_shared as shared
-from .browser.access import BrowserSnapshot, inspect_browser
+from .browser import routing
+from .browser.access import BrowserSnapshot, ControlNeeded, inspect_browser
+from .browser.routing import selected
 from .cua_access import Blocked, Grant, Stale, access, local_ui, root_session, ui_attached
 from .hooks import prepare
 
@@ -48,6 +50,9 @@ class Wait:
     deadline: float = 0
     turn: str = ""
     receipt: str = ""
+    host: object | None = None
+    revision: str = ""
+    control: tuple[str, int, int] | None = None
 
     def renew(self):
         self.request_id = secrets.token_hex(16)
@@ -62,7 +67,8 @@ class Wait:
 
     def view(self):
         return dict(
-            tool=self.frames[0].tool,
+            tool=self.calls[0]["name"],
+            **({"takeover": True, "revision": self.revision} if self.host else {}),
             session_id=self.grant.root,
             request_id=self.request_id,
             resources=self.grant.resources,
@@ -79,22 +85,45 @@ class Wait:
             ],
         )
 
+    async def verify_control(self):
+        # The decision HTTP request alone cannot acquire a tab. Require the
+        # matching handoff ID from the native shell over the private channel.
+        sid = self.grant.root
+        if not self.host or selected(sid) != "embedded" or routing.cdp_backend("embedded") is not self.host:
+            raise Stale("host")
+        await self.verify()
+        sel = await self.host.bind_foreground(sid, "browser_tabs_context", {})
+        await self.verify()
+        if routing.get(sid).revision != self.revision or selected(sid) != "embedded":
+            raise Stale("route")
+        if routing.cdp_backend("embedded") is not self.host:
+            raise Stale("host")
+        if access().state(sid, "embedded") == "deny":
+            raise Stale("denied")
+        if (not sel.control or sel.control[0] != self.request_id
+                or self.control and self.control != sel.control):
+            raise Stale("receipt")
+        return sel.control
+
     async def verify(self):
         sid = self.grant.root
         for call, frame, target in zip(self.calls, self.frames, self.targets):
-            latest = await inspect_browser(sid, frame.tool, call["args"], backend())
+            latest = await inspect_browser(sid, frame.tool, call["args"], selected(sid))
             if (
                 latest.connection is not frame.connection
                 or latest != frame
                 or prepare.browser_target(latest, original_sockets=self.sockets) != target
             ):
                 raise Stale
+        if not self.attached():
+            raise Stale("socket")
+        if self.stamp != prepare.authority(sid, self.hooks):
+            raise Stale("authority")
+        if access().snapshot(sid, self.grant.resources) != self.grant:
+            raise Stale("grant")
         if (
-            not self.attached()
-            or self.stamp != prepare.authority(sid, self.hooks)
-            or access().snapshot(sid, self.grant.resources) != self.grant
-            or any(
-                backend() != f.backend or prepare.browser_target(f, original_sockets=self.sockets) != t
+            any(
+                selected(sid) != f.backend or prepare.browser_target(f, original_sockets=self.sockets) != t
                 for f, t in zip(self.frames, self.targets)
             )
         ):
@@ -114,12 +143,6 @@ class Wait:
 waiting: dict[str, Wait] = {}
 
 
-def backend():
-    from .tools.browser_tools import relay_state
-
-    return "extension" if relay_state().connected else "profile"
-
-
 async def capture(sid, calls, stamps, approvals, hooks):
     from .tools.browser_tools import _COMPUTER_ACTIONS
 
@@ -129,14 +152,51 @@ async def capture(sid, calls, stamps, approvals, hooks):
     for call in calls:
         if call["name"] == "browser_computer" and call["args"].get("action") not in _COMPUTER_ACTIONS:
             raise Blocked("CUA_TARGET_UNKNOWN")
-        frame = await inspect_browser(sid, call["name"], call["args"], backend())
+        try:
+            frame = await inspect_browser(sid, call["name"], call["args"], selected(sid))
+        except ControlNeeded:
+            if (selected(sid) != "embedded" or not eligible(sid)
+                    or len(waiting) >= 128 or sid in waiting):
+                raise
+            stamp = prepare.authority(sid, hooks)
+            if any(stamps[c["id"]] != stamp for c in calls):
+                raise Blocked("CUA_STALE")
+            scope = routing.automatic_scope(sid)
+            if scope != "manual":
+                host = routing.cdp_backend("embedded")
+                await host.acquire_authorized(sid, shared._RUNNING_TURNS.get(sid), scope, call["args"].get("tabId"))
+                if stamp != prepare.authority(sid, hooks):
+                    raise Blocked("CUA_STALE")
+                # Re-observe after acquiring. A pending write prepared for a
+                # previous document must never execute against the new one.
+                if any(c["name"] not in ("browser_tabs_context", "browser_read_page", "browser_find", "browser_page_text")
+                       for c in calls):
+                    raise Blocked("CUA_STALE 已自动接管，请重新观察当前标签再操作。")
+                frame = await inspect_browser(sid, call["name"], call["args"], "embedded")
+                frames.append(frame)
+                targets.append(prepare.browser_target(frame, original_sockets=sockets))
+                continue
+            wait = Wait(
+                secrets.token_hex(16), calls, [], [], store.snapshot(sid, ("embedded",)),
+                (), hooks, stamp, sockets, host=routing.cdp_backend("embedded"),
+                revision=routing.get(sid).revision,
+            )
+            wait.renew()
+            waiting[sid] = wait
+            return wait.token
         frames.append(frame)
         targets.append(prepare.browser_target(frame, original_sockets=sockets))
     keys = tuple(dict.fromkeys(k for frame in frames for k in frame.grant.resources))
     grant = store.snapshot(sid, keys)
     if any(store.state(sid, k) == "deny" for k in keys):
         raise Blocked("CUA_DENIED")
-    missing = tuple(k for k in keys if store.state(sid, k) == "ask")
+    # A tab grant lives only in the current host. Mixed batches cannot borrow it.
+    if any(f.control for f in frames):
+        if any(f.control != frames[0].control for f in frames):
+            raise Blocked("CUA_STALE")
+        missing = ()
+    else:
+        missing = tuple(k for k in keys if store.state(sid, k) == "ask")
     if not missing:
         for call, frame in zip(calls, frames):
             if call["id"] in approvals:
@@ -168,8 +228,35 @@ async def wait_node(state, config):
     ):
         raise Blocked("CUA_STALE")
     del waiting[sid]
-    await wait.verify()
-    access().revalidate(wait.grant)
+    if wait.host:
+        control = await wait.verify_control()
+        if wait.host.approved_control != (sid, *control):
+            raise Blocked("CUA_STALE")
+        # Do not replay input, clicks, navigation or a mixed batch prepared
+        # for an earlier document. Ask the model to observe the granted tab.
+        safe_reads = {"browser_tabs_context", "browser_find", "browser_read_page", "browser_page_text"}
+        if (state["pending_tool_calls"] != wait.calls or any(
+            c["name"] not in safe_reads or c["args"].get("tabId", control[1]) != control[1]
+            for c in wait.calls
+        )):
+            from langchain_core.messages import ToolMessage
+
+            return Command(goto="agent", update={
+                "cua_wait_id": None, "cua_scopes": {}, "dispatch_stamps": {},
+                "approval_scopes": {}, "pending_tool_calls": [],
+                "messages": [ToolMessage(
+                    name=c["name"], tool_call_id=c["id"],
+                    content="已接管当前标签，旧操作未派发。先重新观察页面，再决定下一步。",
+                ) for c in state["pending_tool_calls"]],
+            })
+        for call in wait.calls:
+            frame = await inspect_browser(sid, call["name"], call["args"], "embedded")
+            if frame.control != control:
+                raise Blocked("CUA_STALE")
+            wait.frames.append(frame)
+    else:
+        await wait.verify()
+        access().revalidate(wait.grant)
     scopes = dict(state["approval_scopes"])
     bound = {}
     for call, frame in zip(wait.calls, wait.frames):
@@ -185,7 +272,7 @@ async def wait_node(state, config):
 
 
 def payload(wait):
-    return {"tool": wait.frames[0].tool, "args": {}, "cuaWaitId": wait.token}
+    return {"tool": wait.calls[0]["name"], "args": {}, "cuaWaitId": wait.token}
 
 
 def parked(sid):

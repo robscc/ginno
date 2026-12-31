@@ -10,7 +10,8 @@
  * and no runtime cycle exists even though `store.tsx` imports this module.
  */
 
-import { Activity, Bell, Brain, Code2, FileBox, Sparkles, Zap, type LucideIcon } from "lucide-react";
+import { hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
+import { Activity, Bell, Brain, Code2, FileBox, Globe, Sparkles, Zap, type LucideIcon } from "lucide-react";
 import type { RightTab } from "./store";
 
 /** 标签 key 的字面量联合（"tabs.<id>"），保住 useTranslations 的 key 类型检查。 */
@@ -37,6 +38,11 @@ export const RIGHT_TABS: RightTabMeta[] = [
   { id: "code", labelKey: "tabs.code", icon: Code2 },
   { id: "notice", labelKey: "tabs.notice", icon: Bell },
 ];
+
+// A regular web-only build has no native browser host.
+if (hasEmbeddedBrowser) {
+  RIGHT_TABS.push({ id: "browser", labelKey: "tabs.browser", icon: Globe });
+}
 
 export const RIGHT_TAB_BY_ID = Object.fromEntries(
   RIGHT_TABS.map((t) => [t.id, t]),

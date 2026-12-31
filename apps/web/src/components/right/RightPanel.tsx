@@ -1,5 +1,6 @@
 "use client";
 
+import { hasEmbeddedBrowser } from "@/lib/embeddedBrowser";
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { Ellipsis, Maximize2, Minimize2, PanelRightClose } from "lucide-react";
@@ -18,6 +19,7 @@ import {
   tasksCountsSnapshot,
 } from "@/lib/tasksCounts";
 import { PanelResizer } from "@/components/workflow/studio/PanelResizer";
+import { BrowserPanel } from "./BrowserPanel";
 import { CodePanel } from "./code/CodePanel";
 import { ModPaneHost } from "./ModPaneHost";
 import { TasksOverviewPanel } from "./TasksOverviewPanel";
@@ -312,7 +314,7 @@ export function RightPanel({
         {/* The code panel owns its own internal scrolling and fills the height;
             the other panels are plain vertical scrollers. */}
         <div id="right-panel-content" role="tabpanel" aria-labelledby={`right-panel-tab-${tab}`}
-          className={tab === "code"
+          className={tab === "code" || tab === "browser"
             ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "min-h-0 flex-1 overflow-y-auto"}
           style={tab === "running" ? { overflowAnchor: "none" } : undefined}>
           <PanelVisible.Provider value={panelVisible}>
@@ -328,6 +330,9 @@ export function RightPanel({
           {tab === "artifacts" && <ArtifactsPanel />}
           {tab === "memory" && <MemoryPanel />}
           {tab === "code" && <CodePanel panelWidth={displayWidth} />}
+          {hasEmbeddedBrowser && tab === "browser" && (
+            <BrowserPanel visible={visible} setWidth={g.setRightPanelWidth} />
+          )}
           {tab === "notice" && <NoticeInboxPanel />}
         </div>
       </aside>
