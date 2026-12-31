@@ -15,6 +15,12 @@
 - 任务等待你完成登录等操作时，原标签右上角出现「交回智能体」。它与聊天卡的「已完成，交回当前标签」共用一次交回操作。任选一处即可，交回不会新建任务。
 - 智能体持有页面控制权时，右上角显示「我来接管」。你主动收回控制后，这个按钮随控制状态消失。
 
+### 网页语言
+
+内置浏览器使用 Ginno 当前的界面语言。「跟随系统」按 Ginno 界面实际显示的语言处理。中文优先使用 `zh-CN`，英文优先使用 `en-US`。切换后，下次打开或刷新页面就会使用新偏好。切换设置本身不会重载页面、丢弃正在编辑的内容或改变控制权。
+
+如果菜单仍显示旧语言，请先保存网页上的编辑，再刷新当前标签。有些网站优先使用账号或站点自己保存的语言，需要在站点内调整。此设置不翻译网页内容，也不修改外部 Chrome 的语言。
+
 ### 退出后恢复网页标签
 
 - 退出时停在「浏览器」，下次启动会在上次的本地聊天里恢复标签顺序和当前选中页。其余标签点开时再加载。切到了其他面板或已收起右栏时，不会强行展开浏览器。回到原会话，点「浏览器」即可查看保存的标签。
@@ -100,9 +106,12 @@ bash apps/desktop/cef-lab/run.sh
 # 以下命令复用刚才的实验前端。修改前端后需再次完整构建
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --https
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --layout
+REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --language-test
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --restore-test
 REUSE_LAB_WEB=1 bash apps/desktop/cef-lab/run.sh --manual
 ```
+
+`--language-test` 在本地测试站点核对浏览器实际发出的 `Accept-Language` 首项、`navigator.language` 和 `navigator.languages[0]`。覆盖中文首次加载、中英文双向切换、刷新、共享和隔离的标签。当前文档只校验 `languagechange` 后的 `navigator.language`，部分网站和旧文档会缓存首选列表。切换使用 CEF 请求上下文的动态偏好，避免固定 `accept_language_list` 后请求头停留在创建时的语言。
 
 `--restore-test` 使用独立的 WebKit 存储，在 macOS 14 及以上依次运行两个真实 Tauri 进程，核对 HTTPS 页面、选中标签、控制权和退出清理。`--https` 在本地回归后额外打开公开测试网站并检查最终地址、标题和加载状态。`--layout` 使用 Playwright 的 Chromium 检查页面布局，只模拟 Tauri IPC，需要已安装 Playwright 浏览器。自动测试使用独立的临时授权样例，仅允许测试会话访问当次起始页的来源。测试不会复用日常会话和用户模型密钥。
 

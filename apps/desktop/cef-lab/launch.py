@@ -26,12 +26,17 @@ async def demo(request):
     if request.url.path not in ("/start", "/next"):
         return Response(status_code=404)
     name = "Start" if request.url.path == "/start" else "Next"
+    first_language = (
+        request.headers.get("accept-language", "").split(",")[0].split(";")[0]
+    )
+    if first_language not in {"zh-CN", "zh", "en-US", "en"}:
+        first_language = "other"
     return HTMLResponse(
         """<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>
     :root{color-scheme:light dark}body{font:15px system-ui; margin:22px;overflow-wrap:anywhere}
     h1{font-size:21px}p{line-height:1.6}input,button{font:inherit;padding:8px;box-sizing:border-box;max-width:100%;margin-bottom:12px}
     section{min-height:115vh}output{display:block;margin:8px 0}a{color:LinkText}</style>
-    <section><h1>Ginno Browser · PAGE_NAME</h1><small id="storage"></small><br>
+    <section><h1>Ginno Browser · PAGE_NAME</h1><small id="storage"></small><br><small id="locale"></small><br>
     <input aria-label="Memo" placeholder="输入测试 / IME" autocomplete="off"><br>
     <div id="receipt" role="status"></div><small id="events"></small>
     <button id="increment">Count</button><output>Counted 0</output>
@@ -41,12 +46,15 @@ async def demo(request):
     function update(){document.title=['CEF',innerWidth,innerHeight,token,'PAGE_NAME',n].join('_')}
     document.getElementById('storage').textContent=localStorage.getItem('lab-test')?'Storage shared':'Fresh storage';
     localStorage.setItem('lab-test','yes');
+    const showLocale=()=>document.getElementById('locale').textContent=
+      'HTTP=LANG_HEADER JS='+navigator.language+' LIST='+navigator.languages[0];
+    showLocale();window.addEventListener('languagechange',showLocale);
     document.querySelector('input').oninput=e=>{document.getElementById('receipt').textContent=e.target.value==='同窗输入'?'Input confirmed':''};
     window.addEventListener('keydown',e=>{if(e.key==='Escape')document.getElementById('events').textContent='Key confirmed'});
     window.addEventListener('scroll',()=>{if(scrollY>0)document.getElementById('events').textContent='Scroll confirmed'});
     window.onresize=update;document.querySelector('button').onclick=()=>{document.querySelector('output').textContent='Counted '+(++n);update()};update()</script></html>""".replace(
             "PAGE_NAME", name
-        ),
+        ).replace("LANG_HEADER", first_language),
         headers={
             "Cache-Control": "no-store",
             "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'",
@@ -85,10 +93,11 @@ async def main():
     manual = sys.argv[1:] in (["--manual"], ["--handoff"])
     restore = sys.argv[1:] == ["--restore-test"]
     https = restore or sys.argv[1:] == ["--https"]
+    language = sys.argv[1:] == ["--language-test"]
     layout = sys.argv[1:] == ["--layout"]
-    if sys.argv[1:] and not (manual or https or layout or rehearsal):
+    if sys.argv[1:] and not (manual or https or layout or language or rehearsal):
         raise SystemExit(
-            "usage: run.sh [--manual | --https | --restore-test | --layout | --handoff | --handoff-test]"
+            "usage: run.sh [--manual | --https | --restore-test | --language-test | --layout | --handoff | --handoff-test]"
         )
     home = paths.home().resolve()
     if (
@@ -112,7 +121,7 @@ async def main():
         "default_provider": "custom",
         "browser": {"fallback_profile_mode": "auto"},
     }
-    if rehearsal:
+    if rehearsal or language:
         settings["language"] = "zh-CN"
     paths.settings_path().write_text(json.dumps(settings))
     ui = listener()
@@ -204,6 +213,8 @@ async def main():
             LAB_FD=str(child.fileno()),
             LAB_INITIAL_SESSION=ids[-1],
         )
+        if language:
+            env["LAB_LANGUAGE"] = "1"
         if https:
             env["LAB_HTTPS"] = "1"
         if restore:
@@ -312,7 +323,9 @@ async def main():
                     routing.install_embedded(PaneBackend(conn))
                     return conn
 
-                await exercise(conn, ids, state, origin, https, rotate)
+                await exercise(
+                    conn, ids, state, origin, https, rotate, language=language
+                )
                 code = await proc.wait()
         if code:
             raise RuntimeError(f"lab exited with {code}")
@@ -362,7 +375,9 @@ async def main():
                     cleanup.kill()
                     await cleanup.wait()
             if rc:
-                raise RuntimeError(f"could not remove the temporary WK website store ({rc})")
+                raise RuntimeError(
+                    f"could not remove the temporary WK website store ({rc})"
+                )
 
 
 if __name__ == "__main__":

@@ -15,7 +15,7 @@ def check(condition, reason):
     print("verified", reason, flush=True)
 
 
-async def exercise(conn, ids, state, origin, https, rotate):
+async def exercise(conn, ids, state, origin, https, rotate, *, language=False):
     a, b = ids[1], ids[0]
     tools = {sid: {t.name: t for t in build_browser_tools(sid)} for sid in ids}
 
@@ -81,6 +81,66 @@ async def exercise(conn, ids, state, origin, https, rotate):
     # Never accept or modify a user's real/pending authorization card.
     for sid in ids:
         access().sessions[sid] = {"embedded", "embedded|" + origin}
+    if language:
+
+        async def assert_locale(tab, expected, sid=a, shared=False):
+            text = str(await call("browser_page_text", sid=sid, tabId=tab["id"]))
+            match = re.search(
+                r"HTTP=([a-zA-Z-]+) JS=([a-zA-Z-]+) LIST=([a-zA-Z-]+)", text
+            )
+            print(
+                "language probe", match.groups() if match else "unavailable", flush=True
+            )
+            check(
+                match and match.groups() == (expected,) * 3,
+                "HTTP and navigator match " + expected,
+            )
+            if shared:
+                check(
+                    "Storage shared" in text, "language switch preserves login storage"
+                )
+
+        async def switch(tab, target, expected):
+            step(a, "locale", value=target)
+            # navigator.languages may be cached for the previous document.
+            # Check the languagechange signal now and both fields after reload.
+            async with asyncio.timeout(7):
+                while True:
+                    text = str(await call("browser_page_text", tabId=tab["id"]))
+                    if f"JS={expected} " in text:
+                        break
+                    await asyncio.sleep(0.15)
+            current = await conn.rpc(a)
+            check(
+                current["id"] == tab["id"]
+                and current["epoch"] == tab["epoch"]
+                and current["title"] == tab["title"],
+                "live locale change keeps document and control",
+            )
+            step(a, "reload", epoch=tab["epoch"])
+            await until_lost(a)
+            loaded = await ready(a, tid=tab["id"])
+            await assert_locale(loaded, expected, shared=True)
+
+        try:
+            await assert_locale(first, "zh-CN")
+            await switch(first, "en", "en-US")
+            step(a, "new")
+            await until_lost(a)
+            second = await ready(a, other_than=tid)
+            await assert_locale(second, "en-US", shared=True)
+            await switch(second, "zh-CN", "zh-CN")
+            step(a, "first")
+            await until_lost(a)
+            original = await ready(a, tid=tid)
+            step(a, "reload", epoch=original["epoch"])
+            await until_lost(a)
+            await assert_locale(await ready(a, tid=tid), "zh-CN", shared=True)
+            other = await ready(b)
+            await assert_locale(other, "zh-CN", sid=b)
+        finally:
+            step(a, "finish")
+        return
     tabs = await call("browser_tabs_context")
     check(
         f"tabId={tid}" in str(tabs) and "[embedded]" in str(tabs),
