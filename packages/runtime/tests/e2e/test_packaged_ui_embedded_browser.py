@@ -342,7 +342,8 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
                 proc.kill()
 
 
-def test_browser_tabs_after_desktop_restart(tmp_path):
+@pytest.mark.parametrize("shared_strip", [False, True], ids=["restore", "shared-strip"])
+def test_browser_tabs_after_desktop_restart(tmp_path, shared_strip):
     """Restart both the package's backend and a persistent Playwright shell.
 
     Only CEF rendering is a fixture. No page or tab preference is seeded for
@@ -460,6 +461,74 @@ def test_browser_tabs_after_desktop_restart(tmp_path):
 
     def address(page):
         return page.get_by_role("textbox", name="Enter an HTTPS address")
+
+    if shared_strip:
+        with boot(first=True) as page:
+            button(page, "Session actions").click()
+            button(page, "Browser access").click()
+            button(page, "Open built-in browser").click()
+            page.wait_for_function("calls.some(c => c.action === 'layout')")
+            first = page.evaluate("calls.find(c=>c.action==='layout').session")
+            address(page).fill("https://docs.example.org/alpha")
+            address(page).press("Enter")
+            expect(button(page, "alpha")).to_be_visible()
+            draft = page.locator("[data-chat-composer] textarea").first
+            strip = page.locator("[data-browser-strip]")
+            owner = page.locator(f'[data-browser-owner="{first}"]')
+            expect(owner.locator("span").last).to_be_visible()
+            draft.fill("draft in first chat")
+            other = page.request.post(base + "api/sessions", data={
+                "project_slug": "default", "workspace": str(home), "title": "Review orders",
+            }).json()["id"]
+            page.evaluate("sid => window.__ginnoOpenSession(sid)", other)
+            page.wait_for_function("sid => calls.some(c=>c.action==='layout' && c.session===sid)", arg=other)
+            strip.evaluate("el => el.style.width = '280px'")
+            expect(owner.locator("span").last).to_be_hidden()
+            expect(owner.locator("span").first).to_be_visible()
+            owner.hover()
+            expect(owner).to_have_attribute("title", f"Go to chat · Workspace restore (#{first[:6]})")
+            expect(page.locator(f'[data-browser-owner="{other}"]')).to_have_count(1)
+            assert strip.evaluate("""el => new Set([...el.querySelectorAll('[data-browser-owner]')]
+                .map(b=>getComputedStyle(b.firstElementChild).backgroundColor)).size""") == 2
+            draft.fill("draft in second chat")
+            button(page, "alpha").click()
+            page.wait_for_function("sid => calls.at(-1).action==='preview' && calls.at(-1).session===sid", arg=first)
+            expect(draft).to_have_value("draft in second chat")
+            expect(page.locator("[data-browser-action]")).to_have_count(0)
+            button(page, "New tab").click()
+            expect(page.locator(f'[data-browser-owner="{other}"]')).to_have_count(2)
+            owner.press("Enter")
+            expect(draft).to_have_value("draft in first chat")
+            expect(draft).to_be_focused()
+            expect(address(page)).to_have_value("https://docs.example.org/alpha")
+            page.wait_for_function("sid => calls.at(-1).action==='layout' && calls.at(-1).session===sid", arg=first)
+            # Fill the strip with three chats and seven tabs, including two
+            # identically titled pages. Owner buttons must still be unambiguous.
+            button(page, "New tab").click()
+            third = page.request.post(base + "api/sessions", data={
+                "project_slug": "default", "workspace": str(home), "title": "Monthly reports",
+            }).json()["id"]
+            page.evaluate("sid => window.__ginnoOpenSession(sid)", third)
+            page.wait_for_function("sid => calls.at(-1).session===sid && calls.at(-1).action==='layout'", arg=third)
+            address(page).fill("https://reports.example.org/alpha")
+            address(page).press("Enter")
+            expect(button(page, "alpha")).to_have_count(2)
+            for _ in range(2):
+                button(page, "New tab").click()
+            expect(strip.locator("[data-browser-owner]")).to_have_count(7)
+            assert strip.evaluate("""el => {
+                const rail = el.firstElementChild;
+                return rail.scrollWidth > rail.clientWidth && rail.scrollLeft > 0;
+            }""")
+            owner.first.click()
+            expect(draft).to_have_value("draft in first chat")
+            expect(address(page)).to_have_value("https://docs.example.org/alpha")
+            page.locator(f'[data-browser-owner="{third}"]').first.click()
+            expect(address(page)).to_have_value("https://reports.example.org/alpha")
+            expect(draft).to_have_value("")
+            assert page.evaluate("sid => calls.filter(c=>c.tab===1).every(c=>c.session===sid)", first)
+            assert not page.evaluate("calls.some(c=>c.action==='give')")
+        return
 
     with boot(first=True) as page:
         button(page, "Session actions").click()

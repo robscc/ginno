@@ -5,6 +5,7 @@
 
 | 文件 | 说明 | 关联文档 / 代码 |
 |---|---|---|
+| [browser-tab-session.html](browser-tab-session.html) | 点击网页标签的会话按钮或彩色圆点直达所属会话 | [BrowserPanel](../apps/web/src/components/right/BrowserPanel.tsx) |
 | [model-config-delete.html](model-config-delete.html) | 模型配置行内删除确认，含默认切换、编辑中取消、引用拦截和失败重试 | [模型配置](../docs/design/multi-provider-model-config.md) · [配置卡](../apps/web/src/components/settings/ModelConfigCard.tsx) |
 | [question-composer.html](question-composer.html) | 单题与多题输入框。单题直答，多题可逐题填写、回看修改、核对后提交 | [走查与设计建议](../docs/design/ui-ux-review-2026-12-29.html#s1) · [答复语义](../docs/steering-design.md) |
 | [dingdocs.html](dingdocs.html) | 钉钉文档工作台、纯正文、版本对比、关注和顺丰网页试载 | [方案 A](../docs/design/dingdocs-dws-mcp-app.md) · [内嵌验证](dingdocs-probe/README.md) · [正式应用](../integrations/mcp/dingdocs/README.md) |

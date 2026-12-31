@@ -2,6 +2,10 @@
   "right": {
     "name": "Right panel",
     "cefLab": {
+      "openOwner": "Go to chat · {name} (#{id})",
+      "preview": "Preview · {name} · Open this chat to use agent control.",
+      "untitledChat": "Untitled chat",
+      "addToChat": "New tab in {name}",
       "continuous": "Automatic control in this tab · Click the page to take over",
       "title": "Built-in browser",
       "empty": "Enter a website above or describe your task in chat.",

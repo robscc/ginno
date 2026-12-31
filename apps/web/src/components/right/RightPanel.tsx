@@ -39,7 +39,7 @@ import { NoticeInboxPanel } from "@/components/notice/NoticeInboxPanel";
 
 export function RightPanel({
   width, maxWidth, fullWidth, visible, resizable, expanded, focusOnOpen,
-  sessionWorkTarget, onSessionWorkReveal, onExpand, onCollapse,
+  sessionWorkTarget, onSessionWorkReveal, onExpand, onCollapse, onBrowserSession,
 }: {
   width: number;
   maxWidth: number;
@@ -52,6 +52,7 @@ export function RightPanel({
   onSessionWorkReveal: (target: SessionWorkTarget) => void;
   onExpand?: () => void;
   onCollapse: () => void;
+  onBrowserSession: (sid: string) => void;
 }) {
   const g = useGinno();
   // i18n：t 角标 title 等面板框架文案，tb 角标文案，tn 右栏名与 tab 名
@@ -331,7 +332,7 @@ export function RightPanel({
           {tab === "memory" && <MemoryPanel />}
           {tab === "code" && <CodePanel panelWidth={displayWidth} />}
           {hasEmbeddedBrowser && tab === "browser" && (
-            <BrowserPanel visible={visible} setWidth={g.setRightPanelWidth} />
+            <BrowserPanel openSession={onBrowserSession} visible={visible} setWidth={g.setRightPanelWidth} />
           )}
           {tab === "notice" && <NoticeInboxPanel />}
         </div>

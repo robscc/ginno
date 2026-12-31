@@ -106,11 +106,15 @@ pub(crate) async fn cef_view(
     let session = CString::new(session).map_err(|_| "session")?;
     let mut address = String::new();
     let op = match action.as_str() {
-        "layout" if rect.is_some_and(valid) => {
+        "layout" | "preview" if rect.is_some_and(valid) => {
             if let Some(raw) = url {
                 address = checked_address(&raw).unwrap_or_default();
             }
-            0
+            if action == "preview" {
+                11
+            } else {
+                0
+            }
         }
         "hide" => 1,
         "close" => 2,
