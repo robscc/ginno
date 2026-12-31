@@ -2,6 +2,10 @@
 # Isolated browser experiment. Never points at the normal Ginno sidecar.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ "${1:-}" == --native-test ]]; then
+  shift
+  exec /bin/bash cef-lab/native-probe/run.sh "$@"
+fi
 lab="$PWD/target/cef-lab"
 mkdir -p "$lab"
 python3 ../../scripts/package_browser.py prepare

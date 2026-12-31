@@ -111,7 +111,13 @@ GINNO_TEST_BROWSER_APP="$app" uv run --directory packages/runtime --locked --gro
 
 ## 隔离回归
 
-需要 macOS arm64、Xcode、Rust 1.99.1、已缓存的 Cargo 依赖、pnpm 依赖和 Runtime 测试环境。`LAB_PYTHON` 可以指定 Python 解释器。实验脚本在临时目录中启动独立应用和本地样例，不复用日常会话或模型凭据。仅在这个环境下使用测试钥匙串和临时测试授权，勿输入真实账号信息。
+只排查 WKWebView 和 Chromium 同窗、缩放、点击区域或关闭顺序时，可先运行[独立原生回归](../apps/desktop/cef-lab/native-probe/README.md)。它使用相同的 CEF SDK 和 Helper，仅需 Apple Silicon Mac、Xcode 命令行工具和 Python 3。
+
+```bash
+bash apps/desktop/cef-lab/run.sh --native-test
+```
+
+完整的集成回归需要 macOS arm64、Xcode、Rust 1.99.1、已缓存的 Cargo 依赖、pnpm 依赖和 Runtime 测试环境。`LAB_PYTHON` 可以指定 Python 解释器。实验脚本在临时目录中启动独立应用和本地样例，不复用日常会话或模型凭据。仅在这个环境下使用测试钥匙串和临时测试授权，勿输入真实账号信息。
 
 ```bash
 # 构建实验前端与桌面应用，在隐藏窗口验证本地测试页面
