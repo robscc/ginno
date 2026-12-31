@@ -598,14 +598,11 @@ pub fn run() {
             // app bundle, so request once at startup — macOS shows its
             // permission prompt on first use. Dev builds are unbundled and
             // cannot post UN notifications at all; they're a no-op there.
-            #[cfg(not(debug_assertions))]
+            #[cfg(all(target_os = "macos", not(debug_assertions)))]
             {
                 let h = app.handle().clone();
-                std::thread::spawn(move || {
-                    shell_log(&h, "notification auth: requesting…");
-                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        notify_rust::request_auth_blocking()
-                    }));
+                tauri::async_runtime::spawn(async move {
+                    let res = mac_usernotifications::request_auth().await;
                     shell_log(&h, &format!("notification auth state={res:?}"));
                 });
             }
@@ -621,7 +618,7 @@ pub fn run() {
                 };
                 let h = notify_handle.clone();
                 shell_log(&h, &format!("ginno:notify{}", payload.log_ctx()));
-                std::thread::spawn(move || show_notification_and_wait(h, payload));
+                tauri::async_runtime::spawn(show_notification_and_wait(h, payload));
             });
 
             Ok(())

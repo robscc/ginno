@@ -187,9 +187,9 @@ Other running tasks: t_ef56 (pnpm dev, 3m)
 
 ### 6.3 通知
 
-复用 session-done 通知（notify-rust 后端，settings `notifications`）：任务完成
-即发系统通知（标题 = task title，正文 = exit 状态），点击聚焦发起 session。
-未读角标复用 session_unread。
+符合通知偏好的后台任务在结束时发送系统通知。macOS 通过系统通知中心异步回传点击或关闭动作。每条通知关联自己的目标，点击横幅或“打开”时导航，关闭时保持原窗口状态。
+
+点击后台任务通知和托盘后台任务行均进入 `/tasks?task_id=<id>`，展开对应任务的日志。当前页没有该任务时单独读取详情，不扫描历史分页。读取失败时显示重试入口。通过详情中的来源会话标签可以回到聊天。
 
 ## 7. Runtime 实现要点（文件级）
 

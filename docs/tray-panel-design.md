@@ -33,8 +33,8 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 | 列表行 `.key("<prefix>-<id>")`，不用下标 | Rune retained tree 以 key 为兄弟间身份；按下标 key 会在数据刷新时错位（hover / focus / scroll anchor 漂移） |
 | 像素皮肤 = OpenCode 亮色 metrics + Ginno 纸墨色 | `Kit::from_palette` 的字号/控件尺寸与 OpenCode 不同，会导致布局随皮肤变；复用亮色 Kit 再覆盖 `c.*` 与 `radius`，三套皮肤 a11y 树逐字节一致（测试钉住） |
 | TabStrip 必须显式 `viewport_width` | 视图内拿不到父宽，默认每个 tab 占 224pt 上限并横向滚动（a11y 树 bounds 实测 3×224 > 316） |
-| 状态来自 `/api/running`，而非只看 badge 计数 | `running_work_report` 有 `waiting`（ask_user / 决策）；待决策优先于运行中显示。badge 计数只作 5s 心跳与无数据时的兜底 |
-| sidecar 不可达 = `failed`（Offline） | 面板宁可直接说「运行时未响应」也不展示过期行 |
+| 状态来自 `/api/running`，而非只看 badge 计数 | `running_work_report` 有 `waiting`（ask_user / 决策）；待决策优先于运行中显示。badge 计数变化触发即时刷新，无数据时用作兜底。面板可见期间，工作线程每轮结束 5 秒后主动刷新，隐藏后停止定时拉取 |
+| sidecar 不可达 = `failed`（Offline） | 没有成功记录时显示“运行时未响应”。部分请求失败时保留对应分区的上次结果并提示“数据过期”，首次失败 1 秒后再试，持续失败回到 5 秒间隔 |
 | 摘要不含会话正文 | 协议只有 id / 标题 / 模型 / agent / 计数；`data.rs` 的 DTO 是端点的严格子集 |
 | 左键的 helper 不可用 → 打开主窗口并写 shell.log | 旧行为（objc2 回退）已不存在；「点击无反应」最差。30s 冷却内不再重复付启动预算（`RETRY_COOLDOWN`） |
 | 主题三项上报：偏好 + 系统明暗（命令名沿用 `tray_panel_shell_set_theme`） | 偏好存在 webview localStorage（壳读不到）；像素皮肤恒为浅色底，只传明暗会把它压成浅色。前端按此名调用，改名无收益 |
@@ -59,7 +59,7 @@ apps/desktop/src/rune_panel/
 └── data.rs                        sidecar DTO（全字段 default）+ 拉取（900ms）+ stop POST
 ```
 
-纪律：壳里**没有** UI 代码；HTTP 在工作线程（toggle worker / badge 线程），一条
+纪律：壳里**没有** UI 代码；三个摘要请求在刷新线程内共用一轮连接，完成后释放，避免下次打开时复用已失效的连接。一条
 `data` 行完整重发（helper 整体替换状态）。
 
 ## 4. 协议
@@ -78,8 +78,10 @@ apps/desktop/src/rune_panel/
 ```
 
 helper → 壳（stderr）：`helper: action tasks | main-window | quit | dismiss |
-open-session <id> | stop-session <id>`。壳对 id 做白名单校验（ASCII 词字符 + `-_.`，≤128），
+open-session <id> | stop-session <id> | open-schedule-run <id> | open-task <id> | stop-task <id>`。壳对 id 做白名单校验（ASCII 词字符 + `-_.`，≤128），
 其它 stderr 行只是诊断。wire 上没有 `quit`：退出由壳 SIGKILL。
+
+运行页签按行类型分流。点会话回原会话，点计划执行记录进入相应回放，点后台任务进入 `/tasks?task_id=<id>` 并展开日志。停止按钮只调用对应对象的停止接口，保持面板打开。底部“任务中心”继续打开运行总览。
 
 ## 5. 测试
 

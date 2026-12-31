@@ -452,6 +452,28 @@ fn footer_buttons_fire_on_press_in_order() {
 }
 
 #[test]
+fn task_row_and_stop_button_do_not_use_session_actions() {
+    let mut rt = scene_rt("running");
+    rt.click("running-task-3");
+    rt.click("stop-task-3");
+    assert_eq!(
+        rt.state.actions,
+        vec![
+            Action::OpenTask("task-3".into()),
+            Action::StopTask("task-3".into())
+        ]
+    );
+    assert_eq!(
+        rt.state.actions[0].line(),
+        "helper: action open-task task-3\n"
+    );
+    assert_eq!(
+        rt.state.actions[1].line(),
+        "helper: action stop-task task-3\n"
+    );
+}
+
+#[test]
 fn stop_button_fires_only_stop_and_the_row_body_opens_the_session() {
     let state = Panel {
         data: Data {

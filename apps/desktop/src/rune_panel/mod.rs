@@ -242,8 +242,8 @@ pub(crate) fn set_theme(
     }
 }
 
-/// Badge watcher's running-turn count (every 5 s). While the panel is on
-/// screen this is the refresh heartbeat; hidden panels never issue requests.
+/// A changed badge count prompts an immediate refresh. The visible panel's
+/// worker also refreshes independently when the count stays constant.
 pub(crate) fn set_running(app: &tauri::AppHandle, running: i64) {
     if STOPPED.load(Ordering::SeqCst) {
         return;
@@ -307,6 +307,18 @@ fn perform_action(app: &tauri::AppHandle, action: Action) {
     shell_log(app, &format!("rune_panel action {action:?}"));
     match action {
         Action::Dismiss => mark_hidden(app),
+        Action::OpenTask(id) => {
+            close_quietly(app);
+            crate::notify::focus_and_open(app, "bg-task", &id);
+        }
+        Action::StopTask(id) => {
+            let accepted = data::post_ok(&format!("/api/tasks/{id}/stop"));
+            shell_log(
+                app,
+                &format!("rune_panel stop task {id} accepted={accepted}"),
+            );
+            refresh_data(app);
+        }
         Action::StopSession(id) => {
             // The panel stays open so the row can be watched disappearing on
             // the next refresh; the stop itself is the session API the

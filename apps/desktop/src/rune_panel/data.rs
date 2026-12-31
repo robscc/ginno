@@ -6,7 +6,6 @@
 //!
 //! 面板只拿**摘要**：id、标题、模型/agent 名、计数。会话正文从不经过这里。
 
-use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer};
@@ -172,16 +171,12 @@ pub(crate) enum Fetch<T> {
     Ok(T),
 }
 
-/// One pooled agent for every tray request: keep-alive reuses the loopback
-/// connection and we never pay a separate TCP "is the sidecar listening?"
-/// probe before each GET. The timeout bounds connect + read as before.
-fn agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .timeout(Duration::from_millis(TIMEOUT_MS))
-            .build()
-    })
+/// Reuse loopback connections within one refresh only. An idle socket from
+/// a previous panel visit can be reset before ureq even sends the first GET.
+pub(super) fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_millis(TIMEOUT_MS))
+        .build()
 }
 
 enum GetError {
@@ -191,9 +186,13 @@ enum GetError {
     Other,
 }
 
-fn get_json_checked<T: for<'de> Deserialize<'de>>(base: &str, path: &str) -> Result<T, GetError> {
+fn get_json_checked<T: for<'de> Deserialize<'de>>(
+    client: &ureq::Agent,
+    base: &str,
+    path: &str,
+) -> Result<T, GetError> {
     let url = format!("{base}{path}");
-    let body = match agent().get(&url).call() {
+    let body = match client.get(&url).call() {
         Ok(r) => r,
         Err(ureq::Error::Status(404, _)) => return Err(GetError::NotFound),
         Err(_) => return Err(GetError::Other),
@@ -202,8 +201,12 @@ fn get_json_checked<T: for<'de> Deserialize<'de>>(base: &str, path: &str) -> Res
     serde_json::from_str::<T>(&text).map_err(|_| GetError::Other)
 }
 
-fn get_json_at<T: for<'de> Deserialize<'de>>(base: &str, path: &str) -> Fetch<T> {
-    match get_json_checked(base, path) {
+fn get_json_at<T: for<'de> Deserialize<'de>>(
+    client: &ureq::Agent,
+    base: &str,
+    path: &str,
+) -> Fetch<T> {
+    match get_json_checked(client, base, path) {
         Ok(v) => Fetch::Ok(v),
         Err(_) => Fetch::Unavailable,
     }
@@ -213,8 +216,8 @@ fn base() -> String {
     format!("http://127.0.0.1:{}", sidecar_port())
 }
 
-pub(crate) fn get_json<T: for<'de> Deserialize<'de>>(path: &str) -> Fetch<T> {
-    get_json_at(&base(), path)
+pub(crate) fn get_json<T: for<'de> Deserialize<'de>>(client: &ureq::Agent, path: &str) -> Fetch<T> {
+    get_json_at(client, &base(), path)
 }
 
 /// Empty-body POST (`/api/sessions/{id}/stop` → 202). Only acceptance matters.
@@ -232,24 +235,26 @@ struct TraySessions {
     sessions: Vec<SessionMeta>,
 }
 
-pub(crate) fn fetch_sessions(slug: &str) -> Fetch<Vec<SessionMeta>> {
-    fetch_sessions_at(&base(), slug)
+pub(crate) fn fetch_sessions(client: &ureq::Agent, slug: &str) -> Fetch<Vec<SessionMeta>> {
+    fetch_sessions_at(client, &base(), slug)
 }
 
-fn fetch_sessions_at(base: &str, slug: &str) -> Fetch<Vec<SessionMeta>> {
+fn fetch_sessions_at(client: &ureq::Agent, base: &str, slug: &str) -> Fetch<Vec<SessionMeta>> {
     let query = format!("project_slug={slug}&limit=12");
-    match get_json_checked::<TraySessions>(base, &format!("/api/tray/sessions?{query}")) {
+    match get_json_checked::<TraySessions>(client, base, &format!("/api/tray/sessions?{query}")) {
         Ok(tray) => Fetch::Ok(tray.sessions),
         // Only a definitive 404 means "old runtime": fall back to the full
         // list. Timeouts/connection errors stay Unavailable so one slow
         // request never doubles the 900 ms budget.
-        Err(GetError::NotFound) => get_json_at(base, &format!("/api/sessions?project_slug={slug}")),
+        Err(GetError::NotFound) => {
+            get_json_at(client, base, &format!("/api/sessions?project_slug={slug}"))
+        }
         Err(GetError::Other) => Fetch::Unavailable,
     }
 }
 
-pub(crate) fn fetch_overview(days: u32) -> Fetch<UsageOverview> {
-    get_json(&format!("/api/usage/overview?days={days}"))
+pub(crate) fn fetch_overview(client: &ureq::Agent, days: u32) -> Fetch<UsageOverview> {
+    get_json(client, &format!("/api/usage/overview?days={days}"))
 }
 
 #[cfg(test)]
@@ -354,11 +359,53 @@ mod tests {
     }
 
     #[test]
-    fn agent_is_a_shared_pooled_client() {
-        assert!(
-            std::ptr::eq(agent(), agent()),
-            "requests reuse one agent/connection pool"
-        );
+    fn each_refresh_reuses_one_connection_then_releases_it() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut conn = BufReader::new(stream);
+                for path in ["running", "tray/sessions", "usage/overview"] {
+                    let mut line = String::new();
+                    conn.read_line(&mut line).unwrap();
+                    assert!(line.starts_with(&format!("GET /api/{path}")));
+                    loop {
+                        line.clear();
+                        assert!(conn.read_line(&mut line).unwrap() > 0);
+                        if line == "\r\n" {
+                            break;
+                        }
+                    }
+                    conn.get_mut()
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                        .unwrap();
+                }
+                // The server still offers keep-alive. The client should close
+                // the socket itself before the next visit starts.
+                assert_eq!(conn.read_line(&mut String::new()).unwrap(), 0);
+            }
+        });
+        for _ in 0..2 {
+            let client = agent();
+            assert!(matches!(
+                get_json_at::<RunningWork>(&client, &base, "/api/running"),
+                Fetch::Ok(_)
+            ));
+            assert!(matches!(
+                fetch_sessions_at(&client, &base, "default"),
+                Fetch::Ok(_)
+            ));
+            assert!(matches!(
+                get_json_at::<UsageOverview>(&client, &base, "/api/usage/overview?days=7"),
+                Fetch::Ok(_)
+            ));
+        }
+        server.join().unwrap();
     }
 
     /// Tiny HTTP responder: replies to N requests with the given bodies, then
@@ -395,7 +442,7 @@ mod tests {
             200,
             r#"{"ok":true,"sessions":[{"id":"s1","title":"T","type":"chat","model":"m","agent_id":"a","updated":2.5,"schedule_run_id":null}],"limit":12}"#,
         )]);
-        let got = fetch_sessions_at(&base, "default");
+        let got = fetch_sessions_at(&agent(), &base, "default");
         match got {
             Fetch::Ok(rows) => {
                 assert_eq!(rows.len(), 1);
@@ -419,7 +466,7 @@ mod tests {
                 r#"[{"id":"old","title":"Old","type":"agent","model":"m","updated":1.0},{"id":"arch","archived":true,"updated":9.0}]"#,
             ),
         ]);
-        match fetch_sessions_at(&base, "default") {
+        match fetch_sessions_at(&agent(), &base, "default") {
             Fetch::Ok(rows) => {
                 assert_eq!(
                     rows.len(),
@@ -448,7 +495,7 @@ mod tests {
             let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"sessions\":[]}");
         });
         let started = std::time::Instant::now();
-        let got = fetch_sessions_at(&format!("http://{addr}"), "default");
+        let got = fetch_sessions_at(&agent(), &format!("http://{addr}"), "default");
         let elapsed = started.elapsed();
         assert!(matches!(got, Fetch::Unavailable), "timed out → Unavailable");
         assert!(elapsed >= Duration::from_millis(TIMEOUT_MS - 50));

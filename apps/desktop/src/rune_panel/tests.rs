@@ -423,6 +423,80 @@ fn cache_keeps_last_good_data_marks_stale_and_recovers() {
 }
 
 #[test]
+fn visible_panel_recovers_and_refreshes_without_a_badge_change() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let visible = Arc::new(AtomicBool::new(true));
+    let stopped = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let scheduler = Arc::new(RefreshScheduler {
+        inner: Mutex::new(RefreshInner::default()),
+        cv: Condvar::new(),
+        fetch: Box::new({
+            let calls = Arc::clone(&calls);
+            move || {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                FetchSet {
+                    running: if n == 1 {
+                        Fetch::Unavailable
+                    } else {
+                        Fetch::Ok(RunningWork {
+                            sessions: vec![RunningSession {
+                                id: format!("session-{n}"),
+                                title: String::new(),
+                            }],
+                            ..Default::default()
+                        })
+                    },
+                    sessions: Fetch::Ok(vec![]),
+                    overview: Fetch::Ok(UsageOverview::default()),
+                }
+            }
+        }),
+        publish: Box::new(move |data| {
+            let _ = tx.send(data);
+        }),
+        visible: Box::new({
+            let visible = Arc::clone(&visible);
+            move || visible.load(Ordering::SeqCst)
+        }),
+        stopped: Box::new({
+            let stopped = Arc::clone(&stopped);
+            move || stopped.load(Ordering::SeqCst)
+        }),
+    });
+    let worker = Arc::clone(&scheduler);
+    let thread = thread::spawn(move || {
+        worker.run_with_intervals(Duration::from_millis(120), Duration::from_millis(20))
+    });
+    let next = || {
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("visible panel needs a periodic refresh")
+    };
+    scheduler.request();
+    let initial = next();
+    assert_eq!(initial.running[0].id, "session-0");
+    scheduler.request();
+    let stale = next();
+    assert!(stale.stale);
+    assert_eq!(stale.running, initial.running);
+    // No more requests or count changes. The worker must repair the failed
+    // section and then reflect another session taking its place.
+    let recovered = next();
+    assert!(!recovered.stale);
+    assert_eq!(recovered.running[0].id, "session-2");
+    assert_eq!(next().running[0].id, "session-3");
+    visible.store(false, Ordering::SeqCst);
+    assert!(rx.recv_timeout(Duration::from_millis(260)).is_err());
+    stopped.store(true, Ordering::SeqCst);
+    scheduler.wake();
+    thread.join().unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[test]
 fn refresh_scheduler_is_single_flight_merges_pending_and_stops_when_hidden() {
     let calls = Arc::new(Mutex::new(0usize));
     let gate = Arc::new((Mutex::new(false), Condvar::new()));

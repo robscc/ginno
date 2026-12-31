@@ -1,6 +1,7 @@
 {
   "tasks": {
     "title": "后台任务",
+    "targetUnavailable": "暂时无法打开这条后台任务，任务可能已被移除。",
     "refresh": "刷新",
     "loading": "加载任务中…",
     "empty": "暂无后台任务。让 agent 在后台跑一条命令即可（bg_run）。",
