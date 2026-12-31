@@ -186,6 +186,15 @@ export function useComposerSend({
     sendDraft();
   }
 
+  /** 会话回顾「下一步」按钮：把这一步的文字填进输入框并立即发送（走同一条
+   *  sendDraft 管线：忙碌时入 steer 队列、被闸门挡住时文字留在输入框可编辑）。 */
+  function runRecapStep(step: string) {
+    const text = step.trim();
+    if (!text) return;
+    setInput(text);
+    sendDraft(false, text);
+  }
+
   // A completed async check can only resume the unchanged draft in this session.
   function resumeDraft(sid: string, verified = false) {
     const draft = latestDraft.current;
@@ -194,9 +203,12 @@ export function useComposerSend({
         && draft.target === target && draft.delegatedQuotes === delegatedQuotes) draft.sendDraft(verified);
   }
 
-  function sendDraft(verified = false) {
+  function sendDraft(verified = false, overrideText?: string) {
+    // overrideText：绕过当前 state 的替换文本（会话回顾「下一步」按钮同帧
+    // setInput 后立即发送用；React state 尚未刷新，不能从闭包的 input 读）。
+    const rawInput = overrideText !== undefined ? overrideText : input;
     // 显示形态 → 协议 token 还原（mention 选中后输入框存的是 emoji+名）。
-    const text = materializeMentions(input.trim(), mentionDisplayMap);
+    const text = materializeMentions(rawInput.trim(), mentionDisplayMap);
     const readyFiles = fileAttachments.filter((f) => !f.uploading);
     // In-flight gate, image half (pre-existing bug, both plain sends and
     // steers): readImage is async, so `attachments` lags a just-dropped image.
@@ -339,7 +351,7 @@ export function useComposerSend({
     // Final prune against the raw (untrimmed) input, deduped — only mentions
     // whose @kind:label token is still present are sent. The server treats this
     // structured list as authoritative (text tokens are its raw-client fallback).
-    const mentions = dedupeMentions(pruneMentions(mentionsRef.current[sid] ?? [], input));
+    const mentions = dedupeMentions(pruneMentions(mentionsRef.current[sid] ?? [], rawInput));
     inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
     // Not connected? No silent no-op — the bubble is still created and lands
     // in the failed state (red ❗) so the send attempt always has a visible
@@ -483,5 +495,5 @@ export function useComposerSend({
     }
   }
 
-  return { send, historyFor, inputHistoryRef, creating };
+  return { send, historyFor, inputHistoryRef, creating, runRecapStep };
 }

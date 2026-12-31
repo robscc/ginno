@@ -1646,7 +1646,11 @@
       "errorModel": "当前会话没有可用模型，无法生成回顾",
       "errorEmpty": "对话内容还不够生成回顾",
       "errorNetwork": "网络异常，未能获取回顾",
-      "errorFailed": "回顾生成失败，可稍后重试"
+      "errorFailed": "回顾生成失败，可稍后重试",
+      "runStep": "执行",
+      "runStepHint": "填入输入框并发送这条下一步",
+      "runStepAria": "执行下一步：{step}",
+      "runStepDisabled": "当前无法发送（处理中、等待确认或输入已锁定）"
     }
   }
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionRecapState } from "./useSessionRecap";
@@ -22,8 +24,18 @@ const base: SessionRecapState = {
   dismissedAt: null,
 };
 
-const render = (over: Partial<SessionRecapState> = {}) => renderToStaticMarkup(
-  <SessionRecapCard state={{ ...base, ...over }} onToggle={() => {}} onDismiss={() => {}} onGenerate={() => {}} />,
+const render = (
+  over: Partial<SessionRecapState> = {},
+  opts: { stepDisabled?: boolean } = {},
+) => renderToStaticMarkup(
+  <SessionRecapCard
+    state={{ ...base, ...over }}
+    onToggle={() => {}}
+    onDismiss={() => {}}
+    onGenerate={() => {}}
+    onRunStep={() => {}}
+    stepDisabled={opts.stepDisabled}
+  />,
 );
 
 describe("SessionRecapCard", () => {
@@ -47,6 +59,39 @@ describe("SessionRecapCard", () => {
     expect(render({ recap: null, loading: true })).toContain("anim-slide-in");
     // 折叠态不渲染正文（无淡入节点）
     expect(render({ expanded: false })).not.toContain("animate-fade-in");
+  });
+
+  it("next-step rows reveal a Run button on hover/focus (hidden by default)", () => {
+    const html = render();
+    // 两条下一步 → 两个「执行」按钮，每个 li 是命名 group
+    expect(html.match(/data-testid="recap-step-run"/g)?.length).toBe(2);
+    expect(html.match(/data-testid="recap-step"/g)?.length).toBe(2);
+    expect(html).toContain("group/step");
+    // 默认不可见不可点（只在 hover / focus-within / focus-visible 时显形）
+    expect(html).toContain("opacity-0");
+    expect(html).toContain("pointer-events-none");
+    expect(html).toContain("group-hover/step:opacity-100");
+    expect(html).toContain("group-hover/step:pointer-events-auto");
+    expect(html).toContain("group-focus-within/step:opacity-100");
+    expect(html).toContain("focus-visible:opacity-100");
+    // 按钮文案与无障碍标签（含步骤文本）
+    expect(html).toContain("recap.runStep");
+    expect(html).toContain("recap.runStepAria:补测试");
+    expect(html).toContain("recap.runStepHint");
+  });
+
+  it("step buttons are disabled when the session cannot send right now", () => {
+    const html = render({}, { stepDisabled: true });
+    // 只有两个下一步按钮被禁用（其余图标按钮不禁用）
+    expect(html.match(/disabled=""/g)?.length).toBe(2);
+    expect(html.match(/data-testid="recap-step-run"/g)?.length).toBe(2);
+    expect(html).toContain("recap.runStepDisabled");
+  });
+
+  it("Run button wiring: click calls onRunStep(step) with the step text", () => {
+    const src = readFileSync(fileURLToPath(new URL("./SessionRecapCard.tsx", import.meta.url)), "utf8");
+    expect(src).toContain("onClick={() => onRunStep(step)}");
+    expect(src).toContain("onRunStep: (step: string) => void;");
   });
 
   it("collapsed card keeps summary but hides next steps", () => {
