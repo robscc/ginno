@@ -332,6 +332,24 @@ async def test_no_signal_no_inferred_idle_or_wait(clock):
     )
 
 
+async def test_navigate_does_not_need_a_fresh_snapshot_after_page_load(clock):
+    track = activity.tracks["extension"]
+    observe(track)
+    send = AsyncMock(return_value="Navigated to page")
+    args = {"tabId": 1, "url": "https://example.com/"}
+    await activity.run("extension", "a", "browser_navigate", args, True, send)
+    # 页面加载完成发出的 navigation 事件让旧快照失效（ref/坐标动作必须重读），
+    # 但不该拦住下一次整页导航本身。
+    track.invalidate(1, "navigation")
+    await activity.run("extension", "a", "browser_navigate", args, True, send)
+    assert send.await_count == 2
+    with pytest.raises(relay.RelayRejected, match="STALE_SNAPSHOT"):
+        await activity.run(
+            "extension", "a", "browser_form_input",
+            {"tabId": 1, "ref": "ref_1", "value": "x"}, True, send,
+        )
+
+
 async def test_equal_tab_ids_cannot_retarget_between_backends(clock):
     observe(activity.tracks["extension"])
     send = AsyncMock(return_value="[ref_2] button")

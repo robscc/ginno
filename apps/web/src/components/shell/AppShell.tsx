@@ -355,7 +355,9 @@ function WorkspaceShell({ children }: { children: React.ReactNode }) {
     sidebarScrollTop.current[sidebarSpace] = el.scrollTop;
   }, [sidebarSpace]);
   const [actionsHost, setActionsHost] = useState<HTMLDivElement | null>(null);
-  const layout = useWorkspaceLayout(!sidebarCollapsed, g.rightTab === "code");
+  // 宽面板（代码树+编辑器 / 浏览器）把聊天区让到最小可读宽度，而不是保留 560px 阅读区。
+  const wideRight = g.rightTab === "code" || g.rightTab === "browser";
+  const layout = useWorkspaceLayout(!sidebarCollapsed, wideRight);
   const single = layout.mode === "single";
   const drawer = layout.mode === "drawer";
   const focused = focusMode && !single;
