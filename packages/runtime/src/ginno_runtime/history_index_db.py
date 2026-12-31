@@ -264,6 +264,9 @@ def _store_meta_only(slug: str, session_id: str, meta: dict) -> bool:
 
 def forget(slug: str, session_id: str) -> None:
     """Drop all derived history data for one session (best effort)."""
+    from . import history_images
+
+    history_images.forget(slug, session_id)
     try:
         conn = _open()
         try:

@@ -288,7 +288,8 @@ def test_sessions_openapi_contract_snapshot() -> None:
     # 会话回顾 GET /api/sessions/{id}/recap + POST 同名 → 43。
     # 侧栏索引版本 HEAD /api/sessions → 44。
     # 会话浏览器偏好 POST /api/sessions/{session_id}/browser-preferences → 45。
-    assert meta["endpoints"] == 45, f"sessions 端点数漂移: {meta['endpoints']}"
+    # 按需读取会话内联原图与缩略图 → 46。
+    assert meta["endpoints"] == 46, f"sessions 端点数漂移: {meta['endpoints']}"
     _assert_snapshot("sessions", contract, meta)
 
 

@@ -54,7 +54,7 @@ export type Block =
   | { kind: "text"; text: string; relay_resolutions?: RelayResolution[]; requestId?: string }
   // `url` is set for user uploads (data URL). Code-generated images carry a
   // file-ledger `fileId` (+ mtime for cache-busting) resolved via imageUrl().
-  | { kind: "image"; url?: string; fileId?: string; name?: string; mtime?: number }
+  | { kind: "image"; historyImage?: string; width?: number; height?: number; url?: string; fileId?: string; name?: string; mtime?: number }
   | { kind: "file"; fileId?: string; name: string; path?: string; fileKind?: string }
   // Slash-skill invocation (/name …): the persisted HumanMessage carries the
   // SKILL.md injection; history replay folds it into this chip + user request.

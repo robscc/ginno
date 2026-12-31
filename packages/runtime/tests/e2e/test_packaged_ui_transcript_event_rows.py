@@ -2581,3 +2581,35 @@ def test_save_messages_requires_isolation(monkeypatch, use_real_path):
     monkeypatch.setitem(save_messages.__globals__, "FileCheckpointer", lambda *a: pytest.fail("unsafe seed"))
     with pytest.raises(RuntimeError, match="GINNO_HOME"):
         save_messages("isolation-probe", [])
+
+
+def test_inline_history_thumbnail_retry_and_original(app):
+    import base64
+    import io
+
+    from PIL import Image
+
+    page, port, sid = app
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 600), "blue").save(buf, format="PNG")
+    data = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    save_messages(sid, [HumanMessage(id="photo", content=[
+        {"type": "text", "text": "Photo question"}, {"type": "image_url", "image_url": {"url": data}},
+    ]), AIMessage(id="caption", content="Blue")])
+    requests = []
+    page.on("request", lambda req: requests.append(req.url) if "/history/images/" in req.url else None)
+    page.route("**/history/images/*?edge=640", lambda route: route.abort(), times=1)
+    open_session(page, port, sid)
+    row = page.locator('[data-msg-id="photo"]')
+    row.get_by_role("button", name="Retry", exact=True).click(timeout=15000)
+    thumb = row.locator('img[src*="edge=640"]')
+    expect(thumb).to_be_visible()
+    thumb.evaluate("img => img.decode()")
+    assert thumb.evaluate("img => img.naturalWidth") == 640
+    assert requests and all("edge=640" in url for url in requests)
+    thumb.click()
+    original = page.locator('.lightbox-img img')
+    expect(original).to_be_visible()
+    original.evaluate("img => img.decode()")
+    assert original.evaluate("img => img.naturalWidth") == 1200
+    assert requests[-1] == requests[0].split("?")[0]

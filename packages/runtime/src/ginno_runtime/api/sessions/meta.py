@@ -9,12 +9,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import HTTPException, Query, Response
+from fastapi import Header, HTTPException, Query, Response
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from ... import context_activity
-from ... import history_index
+from ... import history_images, history_index
 from ... import providers as prov_mod
 from ... import server_shared as shared
 from ...checkpointer import FileCheckpointer
@@ -503,6 +503,7 @@ async def get_session_history(
     revision: str | None = None,
     target: str | None = None,
     index: bool = False,
+    x_ginno_image_refs: Annotated[str | None, Header()] = None,
 ) -> dict:
     """Replay full history, or request a complete-turn page with tool summaries.
 
@@ -514,6 +515,8 @@ async def get_session_history(
     """
     from ...worker_bus.question_sync import reconcile_on_read
 
+    refs = x_ginno_image_refs == "1" and (index or turns is not None)
+    response.headers["Vary"] = "X-Ginno-Image-Refs, X-Ginno-Language"
     has_resolutions = await reconcile_on_read(session_id)
     version_before = None
     if index and turns is None and not has_resolutions:
@@ -538,6 +541,8 @@ async def get_session_history(
                 revision=revision, target=target, index=index,
             )
             if fast is not None:
+                if refs:
+                    return await run_in_threadpool(history_images.project, fast, session_id, index)
                 return fast
     slug, checkpoint = await _history_snapshot(session_id)
     if not checkpoint and turns is None and not index:
@@ -580,7 +585,31 @@ async def get_session_history(
         )
         return {"ok": True, "messages": rows, "last_error": last_error or None, "page": page, **activity}
 
-    return await run_in_threadpool(project)
+    def transport():
+        result = project()
+        return history_images.project(result, session_id, index) if refs else result
+
+    return await run_in_threadpool(transport)
+
+
+@router.get("/api/sessions/{session_id}/history/images/{key}", response_class=Response)
+async def history_image(session_id: str, key: str, edge: int = 0) -> Response:
+    import re
+
+    if not re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f]{64}", key) or edge not in (0, 256, 640):
+        raise HTTPException(404)
+    slug = _session_slug(session_id)
+    if not slug:
+        raise HTTPException(404)
+    async with history_images.limiter():
+        result = await run_in_threadpool(history_images.load, slug, session_id, key, edge)
+    if not result:
+        raise HTTPException(404)
+    body, mime = result
+    return Response(body, media_type=mime, headers={
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    })
 
 
 @router.get("/api/sessions/{session_id}/history/tools/{key}")
