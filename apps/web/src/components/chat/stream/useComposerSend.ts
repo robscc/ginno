@@ -106,7 +106,7 @@ export function useComposerSend({
   attemptSend: (sid: string, payload: SendPayload, userMsgId?: string, fromComposer?: boolean) => void;
   isReplacingSession: (sid: string) => boolean;
   pendingModelSave: (sid: string) => Promise<boolean> | undefined;
-  onSubmit: () => void;
+  onSubmit: (fromRecap?: boolean) => void;
   storeRef: { current: Record<string, ChatMsg[]> };
   busyBySessionRef: { current: Record<string, boolean> };
   mentionsRef: { current: Record<string, ResolvedMention[]> };
@@ -311,7 +311,7 @@ export function useComposerSend({
         return;
       }
     }
-    onSubmit();
+    onSubmit(overrideText !== undefined);
     // attemptSend appends the local turn synchronously, even when delivery fails.
     // A steer instead belongs to the current turn. Keep this local to the selected app.
     const track = () => {

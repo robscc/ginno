@@ -148,11 +148,15 @@ export function useSessionRecap(
     setState((prev) => ({ ...prev, expanded: !prev.expanded }));
   }, []);
 
+  const collapse = useCallback(() => {
+    setState(prev => prev.expanded ? { ...prev, expanded: false } : prev);
+  }, []);
+
   const dismiss = useCallback(() => {
     setState((prev) => ({ ...prev, dismissedAt: prev.recap?.generated_at ?? Date.now() }));
   }, []);
 
   // Never expose the previous session's recap during the switch frame.
   const visibleState = state.forSid === sid ? state : EMPTY;
-  return { state: visibleState, generateManual, toggle, dismiss };
+  return { state: visibleState, generateManual, toggle, collapse, dismiss };
 }
