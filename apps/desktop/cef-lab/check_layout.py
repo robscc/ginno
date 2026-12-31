@@ -139,7 +139,7 @@ def verify_layout(address, session, other_session, request_reveal):
         reveal.wait_for()
         assert not reveal.is_checked()
         background = page.get_by_role(
-            "checkbox", name="Keep controlling the visible page when switching apps"
+            "checkbox", name="Allow background operation on the visible tab"
         )
         share = page.get_by_role(
             "checkbox", name="Share this chat’s sign-in state with new tabs"
@@ -162,6 +162,7 @@ def verify_layout(address, session, other_session, request_reveal):
 
         assert not background.is_checked() and share.is_checked()
         toggle(background)
+        page.get_by_text("With automatic control enabled", exact=False).wait_for()
         toggle(share)
         toggle(reveal)
         page.locator("[data-browser-access]").get_by_role(

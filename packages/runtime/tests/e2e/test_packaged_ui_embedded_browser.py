@@ -84,6 +84,7 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
         # The fake native endpoint owns only this fixture's in-memory blank tab.
         grants = []
         pending_returns = []
+        acquisition_flags = []
         observed = []
 
         def give_tab(value):
@@ -104,6 +105,9 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
                 for line in stream:
                     payload = json.loads(line)
                     if "acquire" in payload:
+                        acquisition_flags.append(
+                            (payload["background"], payload["backgroundStart"])
+                        )
                         grants.append(
                             {
                                 "id": 1,
@@ -204,10 +208,24 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
                     "checkbox", name="Automatically control the built-in browser in this chat"
                 )
                 expect(automatic).not_to_be_checked()
+                background = page.get_by_role(
+                    "checkbox", name="Allow background operation on the visible tab"
+                )
+                expect(background).not_to_be_checked()
                 if accept == "automatic":
                     automatic.click()
                     expect(automatic).to_be_checked()
                     expect(automatic).to_be_enabled()
+                    if width == 1000:
+                        background.click()
+                        expect(background).to_be_checked()
+                        expect(background).to_be_enabled()
+                        expect(
+                            page.get_by_text("With automatic control enabled", exact=False)
+                        ).to_be_visible()
+                        assert page.locator("[data-browser-access] fieldset").evaluate(
+                            "el=>el.scrollWidth<=el.clientWidth"
+                        )
                 button("Open built-in browser").click()
                 page.wait_for_function("calls.some(c => c.action === 'layout')")
                 expect(page.get_by_role("textbox", name="Enter an HTTPS address")).to_be_visible()
@@ -268,6 +286,7 @@ def test_packaged_browser_from_session_actions(tmp_path, accept, width):
                     ).to_be_visible(timeout=16000)
                     expect(card).to_have_count(0)
                     assert not decisions and len(grants) == 1
+                    assert acquisition_flags == [(width == 1000, width == 1000)]
                     assert page.evaluate("calls.every(c => c.action !== 'give')")
                     button("Collapse panel").click()
                     button("Session actions").click()

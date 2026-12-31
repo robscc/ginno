@@ -77,6 +77,9 @@ static __weak WKWebView *web;
 static NSTimer *pump;
 static BOOL closing, smoke;
 static double heartbeat;
+// Distinguish the originally exposed page from a replacement while a caller
+// is waiting for the page to finish loading or the window to regain focus.
+static NSInteger visibleGeneration;
 static int active = -1;
 static uint32_t lastSeq;
 static NSInteger generation;
@@ -117,6 +120,7 @@ static void hold(Pane *p) {
 static void hideAll(void) {
   if (active >= 0) {
     Pane *p = &pages[active];
+    visibleGeneration++;
     p->pendingReturn = nil;
     hold(p);
     p->container.hidden = YES;
@@ -344,7 +348,8 @@ int ginno_cef_start(const char *dir, int headless) {
     return 0;
   smoke = headless;
   fixtureOrigin = [NSString stringWithUTF8String:getenv("LAB_FIXTURE")];
-  startURL = [fixtureOrigin stringByAppendingString:@"/start"];
+  startURL = getenv("LAB_BACKGROUND") ? @"about:blank"
+                                       : [fixtureOrigin stringByAppendingString:@"/start"];
 #else
   startURL = @"about:blank";
 #endif
@@ -585,7 +590,7 @@ static NSDictionary *info(Pane *p) {
     // while the runtime deliberately requires a real boolean for this grant.
     @"continuous" : (p->agent && p->controlRequest != nil) ? @YES : @NO,
 #ifdef GINNO_CEF_LAB
-    @"home" : @([url hasPrefix:[fixtureOrigin stringByAppendingString:@"/"]])
+    @"home" : ([url isEqual:startURL] || [url hasPrefix:[fixtureOrigin stringByAppendingString:@"/"]]) ? @YES : @NO
 #else
     @"home" : @([url isEqual:startURL])
 #endif
@@ -798,6 +803,59 @@ int ginno_cef_view(void *raw, uint32_t seq, int op, int tid, const char *sid,
     return 1;
   }
 }
+// Normal headless regressions simulate a foreground application. The dedicated
+// background scenario uses the real non-activating lab application's focus.
+static BOOL browserAppActive(void) {
+#ifdef GINNO_CEF_LAB
+  if (smoke && !getenv("LAB_BACKGROUND"))
+    return YES;
+#endif
+  return NSApp.active;
+}
+
+static BOOL browserWindowVisible(void) {
+  return web.window && (smoke || (web.window.visible && !web.window.miniaturized && !NSApp.hidden));
+}
+
+// Return only readiness codes and an opaque generation, never another chat's
+// tab id, URL or title. window visibility and fresh layout remain mandatory.
+static NSString *tryAcquire(Pane *p, NSDictionary *msg, NSDictionary *claim) {
+  if (closing || !pump)
+    return @"disconnected";
+  if (msg[@"viewGeneration"] &&
+      [msg[@"viewGeneration"] integerValue] != visibleGeneration)
+    return @"changed";
+  if (web.window && !browserWindowVisible())
+    return @"window_hidden";
+  if (!p || p->closing || ![p->sid isEqual:msg[@"sid"]] || !p->container ||
+      p->container.hidden || !browserWindowVisible())
+    return @"pane_hidden";
+  if (msg[@"tid"] && p->tid != [msg[@"tid"] integerValue])
+    return @"changed";
+  if (NSProcessInfo.processInfo.systemUptime - heartbeat > 1.8)
+    return @"stale_layout";
+  if (p->failed)
+    return @"load_failed";
+  if (!p->host || !p->url.length || [info(p)[@"loading"] boolValue])
+    return @"loading";
+  if (![claim isKindOfClass:NSDictionary.class] ||
+      ![claim[@"request"] isKindOfClass:NSString.class] ||
+      [claim[@"request"] length] != 32 || [claim[@"accent"] count] != 3)
+    return @"changed";
+  // Continuing control and starting control have distinct consent requirements.
+  // Only the private runtime bridge can attest to the per-chat auto grant.
+  BOOL permitted = p->agent ? p->allowBackground : [msg[@"backgroundStart"] boolValue];
+  if (!browserAppActive() && (!permitted || ![msg[@"background"] boolValue] ||
+                              ![claim[@"background"] boolValue]))
+    return @"foreground_required";
+  if (p->agent)
+    return @"owned";
+  if (p->pendingReturn && NSProcessInfo.processInfo.systemUptime < p->returnDeadline)
+    return @"handoff";
+  return view(web, p->sid, (int)p->tid, 4, NULL, nil, p->epoch, claim, NO)
+             ? @"acquired" : @"changed";
+}
+
 // Recheck the currently visible document just before sending every event.
 void ginno_cef_rpc(int mid, const char *raw) {
   @autoreleasepool {
@@ -810,32 +868,26 @@ void ginno_cef_rpc(int mid, const char *raw) {
     // inherited channel. No CDP command or UI layout can perform this step.
     NSDictionary *claim = msg[@"acquire"];
     if (claim && !msg[@"method"] && !msg[@"confirm"]) {
-      const char *state = "\"opening\"";
-      BOOL same = p && !closing && !p->closing && [p->sid isEqual:msg[@"sid"]];
-      if (same && p->host && web.window && !p->container.hidden &&
-          (smoke || (web.window.visible && NSApp.active &&
-                     NSProcessInfo.processInfo.systemUptime - heartbeat <= 1.8))) {
-        if (p->failed || (msg[@"tid"] && p->tid != [msg[@"tid"] integerValue])) {
-          state = "\"changed\"";
-        } else if (p->agent) {
-          state = "\"owned\"";
-        } else if (p->url.length && ![info(p)[@"loading"] boolValue]) {
-          BOOL valid = [claim isKindOfClass:NSDictionary.class] &&
-                       [claim[@"request"] isKindOfClass:NSString.class] &&
-                       [claim[@"request"] length] == 32 &&
-                       [claim[@"accent"] count] == 3;
-          if (valid && view(web, p->sid, (int)p->tid, 4, NULL, nil, p->epoch, claim, NO))
-            state = "\"acquired\"";
-          else
-            state = "\"changed\"";
-        }
+      NSString *state = tryAcquire(p, msg, claim);
+      id result = state;
+      BOOL retry = [@[@"foreground_required", @"loading", @"pane_hidden",
+                      @"window_hidden", @"stale_layout"] containsObject:state];
+      if (retry && msg[@"readiness"]) {
+        NSMutableDictionary *wait = [@{@"state" : state} mutableCopy];
+        if (p && [p->sid isEqual:msg[@"sid"]])
+          wait[@"viewGeneration"] = @(visibleGeneration);
+        result = wait;
+      } else if (retry) {
+        result = @"opening"; // Legacy runtime only understands string replies.
       }
-      ginno_cef_reply(mid, 1, state, strlen(state));
+      NSData *data = [NSJSONSerialization dataWithJSONObject:result
+                                                     options:NSJSONWritingFragmentsAllowed
+                                                       error:nil];
+      ginno_cef_reply(mid, 1, data.bytes, data.length);
       return;
     }
     if (!p || p->closing || closing || !p->host || p->container.hidden ||
-        !web.window || (!smoke && !web.window.visible) ||
-        ![p->sid isEqual:msg[@"sid"]]) {
+        !browserWindowVisible() || ![p->sid isEqual:msg[@"sid"]]) {
       ginno_cef_reply(mid, 0, NULL, 0);
       return;
     }
@@ -866,7 +918,7 @@ void ginno_cef_rpc(int mid, const char *raw) {
       return;
     }
     if (!p->agent || p->failed || !allowed(p->url) ||
-        (!smoke && !NSApp.active &&
+        (!browserAppActive() &&
          (!p->allowBackground || ![msg[@"background"] boolValue])) ||
         (!smoke && NSProcessInfo.processInfo.systemUptime - heartbeat > 1.8)) {
       ginno_cef_reply(mid, 0, NULL, 0);
