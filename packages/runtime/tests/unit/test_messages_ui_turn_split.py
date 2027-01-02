@@ -239,3 +239,28 @@ def test_recovery_turn_survives_compaction_and_history_addressing():
     assert [b["turnId"] for b in bubbles] == ["turn-a", "lw-auto", "keep_old", "turn-a", "turn-b"]
     assert bubbles[2]["blocks"][0]["legacyResume"]
     assert "legacyResume" not in bubbles[3]["blocks"][0]
+
+
+def test_legacy_double_restart_matches_the_prior_turn_even_after_compaction():
+    from ginno_runtime.compaction import _copy_with_new_id
+    from ginno_runtime.lastwords_restore import _source_id
+
+    sid = "s-legacy"
+    rid = _source_id({"session_id": sid, "turn_id": "original"})
+
+    def receipt(mid, **extra):
+        return HumanMessage(content="[lastwords]", id=mid, additional_kwargs={
+            "ginno_lastwords": {"session_id": sid, "reason": "dev-swap", **extra},
+            "ginno_task_event": {"task": "lastwords-s-legacy", "kind": "lastwords"},
+        })
+
+    messages = [HumanMessage(id="original", content="question"), AIMessage(content="first"),
+                receipt("lw-one", recovery_id=rid), AIMessage(content="second"),
+                receipt(f"lastwords-{rid}"), receipt("lw-two", recovery_id=rid), AIMessage(content="third")]
+    rows = _messages_to_ui([_copy_with_new_id(_copy_with_new_id(m)) for m in messages], "dev", session_id=sid)
+    notice, continued = _bubbles(rows)[-1]["blocks"][:2]
+    assert notice["recovery"] == {"sourceTurnId": "lw-one", "recoveryId": rid}
+    assert continued["recovery"] == {**notice["recovery"], "resumeTurnId": "lw-two"}
+    unrelated = [HumanMessage(id="different", content="new"), AIMessage(content="other"), *messages[4:]]
+    rows = _messages_to_ui(unrelated, "dev", session_id=sid)
+    assert all("recovery" not in block for block in _bubbles(rows)[-1]["blocks"])

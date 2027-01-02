@@ -127,6 +127,36 @@ def starts_ui_turn(message: Any) -> bool:
     return isinstance(message, HumanMessage) and _human_starts_ui_turn(message)
 
 
+def _legacy_recovery_link(
+    ui: list[dict], marker: dict, trace_id: str, session_id: str | None,
+) -> dict | None:
+    """Reconstruct only a provable link for checkpoints from before recovery metadata."""
+    if not session_id or marker.get("session_id") != session_id or not ui or ui[-1]["role"] != "assistant":
+        return None
+    from ..lastwords_restore import _source_id
+
+    prior = ui[-1]
+    source = prior.get("turnId")
+    if not source and len(ui) > 1 and ui[-2]["role"] == "user":
+        source = ui[-2].get("turnId")
+    if not source:
+        return None
+    # Original recoveries derived the receipt UUID from the UI turn. A
+    # subsequent restart can reuse it only across an already linked segment.
+    rid = _source_id({"session_id": session_id, "registered_turn_id": source})
+    for block in prior["blocks"]:
+        if block.get("ev") != "lastwords":
+            break
+        previous = block.get("recovery") or {}
+        if previous.get("resumeTurnId") == source and not previous.get("backgroundOnly"):
+            rid = previous.get("recoveryId")
+    if trace_id == f"lastwords-{rid}":
+        return {"sourceTurnId": source, "recoveryId": rid}
+    if trace_id.startswith("lw-") and marker.get("recovery_id") == rid:
+        return {"sourceTurnId": source, "recoveryId": rid, "resumeTurnId": trace_id}
+    return None
+
+
 def _messages_to_ui(
     messages: list[Any],
     agent_id: str | None,
@@ -434,7 +464,14 @@ def _messages_to_ui(
                 if task_blocks[0]["ev"] != "lastwords":
                     assistant_turn = trace_id
                 marker = kwargs.get("ginno_lastwords")
+                link = marker.get("recovery") if isinstance(marker, dict) else None
+                if task_blocks[0]["ev"] == "lastwords" and isinstance(marker, dict):
+                    if link is None and isinstance(trace_id, str):
+                        link = _legacy_recovery_link(ui, marker, trace_id, session_id)
+                    if isinstance(link, dict):
+                        task_blocks[0]["recovery"] = link
                 if (task_blocks[0]["ev"] == "lastwords" and isinstance(trace_id, str)
+                        and (not isinstance(link, dict) or link.get("resumeTurnId") == trace_id)
                         and (trace_id.startswith("lw-") or (
                             trace_id.startswith("keep_") and isinstance(marker, dict)
                             and marker.get("recovery_id")

@@ -418,10 +418,11 @@ class TestRecover:
         (isolated_home / "settings.json").write_text(
             json.dumps({"devswap": {"lastwords": {"mode": "notify"}}})
         )
-        _write_valid("s-auto", reason="dev-swap")
+        _write_valid("s-auto", reason="dev-swap", turn_id="segment", registered_turn_id="ui-turn")
+        graph = FakeGraph()
         monkeypatch.setattr(
             "ginno_runtime.api.sessions._ensure_session",
-            lambda sid: _fake_session(sid, FakeGraph()),
+            lambda sid: _fake_session(sid, graph),
         )
         calls: list[dict] = []
 
@@ -477,6 +478,12 @@ class TestRecover:
         assert calls[0]["kw"]["origin"] == "lastwords"
         assert not lastwords._path("s-auto").exists()
         assert "s-auto" not in lastwords._PENDING_RESUME
+
+        notice = graph.updates[0][1]["messages"][0].additional_kwargs["ginno_lastwords"]["recovery"]
+        assert notice["sourceTurnId"] == "ui-turn" and "resumeTurnId" not in notice
+        live = cfg["_lastwords_recovery"]
+        assert live == {**notice, "resumeTurnId": cfg["turn_id"]}
+        assert live == calls[0]["kw"]["user_extra_kwargs"]["ginno_lastwords"]["recovery"]
 
         # 第三段：重复确认 → no_pending（exactly-once）
         assert (await lastwords.resume_pending("s-auto"))["ok"] is False

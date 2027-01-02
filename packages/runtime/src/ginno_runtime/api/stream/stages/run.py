@@ -364,6 +364,9 @@ async def _emit_turn_start(ctx: StreamTurnCtx) -> None:
                     for i in _echo_imgs
                     if isinstance(i, dict) and i.get("data")
                 ]
+        recovery = ctx._cfg_conf.get("_lastwords_recovery")
+        if isinstance(recovery, dict) and recovery.get("resumeTurnId") == ctx.ui_turn_id:
+            _ts_payload["recovery"] = recovery
         task_events = ctx._cfg_conf.get("task_events")
         if task_events:
             _ts_payload["task_events"] = task_events

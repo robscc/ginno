@@ -50,6 +50,14 @@ export type CodeModeStep = {
 
 export type HistoryToolRef = { sessionId: string; key: string; lines: number; chars: number };
 
+/** A notice has no destination until a runtime actually resumes the turn. */
+export interface RecoveryLink {
+  recoveryId: string;
+  sourceTurnId: string;
+  resumeTurnId?: string;
+  backgroundOnly?: boolean;
+}
+
 export type Block =
   | { kind: "text"; text: string; relay_resolutions?: RelayResolution[]; requestId?: string }
   // `url` is set for user uploads (data URL). Code-generated images carry a
@@ -161,7 +169,7 @@ export type Block =
   // watch/停止的合成消息是模型侧输入，UI 只出这一行极薄标记——完整状态由
   // 同 transcript 里 bg_run 的常驻 TaskCard 承载（toolBlocks 特判渲染）。
   // ev: finished|stopped|timeout|interrupted|failed_to_start|healthy|watch。
-  | { kind: "task_event"; taskId: string; ev: string; title?: string; legacyResume?: boolean;
+  | { kind: "task_event"; taskId: string; ev: string; title?: string; legacyResume?: boolean; recovery?: RecoveryLink;
       exit?: number | null; dur?: string; log?: string }
   // 拆分方案卡片（P2 共享契约 1/2）：由 subagent.plan WS 事件驱动（live 追加，
   // 不持久化——未确认的方案没有落 checkpoint 的意义）。组件本体在

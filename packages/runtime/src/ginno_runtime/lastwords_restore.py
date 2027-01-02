@@ -285,6 +285,19 @@ def _receipt_path(session_id: str) -> Path:
     return lastwords_dir() / "receipts" / f"{session_id}.json"
 
 
+def recovery_link(snap: dict, resume_turn_id: str | None = None) -> dict:
+    """Only a real continuation gets a destination. Receipts can span restarts."""
+    link = {
+        "recoveryId": snap.get("recovery_id"),
+        "sourceTurnId": snap.get("registered_turn_id") or snap.get("turn_id"),
+    }
+    if resume_turn_id:
+        link["resumeTurnId"] = resume_turn_id
+    if snap.get("background_only"):
+        link["backgroundOnly"] = True
+    return link
+
+
 def _source_id(snap: dict) -> str:
     turn = (snap.get("task_attempt") or snap.get("registered_turn_id") or snap.get("turn_id")
             or f"legacy-{snap.get('ts')}")

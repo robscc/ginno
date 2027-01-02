@@ -19,7 +19,7 @@ from . import paths
 
 _log = logging.getLogger("ginno.history_index")
 
-FORMAT = 6  # Rebuild idle task replies with their own turn IDs.
+FORMAT = 7  # Include lastwords recovery links in projected receipt blocks.
 _TAIL_SIG_BYTES = 4096
 _META_CACHE_MAX = 32
 _META_CACHE_BYTES_MAX = 8 * 1024 * 1024

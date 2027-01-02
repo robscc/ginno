@@ -112,6 +112,58 @@ def test_lastwords_keeps_one_bubble_live_and_after_compaction(app):
     verify()
 
 
+def test_lastwords_pending_notification_and_repeated_recovery_share_bubble(app):
+    from ginno_runtime.compaction import _copy_with_new_id
+
+    page, port, sid = app
+    capture_socket(page)
+    first = {"recoveryId": "same", "sourceTurnId": "start", "resumeTurnId": "lw-first"}
+    pending = {"recoveryId": "same", "sourceTurnId": "lw-first"}
+    second = {**pending, "resumeTurnId": "lw-second"}
+
+    def event(link):
+        return HumanMessage(content="[lastwords] restart", id=link.get("resumeTurnId", "lastwords-same"),
+                            additional_kwargs={
+                                "ginno_lastwords": {"recovery": link},
+                                "ginno_task_event": {"kind": "lastwords", "title": "Recovery receipt",
+                                                     "task": "lastwords-test"},
+                            })
+
+    def answer(mid):
+        return AIMessage(content=f"Reply {mid}", id=mid, additional_kwargs={"agent_id": "dev"})
+
+    messages = [HumanMessage(content="Initial request", id="start"), answer("one"), event(first),
+                answer("two"), event(pending)]
+    save_messages(sid, messages)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    transcript = page.locator("[data-chat-scroll]")
+    expect(transcript.get_by_text("Recovery receipt", exact=False).last).to_be_visible()
+    send_frame(page, sid, "turn.start", turn_id="lw-second", agent_id="dev",
+               text="[lastwords] Recovery context", recovery=second)
+    send_frame(page, sid, "token.delta", turn_id="lw-second", content="Reply three")
+
+    def verify():
+        card = transcript.locator("[data-recovery-group]")
+        for name in ("one", "two", "three"):
+            expect(card.get_by_text(f"Reply {name}", exact=True)).to_be_visible()
+        expect(card.get_by_text("Runtime restarted · Work resumed", exact=True)).to_have_count(2)
+        expect(transcript.locator('[data-message-bubble="assistant"]')).to_have_count(1)
+        expect(transcript.get_by_text("Recovery receipt", exact=False)).not_to_be_visible()
+
+    verify()
+    send_frame(page, sid, "message.end", turn_id="lw-second")
+    messages.extend([event(second), answer("three")])
+    save_messages(sid, [_copy_with_new_id(_copy_with_new_id(m)) for m in messages])
+    open_session(page, port, sid)
+    verify()
+    messages.extend([HumanMessage(content="New real request", id="next"), answer("four")])
+    save_messages(sid, messages)
+    open_session(page, port, sid)
+    expect(transcript.locator('[data-message-bubble="assistant"]')).to_have_count(2)
+    expect(transcript.locator("[data-recovery-group]")).not_to_contain_text("Reply four")
+
+
 def test_double_backspace_recalls_pending_steers_for_editing(app):
     page, port, sid = app
     capture_socket(page)
