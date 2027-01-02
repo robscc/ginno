@@ -238,7 +238,13 @@ def test_background_task_bubble_keeps_title_and_fetches_log_only_on_expand(app, 
     bubble = transcript.locator('[data-task-receipt="bubble"]')
     expect(bubble).to_have_count(1)
     expect(bubble.get_by_text(title, exact=True)).to_be_visible()
-    expect(bubble).to_contain_text("任务完成 · exit 0")
+    expect(bubble).to_contain_text("已完成")
+    expect(bubble).to_contain_text("exit 0")
+    expect(bubble).to_have_attribute("data-tone", "ok")
+    if width == 1280:
+        assert bubble.bounding_box()["height"] <= 48
+    else:
+        assert bubble.locator(".task-result-title").bounding_box()["y"] < bubble.locator(".task-result-meta").bounding_box()["y"]
     expect(bubble).to_contain_text("37m 38s")
     assert bubble.evaluate("el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")
     assert not requests

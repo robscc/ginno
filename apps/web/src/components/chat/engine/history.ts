@@ -184,20 +184,23 @@ export function readHistory(
 /** Keep ephemeral rows and a live turn when a reader fetches older history. */
 export function appendLiveHistory(rows: ChatMsg[], current: ChatMsg[]): ChatMsg[] {
   const ids = new Set(rows.map((row) => row.id));
-  // turn.start emits a separate system row. Replay embeds those same events
-  // at the start of the reply. Only retire a fully matched batch in that turn.
-  const receipts = new Map(rows.filter(row => row.turnId && row.role === "assistant" &&
-    row.blocks[0]?.kind === "task_event").map(row => [`${row.turnId}-task-events`, row.blocks]));
-  for (const row of current) {
-    const saved = receipts.get(row.id);
-    if (saved && row.role === "system" && row.blocks.every((block, i) => {
-      const other = saved[i];
-      return block.kind === "task_event" && other?.kind === "task_event" &&
-        block.taskId === other.taskId && block.ev === other.ev;
-    })) ids.add(row.id);
-  }
+  // Live wake-ups are separate rows. A checkpoint may already contain the
+  // reply but not its receipt. Anchor only by the exact synthetic turn ID.
+  const pending = new Map(current.filter(row => !ids.has(row.id) && row.role === "system" &&
+    row.id.endsWith("-task-events") && row.blocks.length > 0 && row.blocks.every(b => b.kind === "task_event"))
+    .map(row => [row.id, row]));
+  const ordered = pending.size ? rows.flatMap(row => {
+    if (!row.turnId || row.role !== "assistant" || row.teamReply) return [row];
+    const receipt = pending.get(`${row.turnId}-task-events`);
+    if (!receipt || ids.has(receipt.id)) return [row];
+    ids.add(receipt.id);
+    const matched = matchingPrefix(receipt.blocks, row.blocks);
+    if (matched === receipt.blocks.length) return [row];
+    if (matched) return [{ ...row, blocks: [...receipt.blocks, ...row.blocks.slice(matched)] }];
+    return [receipt, row];
+  }) : rows;
   const plazaTurns = new Set(rows.filter((r) => r.teamDelivery && r.turnId).map((r) => r.turnId));
-  return [...rows, ...current.filter((row) => !ids.has(row.id) &&
+  return [...ordered, ...current.filter((row) => !ids.has(row.id) &&
     !(row.role === "user" && plazaTurns.has(row.turnId)))];
 }
 
@@ -239,6 +242,31 @@ export function mergeSettledHistory(saved: ChatMsg[], local: ChatMsg[], activeId
   }), pending);
 }
 
+function matchingPrefix(receipts: Block[], blocks: Block[]) {
+  let count = 0;
+  for (const receipt of receipts) {
+    const block = blocks[count];
+    if (receipt.kind !== "task_event" || block?.kind !== "task_event" ||
+        receipt.taskId !== block.taskId || receipt.ev !== block.ev) break;
+    count++;
+  }
+  return count;
+}
+
+// An adopted stream starts with turn_meta or prose. Keep the checkpoint's
+// opening receipts when the stream has the more complete delivery. Match
+// only the prefix so repeated watch events inside the reply stay in place.
+function withWakeReceipts(saved: ChatMsg, live: ChatMsg): Block[] {
+  let count = 0;
+  for (const block of saved.blocks) {
+    if (block.kind !== "task_event" || block.ev === "lastwords") break;
+    count++;
+  }
+  if (!count) return live.blocks;
+  const prefix = saved.blocks.slice(0, count);
+  return [...prefix, ...live.blocks.slice(matchingPrefix(prefix, live.blocks))];
+}
+
 /** A checkpoint may still contain only a prefix when the turn has ended.
  * Compare within a confirmed turn only. Keep the server ID for paging. */
 function retainLocalDelivery(saved: ChatMsg, local: ChatMsg): ChatMsg {
@@ -251,7 +279,7 @@ function retainLocalDelivery(saved: ChatMsg, local: ChatMsg): ChatMsg {
   const missing = missingReferences(base, other);
   if (!behind && !missing.length && !local.failed && !local.stopped) return saved;
   return { ...saved, ...base, id: saved.id, history: true, failed: local.failed, stopped: local.stopped,
-    blocks: [...base.blocks, ...missing] };
+    blocks: [...(behind ? withWakeReceipts(saved, local) : base.blocks), ...missing] };
 }
 
 function referenceKey(b: Block) {
@@ -268,8 +296,9 @@ function missingReferences(base: ChatMsg, other: ChatMsg) {
 
 export function adoptLiveDelivery(saved: ChatMsg, active: ChatMsg): ChatMsg {
   const missing = missingReferences(active, saved);
+  const blocks = withWakeReceipts(saved, active);
   return { ...saved, ...active, id: saved.id, history: true,
-    blocks: missing.length ? [...active.blocks, ...missing] : active.blocks };
+    blocks: missing.length ? [...blocks, ...missing] : blocks };
 }
 
 function liveBlockKey(block: Block): string | undefined {
