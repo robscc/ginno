@@ -27,6 +27,10 @@ export interface SteerItem {
   agentId: string | null;
   /** "sending" until the server accepts it into the stash, then "queued". */
   status: "sending" | "queued" | "absorbed";
+  /** A local next-turn message has not been sent as a steer. Keep it out
+   * of reconnect and parked-turn replay until the session is idle. */
+  deferred?: boolean;
+  mentions?: import("@/components/chat/commandMenu").ResolvedMention[];
   /** Attachments travel WITH the entry: they ride the steer frame, survive
    *  every re-send, and are handed back to the composer on recall — otherwise
    *  the user silently loses them. */
@@ -98,19 +102,20 @@ export function useSteerQueue() {
       images?: ComposerImage[];
       files?: ComposerFile[];
       agentId?: string | null;
-      send: (frame: unknown) => void;
-    }) => {
+      mentions?: SteerItem["mentions"];
+    } & ({ deferred: true } | { deferred?: false; send: (frame: unknown) => void })) => {
       const item: SteerItem = {
         steerId: newSteerId(),
         text: args.text,
         turnId: args.turnId,
         agentId: args.agentId ?? null,
-        status: "sending",
+        status: args.deferred ? "queued" : "sending",
+        ...(args.deferred ? { deferred: true, mentions: args.mentions } : {}),
         images: args.images ?? [],
         files: args.files ?? [],
       };
       setFor(args.sessionId, [...(queueRef.current[args.sessionId] ?? []), item]);
-      sendSteer(args.sessionId, item, args.send);
+      if (!args.deferred) sendSteer(args.sessionId, item, args.send);
     },
     [setFor, sendSteer],
   );
@@ -121,7 +126,9 @@ export function useSteerQueue() {
    *  steer_id. Idempotent — already-absorbed entries are gone from the queue. */
   const onResume = useCallback(
     (sid: string, send: (frame: unknown) => void) => {
-      for (const item of queueRef.current[sid] ?? []) sendSteer(sid, item, send);
+      for (const item of queueRef.current[sid] ?? []) {
+        if (!item.deferred) sendSteer(sid, item, send);
+      }
     },
     [sendSteer],
   );

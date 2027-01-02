@@ -62,6 +62,8 @@ export function requeueSteersOnResume(ctx: EngineCtx, sid: string) {
 export function restoreSteerItems(ctx: EngineCtx, sid: string, items: SteerItem[]): void {
   if (!items.length) return;
   const recalled = items.map((i) => withoutPageReference(i.text)).join("\n");
+  const mentions = items.flatMap(i => i.mentions ?? []);
+  if (mentions.length) ctx.mentionsRef.current[sid] = [...mentions, ...(ctx.mentionsRef.current[sid] ?? [])];
   const recalledImgs = items.flatMap((i) => i.images);
   const recalledFiles = items.flatMap((i) => i.files);
   if (sid !== ctx.curSessionIdRef.current) {
@@ -100,8 +102,8 @@ const recallPending = new Map<string, SteerItem[]>();
 export function recallSteers(ctx: EngineCtx, sid: string): void {
   const items = ctx.steerQ.recall(sid);
   if (!items.length) return;
-  const sent = items.filter((i) => i.steerId);
-  const local = items.filter((i) => !i.steerId);
+  const sent = items.filter((i) => !i.deferred && i.steerId);
+  const local = items.filter((i) => i.deferred || !i.steerId);
   restoreSteerItems(ctx, sid, local);
   if (sent.length) {
     steerFrameSender(ctx, sid)({
@@ -145,7 +147,7 @@ export function flushSteerQueue(ctx: EngineCtx, sid: string) {
     // dropping them here is the other half of the silent-loss bug.
     images: head.images,
     files: head.files,
-    mentions: [],
+    mentions: head.mentions ?? [],
     agentId: head.agentId,
   });
 }

@@ -15,7 +15,9 @@ export function onSessionStateChanged(ctx: EngineCtx, sid: string, ev: ServerEve
   if (!stSid) return;
   if (ev.state === "compacting") {
     ctx.compactionRef.current[stSid] ??= { stage: "summarizing", startedAtMs: null };
-  } else if (ev.state === "idle") {
+  } else if (ev.state === "idle" && !ctx.steerQ.itemsFor(stSid)?.some(item => item.deferred)) {
+    // Manual /compact broadcasts idle before releasing the compaction lock.
+    // Deferred messages wait for the final done event or a turn.state probe.
     ctx.compactionRef.current[stSid] = null;
   }
   ctx.syncDisplay(stSid);

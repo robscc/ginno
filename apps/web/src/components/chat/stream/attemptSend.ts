@@ -57,7 +57,7 @@ export function createAttemptSend(deps: AttemptSendDeps) {
         );
         syncDisplay(sid);
       }
-      showComposerHint(tc("composer.compactingPlaceholder"));
+      showComposerHint(tc("sendFailed.compacting"));
       return;
     }
     // On retry reuse the original turnId — the server sets HumanMessage.id = turn_id,

@@ -103,7 +103,8 @@
       "channelReadonly": "{channel} 会话 · 此处只读",
       "channelHint": "回复在聊天应用里进行；在此改的智能体/模型/挂载目录仍会生效",
       "channelGeneric": "渠道",
-      "compactingPlaceholder": "正在压缩历史，完成后可发送",
+      "compactingPlaceholder": "正在压缩历史，按回车可排队发送",
+      "queueAria": "加入发送队列",
       "sendAria": "发送",
       "remoteAttachTitle": "远端会话暂不支持附件——文件不会送达远端节点",
       "remoteSlashTitle": "远端会话暂不支持 / 命令与 @ 提及",
@@ -129,6 +130,7 @@
       "grantsBlocked": "Mods 授权拦截了「{mod}」的 hook 命令（{danger}）——默认 ask 授权予以拒绝。若信任此 mod，可在 设置 → Mods 中放行。"
     },
     "queue": {
+      "waitingToSend": "待发送（{count}）",
       "pending": "待注入（{count}）",
       "recallHint": "空输入框按 ↑ 或连按两次退格键取回编辑",
       "attachmentsOnly": "（仅附件）",

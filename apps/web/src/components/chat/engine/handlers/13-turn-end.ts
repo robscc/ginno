@@ -72,6 +72,10 @@ export function onTurnState(ctx: EngineCtx, sid: string, ev: ServerEvent) {
     void reconcileTurnFromHistory(ctx, sid).then(() =>
       flushSteerQueue(ctx, sid),
     );
+  } else if (ev.compacting === false && ctx.steerQ.itemsFor(sid)?.[0]?.deferred) {
+    // Manual compression can finish while disconnected, with no live bubble
+    // to reconcile and no message.end still to come.
+    flushSteerQueue(ctx, sid);
   }
 }
 

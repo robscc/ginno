@@ -516,7 +516,7 @@ export function ChatStream({
       if (!currentApp) jumpToLatest();
     },
     trackAppTurn: currentApp ? preview?.trackTurn : undefined,
-    storeRef, busyBySessionRef, mentionsRef, enqueueSteer, respond, respondPropose,
+    storeRef, busyBySessionRef, mentionsRef, enqueueSteer, steerQ, respond, respondPropose,
     homeCreatingRef, homeModel, pendingMounts, resetPendingMounts,
     curSessionIdRef, connectSession, pendingDocsRef, pendingPathsRef,
     uploadOneDoc, attachOne, waitForSocketOpen,

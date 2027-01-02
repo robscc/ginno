@@ -23,7 +23,7 @@ export function QueueBar({
   return (
     <div className="mb-1 rounded-lg border border-line bg-card2/60 px-2 py-1.5">
       <div className="flex items-center justify-between px-0.5 pb-1 text-[10px] text-muted">
-        <span>{tc("queue.pending", { count: items.length })}</span>
+        <span>{tc(items.every(item => item.deferred) ? "queue.waitingToSend" : "queue.pending", { count: items.length })}</span>
         <span className="text-faint">{tc("queue.recallHint")}</span>
       </div>
       <ol className="space-y-0.5">
@@ -55,7 +55,7 @@ export function QueueBar({
             )}
             <button
               onClick={() => onDrop(sessionId, it.steerId)}
-              className="shrink-0 rounded p-0.5 text-faint opacity-0 transition-opacity hover:text-red group-hover:opacity-100"
+              className="shrink-0 rounded p-0.5 text-faint opacity-0 transition-opacity hover:text-red group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
               title={tc("queue.removeTitle")}
               aria-label={tc("queue.removeAria")}
             >
