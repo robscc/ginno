@@ -211,8 +211,6 @@
       "switchPrefix": "从下一条消息起，改由",
       "switchSuffix": "回答 · 会话历史保留",
       "undo": "撤销",
-      "bound": "与 {name} 对话",
-      "boundTitle": "本会话固定由 {name} 回答；要用其他智能体请从其名下新建",
       "unbound": "旧对话 · 未绑定智能体",
       "unboundTitle": "这段对话没有绑定智能体，只读；要继续请从某个智能体名下新建",
       "unavailable": "智能体不可用 · 只读",

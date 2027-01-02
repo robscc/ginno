@@ -51,7 +51,7 @@ export function TopBar({
           <span
             className="flex h-[18px] w-[18px] shrink-0 items-center justify-center"
             style={{ color: hex }}
-            role="img" aria-label={agent.name} title={agent.name}
+            data-testid="session-agent-icon" role="img" aria-label={agent.name} title={agent.name}
           >
             <AgentIcon name={agent.icon} className="h-[18px] w-[18px]" />
           </span>

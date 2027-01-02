@@ -70,12 +70,13 @@ describe("AgentChips：远端会话不可切换执行方（定案 #11）", () =>
 });
 
 describe("AgentChips：个人会话身份固定（agent 方案 P03-01）", () => {
-  it("会话内只读展示绑定身份，没有任何 onSelect 换人入口", () => {
+  it("正常会话不重复显示身份，缺少身份时保留只读提示", () => {
     const guardIdx = SRC.indexOf("if (session) {");
-    const boundIdx = SRC.indexOf('data-testid="composer-bound-agent"');
     expect(guardIdx).toBeGreaterThan(SRC.indexOf("useA2aPeers(!session)"));
-    expect(boundIdx).toBeGreaterThan(guardIdx);
     const block = SRC.slice(guardIdx, SRC.indexOf("  return (\n    <>", guardIdx));
+    expect(block).toContain("composer-agent-readonly-badge");
+    expect(block).not.toContain("composer-bound-agent");
+    expect(block).toMatch(/return null;\s*}\s*$/);
     expect(block).not.toContain("onClick");
     expect(block).not.toContain("onSelect(");
   });
@@ -85,9 +86,9 @@ describe("AgentChips：个人会话身份固定（agent 方案 P03-01）", () =>
   it("只读身份文案双语齐全", () => {
     const en = (enChat.chat as Record<string, unknown>).agentChips as Record<string, string>;
     const zh = (zhChat.chat as Record<string, unknown>).agentChips as Record<string, string>;
-    for (const k of ["bound", "boundTitle"]) {
-      expect(en[k]).toContain("{name}");
-      expect(zh[k]).toContain("{name}");
+    for (const k of ["unbound", "unavailable", "unavailableTitle", "unboundTitle"]) {
+      expect(en[k]).toBeTruthy();
+      expect(zh[k]).toBeTruthy();
     }
   });
 });

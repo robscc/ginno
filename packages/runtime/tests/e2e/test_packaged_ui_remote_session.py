@@ -318,9 +318,9 @@ def test_local_send_has_no_remote_badge(app):
     assert not s.get("remote_peer"), "未选 peer 的会话必须是本地会话"
     assert page.get_by_test_id("remote-peer-badge").count() == 0
     # 个人会话身份固定（agent 方案 P03-01）：本地会话内同样没有「问 X」切换
-    # chips，只读展示绑定身份；换人只能从其名下新建（见 test_packaged_ui_agent_identity）。
+    # chips，顶栏展示绑定身份；换人只能从其名下新建（见 test_packaged_ui_agent_identity）。
     deadline = time.time() + 10
-    while time.time() < deadline and page.get_by_test_id("composer-bound-agent").count() == 0:
+    while time.time() < deadline and page.get_by_test_id("session-agent-icon").count() == 0:
         page.wait_for_timeout(300)
-    assert page.get_by_test_id("composer-bound-agent").count() == 1
+    assert page.get_by_test_id("session-agent-icon").count() == 1
     assert page.locator("button").filter(has_text=re.compile(r"^问 ")).count() == 0

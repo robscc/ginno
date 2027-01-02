@@ -183,9 +183,9 @@ def test_p03_03_conflicting_legacy_target_is_shown_with_original_agent_and_no_si
         ta = _composer(page)
         ta.wait_for(state="visible", timeout=10_000)
         # 绑定身份只读展示：开发助手
-        bound = page.locator("[data-testid=composer-bound-agent]")
+        bound = page.locator("[data-testid=session-agent-icon]")
         bound.wait_for(state="visible", timeout=10_000)
-        assert "开发助手" in bound.inner_text()
+        assert "开发助手" in bound.get_attribute("aria-label")
         draft = "未发送的草稿P0303"
         ta.fill(draft)
 
@@ -204,7 +204,7 @@ def test_p03_03_conflicting_legacy_target_is_shown_with_original_agent_and_no_si
         assert errs[0]["params"]["bound"] == "dev" and errs[0]["params"]["requested"] == "research", errs[0]
         assert "'dev'" in errs[0]["message"] and "research" in errs[0]["message"], errs[0]["message"]
         page.wait_for_timeout(800)
-        assert "开发助手" in page.locator("[data-testid=composer-bound-agent]").inner_text()
+        assert "开发助手" in page.locator("[data-testid=session-agent-icon]").get_attribute("aria-label")
         assert _composer(page).input_value() == draft, "冲突后草稿丢失"
         main = _main_text(page)
         assert "交给研究员" not in main, "冲突消息出现在转录里"
@@ -387,9 +387,9 @@ def test_p03_05_new_under_other_agent_is_independent_and_original_draft_restored
         assert new["agent_id"] == "research" and new["title"] != "开发助手草稿P0305", new
         detail = shell.api(f"/api/sessions/{new['id']}")
         assert not detail.get("context_folders") and not detail.get("primary_folder"), detail
-        bound = page.locator("[data-testid=composer-bound-agent]")
+        bound = page.locator("[data-testid=session-agent-icon]")
         bound.wait_for(state="visible", timeout=10_000)
-        assert "调研助手" in bound.inner_text(), bound.inner_text()
+        assert "调研助手" in bound.get_attribute("aria-label"), bound.get_attribute("aria-label")
         main = _main_text(page)
         assert "草稿附件P0305.txt" not in main and "目录甲" not in main, main[-500:]
         assert nav._overflow(page) <= 1
