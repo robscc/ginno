@@ -259,6 +259,21 @@ export function TurnMetaLine({ block }: { block: Extract<Block, { kind: "turn_me
         aria-label={details.join(" · ")} title={open ? undefined : details.join(" · ")}
         onClick={() => setOpen(value => !value)}>
         {duration && <span className={`${chip} text-muted/90`}>{duration}</span>}
+        {block.completion && (
+          <span
+            data-testid="turn-completion"
+            className={`${chip} ${
+              block.completion.status === "done"
+                ? "text-emerald-600 dark:text-emerald-400"
+                : block.completion.status === "failed"
+                  ? "text-red-600 dark:text-red-400"
+                  : "text-amber-600 dark:text-amber-400"
+            }`}
+            title={[block.completion.summary, ...(block.completion.conflicts ?? [])].filter(Boolean).join(" · ")}
+          >
+            {tm(block.completion.status === "done" ? "completionDone" : block.completion.status === "failed" ? "completionFailed" : "completionUnknown")}
+          </span>
+        )}
         {typeof block.inputTokens === "number" && (
           <span className={`${chip} text-sky-600 dark:text-sky-400`}>
             {s.fresh === undefined ? `${inputLabel} ` : "↑"}{fmtTokens(input)}

@@ -1,6 +1,14 @@
 // ↑ 本回合未命中缓存的累计输入。末次请求的上下文仅在明细中展示。
 
 
+export type TurnMetaCompletion = {
+  status: "done" | "failed" | "unknown";
+  summary?: string;
+  conflicts?: string[];
+  claims?: string[];
+  evidence?: unknown[];
+};
+
 export type TurnMetaTokens = {
   inputTokens?: number;
   outputTokens?: number;
@@ -9,6 +17,7 @@ export type TurnMetaTokens = {
   cacheReadTokens?: number;
   cacheCreationTokens?: number;
   reasoningTokens?: number;
+  completion?: TurnMetaCompletion;
 };
 
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) ? v : 0);
@@ -33,6 +42,10 @@ export function usagePatch(
 /** message.end 的 payload.meta（服务端权威值）→ 定格补丁；缺的键不带。 */
 export function endMetaPatch(meta: Record<string, unknown> | undefined): TurnMetaTokens {
   const out: TurnMetaTokens = {};
+  const completion = meta?.completion;
+  if (completion && typeof completion === "object" && "status" in completion) {
+    out.completion = completion as TurnMetaCompletion;
+  }
   if (!meta) return out;
   const int = (k: string) => {
     const v = meta[k];
