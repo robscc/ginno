@@ -15,7 +15,7 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
-| P0 | helper 成为唯一入口；objc2 面板删除；运行页签（运行会话 / 后台任务 / 待决策）、真实数据摘要（`/api/running`、`/api/sessions`、`/api/usage/overview`）；主题（暗 / 亮 / 像素）；中英文 | 已落地 |
+| P0 | helper 成为唯一入口；objc2 面板删除；运行页签（运行会话 / 后台任务 / 待决策）、真实数据摘要（`/api/tray/running`、`/api/tray/sessions`、`/api/usage/overview`）；主题（暗 / 亮 / 像素）；中英文 | 已落地 |
 | P1 | 会话页签：最近会话（标题 / 模型 / agent）、点行打开；停止运行中的会话 / 任务 | 已落地 |
 | P2 | 用量页签：今日 KPI（输入 / 输出 / 请求 / 缓存命中）、最近 7 天柱条、模型分布（路由） | 已落地 |
 | P3 | 打包：helper 进 `bundle.resources`（`make app` → `tray-panel-helper-bundle` 打 release 版 → `apps/desktop/resources/ginno-tray-panel-helper`，经 `--config tauri.package.conf.json` 叠加进 `bundle.resources`（基础配置不列它，避免新 checkout 的 `cargo check` 因资源缺失失败））；辅助功能审计；减少动效 | 打包已落地；审计与动效未开始 |
@@ -33,7 +33,9 @@ macOS 托盘左键打开原生富面板。**唯一实现是 Rune helper 进程**
 | 列表行 `.key("<prefix>-<id>")`，不用下标 | Rune retained tree 以 key 为兄弟间身份；按下标 key 会在数据刷新时错位（hover / focus / scroll anchor 漂移） |
 | 像素皮肤 = OpenCode 亮色 metrics + Ginno 纸墨色 | `Kit::from_palette` 的字号/控件尺寸与 OpenCode 不同，会导致布局随皮肤变；复用亮色 Kit 再覆盖 `c.*` 与 `radius`，三套皮肤 a11y 树逐字节一致（测试钉住） |
 | TabStrip 必须显式 `viewport_width` | 视图内拿不到父宽，默认每个 tab 占 224pt 上限并横向滚动（a11y 树 bounds 实测 3×224 > 316） |
-| 状态来自 `/api/running`，而非只看 badge 计数 | `running_work_report` 有 `waiting`（ask_user / 决策）；待决策优先于运行中显示。badge 计数变化触发即时刷新，无数据时用作兜底。面板可见期间，工作线程每轮结束 5 秒后主动刷新，隐藏后停止定时拉取 |
+| 运行页和菜单栏使用同一计数口径 | `/api/tray/running` 按会话 ID 去重，加上仍在运行的后台任务（含 detached）。主回合和侧问并行只计一次，子代理独立计数。暂停等答的会话单列“待处理”，不计入“运行中”。旧运行时返回 404 时回退 `/api/running`，退出确认逻辑不变 |
+| 面板内完整展示运行列表 | 顶部统计全部运行行。待处理优先，其次是主会话、后台任务、子代理。每行显示类型和短 ID，同名也可区分。超出可见区在列表内滚动，页签和底部入口固定。侧问单独运行时从会话内控制，面板不提供会误停主回合的操作 |
+| 面板可见时持续核对状态 | 会话数或任务数变化即刷新，即使总数不变。每轮结束 5 秒后主动刷新，隐藏后停刷。隐藏期间数量变化则清除过期行及其停止操作，重开时重新加载 |
 | sidecar 不可达 = `failed`（Offline） | 没有成功记录时显示“运行时未响应”。部分请求失败时保留对应分区的上次结果并提示“数据过期”，首次失败 1 秒后再试，持续失败回到 5 秒间隔 |
 | 摘要不含会话正文 | 协议只有 id / 标题 / 模型 / agent / 计数；`data.rs` 的 DTO 是端点的严格子集 |
 | 左键的 helper 不可用 → 打开主窗口并写 shell.log | 旧行为（objc2 回退）已不存在；「点击无反应」最差。30s 冷却内不再重复付启动预算（`RETRY_COOLDOWN`） |
@@ -73,7 +75,7 @@ apps/desktop/src/rune_panel/
 {"cmd":"data","status":"idle|running|waiting|failed","session":"…",
  "tokens":{"input":…,"output":…,"calls":…,"cache_hit_ratio":…,"daily":[{"date":"YYYY-MM-DD",…}]},
  "sessions":[{"id","title","status","model","agent","updated"}],
- "running":[{"id","title","kind":"session|task","status":"running|waiting"}],
+ "running":[{"id","title","kind":"session|subagent|side_question|task","status":"running|waiting"}],
  "models":[{"provider","model","input","output","calls"}]}
 ```
 

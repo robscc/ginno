@@ -153,7 +153,7 @@ fn idle_scene_has_header_three_tabs_empty_running_card_and_two_buttons() {
 #[test]
 fn running_scene_lists_rows_with_stable_keys_and_a_stop_button_each() {
     let rt = scene_rt("running");
-    assert_eq!(text_of(&rt, "status"), "Running");
+    assert_eq!(text_of(&rt, "status"), "Running 2");
     assert_eq!(text_of(&rt, "session"), "sess-42");
     for k in [
         "running-sess-42",
@@ -169,7 +169,7 @@ fn running_scene_lists_rows_with_stable_keys_and_a_stop_button_each() {
         role_of(&rt, "running-sess-42").as_deref(),
         Some("list-item")
     );
-    assert_eq!(role_of(&rt, "card-running").as_deref(), Some("group"));
+    assert_eq!(role_of(&rt, "card-running").as_deref(), Some("scroll-view"));
     // No positional keys anywhere: rows are keyed by id, never by index.
     assert!(
         all_keys(&rt)
@@ -184,7 +184,7 @@ fn running_scene_lists_rows_with_stable_keys_and_a_stop_button_each() {
 #[test]
 fn waiting_scene_shows_the_waiting_status_and_the_paused_row() {
     let rt = scene_rt("waiting");
-    assert_eq!(text_of(&rt, "status"), "Waiting");
+    assert_eq!(text_of(&rt, "status"), "Running 0 · Waiting 1");
     assert!(rt.find("running-w").is_some());
     assert!(
         rt.find("stop-w").is_some(),
@@ -559,7 +559,7 @@ fn language_relabels_status_tabs_rows_and_footer_buttons() {
     let mut rt = scene_rt("zh");
     assert_eq!(rt.state.lang, Lang::Zh);
     assert_eq!(text_of(&rt, "title"), "Ginno");
-    assert_eq!(text_of(&rt, "status"), "运行中");
+    assert_eq!(text_of(&rt, "status"), "运行中 2");
     for (k, name) in [
         ("t-running", "运行"),
         ("t-sessions", "会话"),
@@ -576,7 +576,7 @@ fn language_relabels_status_tabs_rows_and_footer_buttons() {
     }
     // Switching at runtime (the shell's `lang` command) relabels in place.
     update(&mut rt, |p| p.lang = Lang::En);
-    assert_eq!(text_of(&rt, "status"), "Running");
+    assert_eq!(text_of(&rt, "status"), "Running 2");
     assert_named_role(&rt, "button", "btn-tasks", "Tasks");
     let mut idle = scene_rt("idle");
     update(&mut idle, |p| p.lang = Lang::Zh);
@@ -762,4 +762,51 @@ fn protocol_command_set() {
         protocol::parse_line(r#"{"cmd":"quit"}"#).is_err(),
         "no quit over the wire: exit is a panel button"
     );
+}
+
+#[test]
+fn all_active_rows_are_counted_and_reachable_without_moving_the_footer() {
+    let mut rt = scene_rt("busy-zh");
+    assert_eq!(text_of(&rt, "status"), "运行中 13");
+    let footer = rt.find("btn-tasks").unwrap();
+    let header = rt.find("status").unwrap();
+    assert_eq!(rt.scroll_at_bottom("card-running"), Some(false));
+    assert!(rt.duplicate_keys().is_empty());
+    rt.wheel(165.0, 180.0, -1250.0);
+    for _ in 0..30 {
+        rt.frame(DT);
+    }
+    assert_eq!(rt.scroll_at_bottom("card-running"), Some(true));
+    assert_eq!(rt.find("btn-tasks"), Some(footer));
+    assert_eq!(rt.find("status"), Some(header));
+    let last = rt.find("running-09470ef5").unwrap();
+    assert!(last.1 > header.1 && last.1 < footer.1);
+    rt.click("running-09470ef5");
+    rt.click("stop-09470ef5");
+    assert_eq!(
+        rt.state.actions,
+        vec![
+            Action::OpenSession("09470ef5".into()),
+            Action::StopSession("09470ef5".into())
+        ]
+    );
+    update(&mut rt, |p| p.data.running.truncate(2));
+    assert_eq!(text_of(&rt, "status"), "运行中 2");
+    assert!(rt.find("running-09470ef5").is_none());
+}
+
+#[test]
+fn waiting_is_separate_and_side_question_does_not_stop_the_main_turn() {
+    let mut rt = scene_rt("waiting");
+    update(&mut rt, |p| {
+        let mut side = running("side", RowState::Running);
+        side.kind = RowKind::SideQuestion;
+        p.data.running.push(side);
+        p.data.stale = true;
+    });
+    assert_eq!(text_of(&rt, "status"), "Running 1 · Waiting 1");
+    assert!(rt.find("stale").is_some());
+    assert!(rt.find("stop-side").is_none());
+    rt.click("running-side");
+    assert_eq!(rt.state.actions, vec![Action::OpenSession("side".into())]);
 }

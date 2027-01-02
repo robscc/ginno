@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Headless runs never open a native window and skip the socket/stdin readers.
-//! Scenes (`GINNO_TRAY_PANEL_SCENE=idle|running|waiting|failed|sessions|usage|light|pixel|zh`)
+//! Scenes (`GINNO_TRAY_PANEL_SCENE=idle|running|waiting|failed|sessions|usage|light|pixel|zh|busy-zh`)
 //! seed the overlay's state — Rune's own `--scene` only reaches the host
 //! window's state, and an overlay owns its own.
 //!
@@ -70,6 +70,9 @@ const SCENES: &[(&str, SceneFn)] = &[
     }),
     ("pixel", |p: &mut Panel| *p = Panel::scene("pixel").unwrap()),
     ("zh", |p: &mut Panel| *p = Panel::scene("zh").unwrap()),
+    ("busy-zh", |p: &mut Panel| {
+        *p = Panel::scene("busy-zh").unwrap()
+    }),
 ];
 
 fn is_headless() -> bool {
@@ -100,7 +103,7 @@ fn main() {
         Panel::scene(&scene).unwrap_or_else(|| {
             eprintln!(
                 "helper: unknown GINNO_TRAY_PANEL_SCENE {scene:?} \
-                 (idle | running | waiting | failed | sessions | usage | light | pixel | zh)"
+                 (idle | running | waiting | failed | sessions | usage | light | pixel | zh | busy-zh)"
             );
             std::process::exit(2);
         })

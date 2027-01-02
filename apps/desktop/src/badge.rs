@@ -86,7 +86,8 @@ pub(crate) fn spawn_badge_watcher(app: tauri::AppHandle) {
                 BadgeInfo::default()
             };
             let needs_changed = info.needs != last.needs;
-            let running_changed = info.running != last.running;
+            let running_changed = (info.sessions, info.tasks, info.running)
+                != (last.sessions, last.tasks, last.running);
             let pinned_changed = info.pinned != last.pinned;
             // Always dispatch (cheap on the main thread): the menubar label
             // re-checks the effective appearance on every tick so a
@@ -190,7 +191,7 @@ fn apply_tray_ui_on_main(
         }
         if running_changed {
             // 数量变化时立即提示面板刷新。可见期间的定时刷新由面板工作线程负责。
-            crate::rune_panel::set_running(&handle, info.running);
+            crate::rune_panel::set_running(&handle, info.sessions + info.tasks);
         }
         if let Some(pinned) = pinned {
             if let Err(e) = crate::tray::rebuild_menu(&handle, &pinned) {

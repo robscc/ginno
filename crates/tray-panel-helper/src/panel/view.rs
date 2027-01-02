@@ -14,7 +14,7 @@ use rune_theme_opencode::icons as ic;
 use super::theme::{kit, srgb};
 use super::{
     fmt_tokens, keyed, status_label, status_variant, tab_icon, weekday, Panel, Tab, MAX_MODELS,
-    MAX_ROWS, MAX_SESSION_ROWS, SIZE, TAB_HEIGHT,
+    MAX_SESSION_ROWS, SIZE, TAB_HEIGHT,
 };
 use crate::protocol::{Action, Lang, RowKind, RowState, RunStatus, Tr};
 
@@ -59,6 +59,7 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
     // Header: brand + run status, then the session the main window shows when
     // the shell knows one (no caption element otherwise — a placeholder would
     // read like state).
+    let status = status_label(&p.data, lang);
     let mut header = row()
         .key("header")
         .w_full()
@@ -71,9 +72,9 @@ pub fn view(p: &Panel, _: &mut Cx<Panel>) -> El {
                 .color(c.text_base),
         )
         .child(
-            Badge::new(status_label(p.data.status, lang))
+            Badge::new(status.clone())
                 .variant(status_variant(p.data.status))
-                .a11y_label(status_label(p.data.status, lang))
+                .a11y_label(status)
                 .build(k)
                 .key("status"),
         )
@@ -185,6 +186,8 @@ fn state_dot(state: RowState, k: &Kit) -> El {
 fn kind_caption(kind: RowKind, lang: Lang) -> &'static str {
     match kind {
         RowKind::Session => Tr("Session", "会话").t(lang),
+        RowKind::Subagent => Tr("Subagent", "子代理").t(lang),
+        RowKind::SideQuestion => Tr("Side question", "侧问").t(lang),
         RowKind::Task => Tr("Background task", "后台任务").t(lang),
     }
 }
@@ -230,12 +233,18 @@ fn running_card(p: &Panel, k: &Kit) -> El {
         );
     }
     if p.data.running.is_empty() {
+        if p.data.status == RunStatus::Running {
+            return body.child(empty_state(Tr("Refreshing…", "正在刷新…").t(lang), k));
+        }
         return body.child(empty_state(
             Tr("Nothing running", "没有运行中的任务").t(lang),
             k,
         ));
     }
-    for x in p.data.running.iter().take(MAX_ROWS) {
+    body = body.scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    });
+    for x in &p.data.running {
         let title = title_or(&x.title, &x.id);
         let id = x.id.clone();
         let open_id = x.open_id.clone().unwrap_or_else(|| id.clone());
@@ -246,28 +255,38 @@ fn running_card(p: &Panel, k: &Kit) -> El {
         } else {
             Action::OpenSession(open_id.clone())
         };
-        let stop_action = match x.kind {
-            RowKind::Session => Action::StopSession(id.clone()),
-            RowKind::Task => Action::StopTask(id.clone()),
+        let kind = kind_caption(x.kind, lang);
+        let short_id: String = id.chars().take(8).collect();
+        let caption = match x.state {
+            RowState::Waiting => {
+                format!("{} · {kind} · #{short_id}", Tr("Waiting", "待处理").t(lang))
+            }
+            RowState::Running => format!("{kind} · #{short_id}"),
         };
-        let stop_key = keyed("stop", &id);
-        let stop = IconButton::new(&ic::STOP)
-            .label(Tr("Stop", "停止").t(lang))
-            .variant(IconButtonVariant::GhostMuted)
+        let mut item = ListRow::new(title)
+            .key(keyed("running", &id))
+            .description(caption)
+            .leading(state_dot(x.state, k))
             .control_size(ControlSize::Small)
-            .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(stop_action.clone()))
-            .build(k)
-            .key(stop_key);
-        body = body.child(
-            ListRow::new(title)
-                .key(keyed("running", &id))
-                .description(kind_caption(x.kind, lang))
-                .leading(state_dot(x.state, k))
-                .trailing(stop)
+            .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(open_action.clone()));
+        // Side questions have their own control inside the conversation. The
+        // generic session stop endpoint would target a different operation.
+        if x.kind != RowKind::SideQuestion {
+            let stop_action = if x.kind == RowKind::Task {
+                Action::StopTask(id.clone())
+            } else {
+                Action::StopSession(id.clone())
+            };
+            let stop = IconButton::new(&ic::STOP)
+                .label(Tr("Stop", "停止").t(lang))
+                .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(open_action.clone()))
-                .build(k),
-        );
+                .on_press(move |s: &mut Panel, _: &mut Tx| s.apply(stop_action.clone()))
+                .build(k)
+                .key(keyed("stop", &id));
+            item = item.trailing(stop);
+        }
+        body = body.child(item.build(k));
     }
     body
 }

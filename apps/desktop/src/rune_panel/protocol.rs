@@ -155,6 +155,8 @@ pub(crate) struct SessionRow {
 pub(crate) enum RowKind {
     #[default]
     Session,
+    Subagent,
+    SideQuestion,
     Task,
 }
 
@@ -321,6 +323,8 @@ impl Command {
                                     "kind",
                                     match x.kind {
                                         RowKind::Session => "session",
+                                        RowKind::Subagent => "subagent",
+                                        RowKind::SideQuestion => "side_question",
                                         RowKind::Task => "task",
                                     },
                                 );
@@ -635,7 +639,7 @@ mod tests {
         assert_eq!(RunStatus::from_work(&work), RunStatus::Running);
         work.waiting.push(super::super::data::WaitingSession {
             id: "s".into(),
-            kind: String::new(),
+            ..Default::default()
         });
         assert_eq!(
             RunStatus::from_work(&work),

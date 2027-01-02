@@ -122,7 +122,7 @@ pub(crate) struct SessionMeta {
     pub schedule_run_id: Option<String>,
 }
 
-/// `GET /api/running` 的严格子集（`running_work_report`）。
+/// The tray feed and the legacy quit report share the same list shape.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub(crate) struct RunningWork {
     #[serde(default)]
@@ -139,6 +139,10 @@ pub(crate) struct RunningWork {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub(crate) struct RunningSession {
     #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub schedule_run_id: Option<String>,
+    #[serde(default)]
     pub id: String,
     #[serde(default)]
     pub title: String,
@@ -154,14 +158,7 @@ pub(crate) struct RunningTask {
     pub command: String,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
-pub(crate) struct WaitingSession {
-    #[serde(default)]
-    pub id: String,
-    /// `user_question` / `*_decision`，面板只用来排序，不解析。
-    #[serde(default)]
-    pub kind: String,
-}
+pub(crate) type WaitingSession = RunningSession;
 
 /// 一次拉取的结果（面板内部传递用）。
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +215,18 @@ fn base() -> String {
 
 pub(crate) fn get_json<T: for<'de> Deserialize<'de>>(client: &ureq::Agent, path: &str) -> Fetch<T> {
     get_json_at(client, &base(), path)
+}
+
+pub(super) fn fetch_running(client: &ureq::Agent) -> Fetch<RunningWork> {
+    fetch_running_at(client, &base())
+}
+
+fn fetch_running_at(client: &ureq::Agent, base: &str) -> Fetch<RunningWork> {
+    match get_json_checked(client, base, "/api/tray/running") {
+        Ok(work) => Fetch::Ok(work),
+        Err(GetError::NotFound) => get_json_at(client, base, "/api/running"),
+        Err(GetError::Other) => Fetch::Unavailable,
+    }
 }
 
 /// Empty-body POST (`/api/sessions/{id}/stop` → 202). Only acceptance matters.
@@ -434,6 +443,30 @@ mod tests {
             seen
         });
         (format!("http://{addr}"), handle)
+    }
+
+    #[test]
+    fn running_feed_includes_session_types_and_only_falls_back_on_404() {
+        let body = r#"{"sessions":[{"id":"s1","kind":"subagent","title":"Review"}]}"#;
+        for replies in [
+            vec![(200, body)],
+            vec![(404, "{}"), (200, body)],
+            vec![(503, "{}")],
+        ] {
+            let (base, server) = serve_bodies(replies.clone());
+            let got = fetch_running_at(&agent(), &base);
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), replies.len());
+            assert!(requests[0].contains(" /api/tray/running "));
+            if replies[0].0 == 503 {
+                assert_eq!(got, Fetch::Unavailable);
+                continue;
+            }
+            if requests.len() == 2 {
+                assert!(requests[1].contains(" /api/running "));
+            }
+            assert!(matches!(got, Fetch::Ok(ref work) if work.sessions[0].kind == "subagent"));
+        }
     }
 
     #[test]

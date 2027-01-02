@@ -23,7 +23,7 @@ pub(super) struct FetchSet {
 fn fetch_all() -> FetchSet {
     let client = data::agent();
     FetchSet {
-        running: data::get_json::<data::RunningWork>(&client, "/api/running"),
+        running: data::fetch_running(&client),
         sessions: data::fetch_sessions(&client, PROJECT_SLUG),
         overview: data::fetch_overview(&client, USAGE_DAYS),
     }

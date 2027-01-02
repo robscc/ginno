@@ -157,7 +157,9 @@ pub enum RowKind {
     /// A session with a turn in flight.
     #[default]
     Session,
-    /// A non-detached background command (`pnpm test`, …).
+    Subagent,
+    SideQuestion,
+    /// A background command, including detached tasks.
     Task,
 }
 
@@ -165,6 +167,8 @@ impl RowKind {
     fn parse(s: &str) -> Option<Self> {
         match s {
             "session" => Some(Self::Session),
+            "subagent" => Some(Self::Subagent),
+            "side_question" => Some(Self::SideQuestion),
             "task" => Some(Self::Task),
             _ => None,
         }
