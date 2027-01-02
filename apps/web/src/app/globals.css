@@ -860,3 +860,22 @@ html.light :is([data-agents-dir], [data-instincts-page]) .text-green {
 html.light [data-settings-nav] .text-yellow {
   color: #854d0e;
 }
+
+/* Task receipts follow the available chat column, including when a side panel opens. */
+.task-result {
+  container-type: inline-size;
+  --receipt-color: rgb(var(--muted));
+  border-color: color-mix(in srgb, var(--receipt-color) 24%, transparent);
+  background: color-mix(in srgb, var(--receipt-color) 5%, transparent);
+}
+.task-result[data-tone="ok"] { --receipt-color: #76dfb3; }
+html.light .task-result[data-tone="ok"] { --receipt-color: #147352; }
+.task-result[data-tone="error"] { --receipt-color: var(--st-error); }
+.task-result-state, .task-result summary { color: var(--receipt-color); }
+.task-result:has(details) .task-result-line { width: calc(100% - max(44px, 2.75rem)); padding-right: 0; }
+.task-result-meta { padding-left: .75rem; border-left: 1px solid color-mix(in srgb, var(--receipt-color) 26%, transparent); }
+@container (max-width: 26rem) {
+  .task-result-line { display: grid; grid-template-columns: auto 1fr; gap: .125rem .625rem; }
+  .task-result-title { grid-row: 1; grid-column: 1 / -1; }
+  .task-result-meta { padding-left: 0; border-left: 0; }
+}

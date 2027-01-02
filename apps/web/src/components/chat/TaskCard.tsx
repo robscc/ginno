@@ -235,7 +235,7 @@ export function TaskEventBubbles({ blocks }: { blocks: TaskEvent[] }) {
   return (
     <div className="flex w-full min-w-0 flex-col items-end gap-2">
       {blocks.map((block, index) => (
-        <div key={`${block.taskId}-${index}`} data-block-idx={index} className="w-[92%] min-w-0 max-w-2xl sm:w-[78%]">
+        <div key={`${block.taskId}-${index}`} data-block-idx={index} className="w-full min-w-0 max-w-2xl">
           <TaskEventBand block={block} />
         </div>
       ))}
@@ -249,7 +249,7 @@ function TaskOutput({ block }: { block: TaskEvent }) {
   const pending = useRef(false);
   if (!block.log && !REAL_TID_RE.test(block.taskId)) return null;
   return (
-    <details className="group/output min-w-0 border-t border-violet/15 text-xs text-muted"
+    <details className="group/output min-w-0 text-xs text-muted"
       onToggle={async event => {
         if (!event.currentTarget.open || block.log || tail != null || pending.current) return;
         pending.current = true;
@@ -260,9 +260,9 @@ function TaskOutput({ block }: { block: TaskEvent }) {
         } catch { setTail(null); }
         finally { pending.current = false; }
       }}>
-      <summary className="flex min-h-ui-control cursor-pointer list-none items-center gap-1 rounded-b-xl px-3 py-1 hover:text-txt focus-visible:ring-2 focus-visible:ring-violet [@media(pointer:coarse)]:min-h-ui-touch [&::-webkit-details-marker]:hidden">
-        <ChevronRight aria-hidden className="size-3 shrink-0 group-open/output:rotate-90" />
-        {tc("taskCard.outputTail")}
+      <summary title={tc("taskCard.outputTail")} aria-label={tc("taskCard.outputTail")}
+        className="absolute right-1 top-1.5 flex size-8 cursor-pointer list-none items-center justify-center rounded-md hover:bg-card focus-visible:ring-2 focus-visible:ring-violet [@media(pointer:coarse)]:top-0 [@media(pointer:coarse)]:size-[44px] [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden className="size-4 rotate-90 group-open/output:-rotate-90" />
       </summary>
       <pre className="selectable mx-3 mb-2 max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-md bg-card p-2 text-xs text-txt">
         {block.log || (tail === undefined ? tc("taskCard.loadingTail") : tail === null ? tc("taskCard.missingTail") : tail || tc("taskCard.noOutput"))}
@@ -275,18 +275,10 @@ export function TaskEventBand({ block, embedded = false }: { block: TaskEvent; e
   const { tc } = useChatT();
   const [loaded, setLoaded] = useState<{ id: string; task: TaskRecord } | null>(null);
   const task = loaded?.id === block.taskId ? loaded.task : null;
-  const color =
-    block.ev === "finished"
-      ? block.exit === 0 ? "var(--st-ok)" : "var(--st-error)"
-      : block.ev === "healthy"
-        ? "var(--st-ok)"
-        : block.ev === "lastwords"
-          ? "var(--st-warn, #f59e0b)"
-          : "var(--st-skipped)";
   const label =
     block.ev === "healthy" ? tc("taskCard.evHealthy")
     : block.ev === "watch" ? tc("taskCard.evWatch")
-    : block.ev === "finished" ? tc("taskCard.evFinished", { exit: block.exit ?? "?" })
+    : block.ev === "finished" ? tc(block.exit === 0 ? "taskCard.badge.completed" : block.exit == null ? "taskCard.evFinished" : "taskCard.badge.failed", { exit: "?" })
     : block.ev === "stopped" ? tc("taskCard.evStopped")
     : block.ev === "timeout" ? tc("taskCard.evTimeout")
     : block.ev === "failed_to_start" ? tc("taskCard.badge.failedToStart")
@@ -298,8 +290,8 @@ export function TaskEventBand({ block, embedded = false }: { block: TaskEvent; e
   // continuation must remain visible and must never request a task log.
   if (block.ev === "lastwords") {
     return <div className="my-1 flex min-w-0 items-center gap-1.5 border-l-2 py-0.5 pl-2 text-xs text-muted"
-      style={{ borderColor: color }}>
-      <span style={{ color }} aria-hidden>▸</span>
+      style={{ borderColor: "var(--st-missed)" }}>
+      <span style={{ color: "var(--st-missed)" }} aria-hidden>▸</span>
       <span className="truncate">{label} · {block.title || block.taskId}</span>
     </div>;
   }
@@ -309,23 +301,25 @@ export function TaskEventBand({ block, embedded = false }: { block: TaskEvent; e
   const Icon = failed ? CircleAlert : success ? CheckCircle2 : TerminalSquare;
   const heading = (
     <>
-      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <Icon aria-hidden className="size-4 shrink-0" style={{ color: failed ? "var(--st-error)" : success ? "var(--st-ok)" : "currentColor" }} />
-        <span className="min-w-0 break-words font-semibold text-txt">{label}</span>
-        {block.dur && <span className="ml-auto shrink-0 text-xs tabular-nums text-muted">{block.dur}</span>}
+      <span className="task-result-state inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-semibold">
+        <Icon aria-hidden className="size-4 shrink-0" />{label}
       </span>
-      <span className="mt-0.5 block select-text whitespace-pre-wrap break-words text-txt [overflow-wrap:anywhere]">{block.title || block.taskId}</span>
+      <span className="task-result-title min-w-0 flex-1 select-text whitespace-pre-wrap text-sm font-medium leading-relaxed text-txt [overflow-wrap:anywhere]">{block.title || block.taskId}</span>
+      {(block.exit != null || block.dur) && <span className="task-result-meta flex shrink-0 items-center gap-2 whitespace-nowrap font-mono text-xs tabular-nums text-muted">
+        {block.exit != null && <span>exit {block.exit}</span>}
+        {block.exit != null && block.dur && <span aria-hidden>·</span>}
+        {block.dur && <span>{block.dur}</span>}
+      </span>}
     </>
   );
-  const content = "block min-h-11 w-full min-w-0 rounded-[inherit] px-3 py-2 text-left";
+  const content = "task-result-line flex min-h-11 w-full min-w-0 items-center gap-3 rounded-[inherit] px-3 py-1.5 text-left";
   return (
     <div data-task-receipt={embedded ? "inline" : "bubble"} data-task-status={block.ev}
-      className={`min-w-0 border text-sm leading-relaxed ${failed ? "border-red/30 bg-red/[0.05]" : "border-violet/30 bg-violet/[0.06]"} ${
-        embedded ? "my-2 rounded-lg" : "rounded-2xl rounded-tr-md"
-      }`}>
+      data-tone={failed ? "error" : success ? "ok" : "neutral"}
+      className={`task-result relative min-w-0 rounded-xl border ${embedded ? "my-2" : ""}`}>
       {REAL_TID_RE.test(block.taskId) ? (
         <CommandPreview key={block.taskId} command={task?.command} cwd={task?.cwd}
-          className={`${content} hover:bg-violet/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet`}
+          className={`${content} focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet`}
           testId={`task-event-trigger-${block.taskId}`} panelTestId={`task-event-cmd-${block.taskId}`}
           load={() => {
             if (task) return;

@@ -3,7 +3,7 @@ import { getReadingAnchor, saveReadingAnchor, clearReadingAnchor } from "@/lib/s
 import { readingMessageId, readingRowKey } from "../stream/transcriptReading";
 import type { HistoryPage } from "@/lib/api/sessions";
 import type { EngineCtx } from "./ctx";
-import { mergeSettledHistory, readHistory } from "./history";
+import { adoptLiveDelivery, appendLiveHistory, mergeSettledHistory, readHistory } from "./history";
 import { reconcileTurnFromHistory } from "./connect";
 import { createSessionHistoryOps } from "./sessionHistory";
 
@@ -515,6 +515,21 @@ describe("history reads under resource generations", () => {
     expect(rows.some(row => row.id === "failed" && row.status === "failed")).toBe(true);
   });
 
+  it("keeps the wake-up before a longer live delivery when a short checkpoint replaces it", () => {
+    const event = { kind: "task_event" as const, taskId: "ci", ev: "finished" };
+    const receipt = { id: "wake-task-events", role: "system" as const, blocks: [event] };
+    const saved = { id: "keep_42", role: "assistant" as const, turnId: "wake", blocks: [event, { kind: "text" as const, text: "CI passed" }] };
+    const live = { ...saved, id: "temporary", blocks: [{ kind: "text" as const, text: "CI passed. Merged." }] };
+    const later = { id: "next", role: "user" as const, turnId: "next", blocks: [] };
+    const joined = mergeSettledHistory([saved, later], [receipt, live]);
+    expect(joined.map(row => row.id)).toEqual([saved.id, later.id]);
+    expect(joined[0].blocks).toEqual([event, ...live.blocks]);
+    expect(mergeSettledHistory([saved, later], joined)).toEqual(joined);
+    expect(adoptLiveDelivery(saved, live).blocks).toEqual(joined[0].blocks);
+    expect(appendLiveHistory([live, later], [receipt])).toEqual([receipt, live, later]);
+    expect(appendLiveHistory([live, later], [{ ...receipt, id: "different-task-events" }]).at(-1)?.id).toBe("different-task-events");
+  });
+
   it("keeps a completed task and its reply once before newer messages on repeated refresh", () => {
     const event = { kind: "task_event" as const, taskId: "job", ev: "finished" };
     const text = { kind: "text" as const, text: "merged" };
@@ -526,7 +541,7 @@ describe("history reads under resource generations", () => {
     const rows = mergeSettledHistory(saved, [receipt, { ...reply, id: "stream", blocks: [text] }, other]);
     expect(rows).toEqual([reply, later, other]);
     expect(mergeSettledHistory(saved, rows)).toEqual(rows);
-    expect(mergeSettledHistory([{ ...reply, blocks: [] }], [receipt]).at(-1)).toEqual(receipt);
+    expect(mergeSettledHistory([{ ...reply, blocks: [] }], [receipt])[0]).toEqual(receipt);
   });
 
   it("releases confirmed turns but keeps failed, sending, live and unmatched rows", () => {

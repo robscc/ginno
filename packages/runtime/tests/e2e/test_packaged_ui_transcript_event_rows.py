@@ -180,7 +180,10 @@ def test_task_and_plan_after_reload(app, legacy):
     open_session(page, port, sid)
 
     expect(page.get_by_text(title, exact=True)).to_be_visible(timeout=15_000)
-    expect(page.get_by_text("Task finished · exit 0", exact=False)).to_have_count(1)
+    task = page.locator('[data-task-receipt="bubble"]')
+    expect(task).to_have_count(1)
+    expect(task).to_contain_text("Completed")
+    expect(task).to_contain_text("exit 0")
     fold = page.locator("[data-process-fold] > button")
     expect(fold).to_have_count(1)
     expect(fold).to_contain_text("1 plan updates")
@@ -258,13 +261,29 @@ def test_task_reply_stays_before_newer_turn_after_history_refresh(app):
     send_frame(page, sid, "message.end", turn_id="wake", text=reply, origin="task")
     expect(scroll.get_by_text(reply, exact=True)).to_be_visible()
     receipt = HumanMessage(id="wake", content="done", additional_kwargs={"ginno_task_event": event})
-    save_messages(sid, [*original, _copy_with_new_id(receipt), AIMessage(id="report", content=reply),
-                        HumanMessage(id="later", content="Next question"), AIMessage(id="latest", content="New answer")])
-    page.evaluate("window.dispatchEvent(new Event('focus'))")
-    expect(scroll.get_by_text("New answer", exact=True)).to_be_visible(timeout=15_000)
-    expect(scroll.get_by_test_id("task-event-trigger-t_5abced01")).to_have_count(1)
-    expect(scroll.get_by_text(reply, exact=True)).to_have_count(1)
-    expect(scroll).to_have_text(re.compile(r"Build complete.*Verified the build.*Next question.*New answer", re.S))
+    trigger = scroll.get_by_test_id("task-event-trigger-t_5abced01")
+
+    def check_order():
+        expect(trigger).to_have_count(1)
+        answer = scroll.get_by_text(reply, exact=True)
+        expect(answer).to_have_count(1)
+        assert trigger.bounding_box()["y"] < answer.bounding_box()["y"]
+
+    check_order()
+    # A passive refresh may only see a prefix of the already delivered reply.
+    # Compaction rewrites row IDs. Both the longer text and the leading receipt
+    # must stay in this turn, even with a later question already present.
+    for version, text in enumerate(("Verified", reply)):
+        later = f"New answer {version}"
+        save_messages(sid, [*original, _copy_with_new_id(receipt), AIMessage(id="report", content=text),
+                            HumanMessage(id="later", content="Next question"), AIMessage(id="latest", content=later)])
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(scroll.get_by_text(later, exact=True)).to_be_visible(timeout=15_000)
+        check_order()
+        expect(scroll).to_have_text(re.compile(r"Build complete.*Verified the build.*Next question.*New answer", re.S))
+    open_session(page, port, sid)
+    expect(scroll.get_by_text("New answer 1", exact=True)).to_be_visible()
+    check_order()
 
 
 @pytest.fixture
