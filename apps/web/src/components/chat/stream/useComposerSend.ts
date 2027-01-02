@@ -190,7 +190,9 @@ export function useComposerSend({
    *  sendDraft 管线：忙碌时入 steer 队列、被闸门挡住时文字留在输入框可编辑）。 */
   function runRecapStep(step: string) {
     const text = step.trim();
-    if (!text) return;
+    if (!text || !session || session.id !== curSessionIdRef.current || parked) return;
+    // A suggested action must never replace a draft or send its attachments.
+    if (input || target || attachments.length || fileAttachments.length || imagesReading || delegatedQuotes.length || pageRef) return;
     setInput(text);
     sendDraft(false, text);
   }

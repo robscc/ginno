@@ -112,6 +112,7 @@ export interface SessionRecap {
   next_steps: string[];
   generated_at: number;
   trigger: "manual" | "auto";
+  content_hash?: string;
   covered_turn_ids?: string[];
   last_turn_id?: string;
   model?: string;

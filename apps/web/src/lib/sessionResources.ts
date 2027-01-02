@@ -13,6 +13,7 @@
 import type { SessionMeta } from "./types";
 import type { ChatMsg } from "@/components/chat/streamCore";
 import type { HistoryState } from "@/components/chat/engine/history";
+import { clearDismissal } from "./recapDismissal";
 import { clearReadingAnchor, getReadingAnchor, saveReadingAnchor, type ReadingAnchor } from "./sessionReading";
 
 export const ORDINARY_LRU_LIMIT = 8;
@@ -651,6 +652,7 @@ export class SessionResourceManager {
     this.warmQueue = this.warmQueue.filter((job) => job.sid !== sid);
     this.reconnectQueue = this.reconnectQueue.filter((id) => id !== sid);
     clearReadingAnchor(sid);
+    clearDismissal(sid);
     this.probe.abortPending(sid);
     if (this.probe.purgeSession) this.probe.purgeSession(sid);
     else {

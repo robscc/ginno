@@ -91,7 +91,7 @@ import { isLocalDiagram } from "./mcpApps/workspace";
 import { pageReference } from "./mcpApps/pageReference";
 import { useMcpAppPreview, useMcpAppTranscript } from "./mcpApps/McpAppPreviewContext";
 import { SessionSuggestions } from "./SessionSuggestions";
-import { SessionRecapCard } from "./SessionRecapCard";
+import { recapFeedback, SessionRecapCard } from "./SessionRecapCard";
 import { useSessionRecap } from "./useSessionRecap";
 import { createPortal } from "react-dom";
 import { SessionActions } from "./SessionActions";
@@ -462,7 +462,7 @@ export function ChatStream({
 
   // Session recap card: cached read on session switch, manual /recap + entry
   // button, auto triggers (long turn end / reopening on a later day).
-  const recap = useSessionRecap(session, messages, running);
+  const recap = useSessionRecap(session, messages, running, outcome => showComposerHint(recapFeedback(tc, outcome)));
 
   // V2 P2-1 execution-time suggestions（状态/加载/动作在 useSuggestions 内）。
   const { suggestBusy, visibleSuggestions, dismissSuggestion, runSuggestionAction } =
@@ -937,6 +937,20 @@ export function ChatStream({
               onDismiss={recap.dismiss}
               onGenerate={recap.generateManual}
               onRunStep={runRecapStep}
+              hasDraft={!!(input || dirty || target || delegated?.quotes.length)}
+              onEditStep={step => {
+                if (!sessionId || sessionId !== curSessionIdRef.current) return;
+                setInput(value => value ? `${value}${value.endsWith("\n") ? "" : "\n"}${step}` : step);
+                setMenu(null);
+                recap.collapse();
+                requestAnimationFrame(() => {
+                  const editor = textareaRef.current;
+                  if (editor && curSessionIdRef.current === sessionId) {
+                    editor.focus({ preventScroll: true });
+                    editor.setSelectionRange(editor.value.length, editor.value.length);
+                  }
+                });
+              }}
               stepDisabled={
                 parked || compacting || !!inputLockedReason
                 || isSyncReadonly(session) || !!session.agent_readonly

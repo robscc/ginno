@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { SessionRecapState } from "./useSessionRecap";
+import { recapVersion } from "@/lib/recapDismissal";
 import { SessionRecapCard } from "./SessionRecapCard";
 
 vi.mock("next-intl", () => ({
@@ -21,12 +22,12 @@ const base: SessionRecapState = {
   loading: false,
   error: null,
   expanded: true,
-  dismissedAt: null,
+  dismissedVersion: null,
 };
 
 const render = (
   over: Partial<SessionRecapState> = {},
-  opts: { stepDisabled?: boolean } = {},
+  opts: { stepDisabled?: boolean; hasDraft?: boolean } = {},
 ) => renderToStaticMarkup(
   <SessionRecapCard
     state={{ ...base, ...over }}
@@ -34,6 +35,8 @@ const render = (
     onDismiss={() => {}}
     onGenerate={() => {}}
     onRunStep={() => {}}
+    onEditStep={() => {}}
+    hasDraft={opts.hasDraft}
     stepDisabled={opts.stepDisabled}
   />,
 );
@@ -63,7 +66,7 @@ describe("SessionRecapCard", () => {
 
   it("next-step rows reveal a Run button on hover/focus (hidden by default)", () => {
     const html = render();
-    // 两条下一步 → 两个「执行」按钮，每个 li 是命名 group
+    // 两条建议各有执行和编辑操作。
     expect(html.match(/data-testid="recap-step-run"/g)?.length).toBe(2);
     expect(html.match(/data-testid="recap-step"/g)?.length).toBe(2);
     expect(html).toContain("group/step");
@@ -82,8 +85,7 @@ describe("SessionRecapCard", () => {
 
   it("step buttons are disabled when the session cannot send right now", () => {
     const html = render({}, { stepDisabled: true });
-    // 只有两个下一步按钮被禁用（其余图标按钮不禁用）
-    expect(html.match(/disabled=""/g)?.length).toBe(2);
+    expect(html.match(/disabled=""/g)?.length).toBe(4);
     expect(html.match(/data-testid="recap-step-run"/g)?.length).toBe(2);
     expect(html).toContain("recap.runStepDisabled");
   });
@@ -102,8 +104,22 @@ describe("SessionRecapCard", () => {
   });
 
   it("dismissed recap is hidden until a new one arrives", () => {
-    expect(render({ dismissedAt: base.recap!.generated_at })).toBe("");
-    expect(render({ dismissedAt: base.recap!.generated_at - 1 })).not.toBe("");
+    const dismissedVersion = recapVersion(base.recap!);
+    expect(render({ dismissedVersion })).toBe("");
+    expect(render({ dismissedVersion, loading: true })).toBe("");
+    expect(render({ dismissedVersion, error: "network" })).toBe("");
+    expect(render({ dismissedVersion, recap: { ...base.recap!, content_hash: "new" } })).not.toBe("");
+  });
+
+  it("protects drafts and offers useful exports only for the available content", () => {
+    const draft = render({}, { hasDraft: true });
+    expect(draft).not.toContain("recap-step-run");
+    expect(draft).toContain("recap.append");
+    expect(draft).toContain("recap.copyHandoff");
+    expect(draft).toContain("recap.copyChecklist");
+    const summary = render({ recap: { ...base.recap!, next_steps: [] } });
+    expect(summary).toContain("recap.copySummary");
+    expect(summary).not.toContain("recap.copyChecklist");
   });
 
   it("loading without a recap shows the progress state", () => {
