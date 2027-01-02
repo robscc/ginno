@@ -5,6 +5,7 @@
 // 助手气泡与加载动画点。全部通过 props 取数，不依赖 ChatStream 内部状态。
 
 import { PublishScheduleImpact } from "@/components/workflow/WorkflowSchedule";
+import { isTaskReceipt, TaskEventBubbles } from "./TaskCard";
 import { TaskReturnSource } from "@/components/shell/taskNavigation";
 import { memo, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, ChevronDown, FileEdit, Loader2 } from "lucide-react";
@@ -369,7 +370,17 @@ const hex = agentHex(agent?.color);
 // 子会话的 persona 是继承父会话的（Dev Agent），标注没有信息量——子代理类型
 // 才是它的身份，与侧栏行/子会话顶栏/主对话卡片保持一致（用户反馈 2026-10-01）。
 const displayName = subagentTypeName || agent?.name || agentName || tc("stream.fallbackAgent");
-const hasInner = blocks.some(b => b.kind !== "ref" && b.kind !== "turn_meta" && b.kind !== "llm_call");
+// Replay places idle wake-up receipts at the head of the answer. Present
+// them in the same place as the live system row without moving data anchors.
+const receipts = useMemo(() => {
+  const result: Extract<Block, { kind: "task_event" }>[] = [];
+  for (const block of blocks) {
+    if (!isTaskReceipt(block)) break;
+    result.push(block);
+  }
+  return result;
+}, [blocks]);
+const hasInner = blocks.some((b, i) => i >= receipts.length && b.kind !== "ref" && b.kind !== "turn_meta" && b.kind !== "llm_call");
 // A reference is a complete delivery. Show its chip without an empty text bubble.
 const refsOnly = !streaming && !hasInner && blocks.some(b => b.kind === "ref");
 
@@ -489,6 +500,9 @@ useEffect(() => {
 // 已有内容的流式气泡头部不再显示状态行：elapsed 只在空气泡时计时，旧行为
 // 会把「正在连接模型……」冻在整个流式期；活性信号改由尾部等待行承担。
 const timeLabel = streaming ? (hasInner || compacting ? "" : statusText) : ts ? relTime(ts) : "";
+if (!hasInner && !failed && !refsOnly && receipts.length && (!streaming || compacting)) {
+  return <TaskEventBubbles blocks={receipts} />;
+}
 if (compacting && streaming && !hasInner) return null;
 // 尾部等待行（右下角小字+wave dots，2026-11-04 二次反馈：去掉外框胶囊）。
 // 直播期间它占固定高度（h-6），出现/消失不改气泡高度——之前它在
@@ -515,6 +529,7 @@ const tailRow = (
 );
 return (
   <div className="min-w-0">
+    {receipts.length > 0 && <div className="mb-5"><TaskEventBubbles blocks={receipts} /></div>}
     {/* C+ 方案②归属徽标：agent 色 dot + 名字 pill（原型风格），替代原先的
         头像方块——归属信息一眼可见，且与「X 接手」分隔线同一视觉语言。 */}
     <div className={`mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 ${resumed ? "mt-3 border-t border-line pt-2" : ""}`}>
@@ -545,6 +560,7 @@ return (
         {(hasInner || streaming) && (
           <InnerBlocks
             blocks={hasInner ? blocks : []}
+            leadingReceipts={receipts.length}
             imageSessionId={sessionKey}
             foldProcess
             onInspectProcess={onInspectProcess}

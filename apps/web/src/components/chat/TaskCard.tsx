@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Square, TerminalSquare, Trash2 } from "lucide-react";
+import { CheckCircle2, ChevronRight, CircleAlert, Loader2, Square, TerminalSquare, Trash2 } from "lucide-react";
 import {
   getTask,
   removeTask,
@@ -212,14 +212,9 @@ export function TaskCard({ taskId }: { taskId: string }) {
   );
 }
 
-/** task_event 块的极薄标记行（blocks.tsx 渲染）：只标注入点，状态在卡片。
- *
- * 2026-11-08：hover 行浮出任务的完整脚本（command + cwd）——极薄行只有
- * title（多为 command 前 40 字符），后台任务具体跑了什么要点进任务中心
- * 才知道。按 tid 惰性拉 GET /api/tasks/{id}（终态任务回落 index，重启后
- * 也能查），模块级缓存去重；非 t_* 合成 id（lastwords）不请求。 */
+// Command previews are fetched on demand, independently of the run card.
 const taskCmdCache = new Map<string, Promise<TaskRecord | null>>();
-const REAL_TID_RE = /^t_[0-9a-zA-Z]+$/;
+const REAL_TID_RE = /^t_[0-9a-zA-Z_-]+$/;
 
 function fetchTaskOnce(tid: string): Promise<TaskRecord | null> {
   let p = taskCmdCache.get(tid);
@@ -230,7 +225,53 @@ function fetchTaskOnce(tid: string): Promise<TaskRecord | null> {
   return p;
 }
 
-export function TaskEventBand({ block }: { block: Extract<Block, { kind: "task_event" }> }) {
+type TaskEvent = Extract<Block, { kind: "task_event" }>;
+
+export function isTaskReceipt(block: Block): block is TaskEvent {
+  return block.kind === "task_event" && block.ev !== "lastwords";
+}
+
+export function TaskEventBubbles({ blocks }: { blocks: TaskEvent[] }) {
+  return (
+    <div className="flex w-full min-w-0 flex-col items-end gap-2">
+      {blocks.map((block, index) => (
+        <div key={`${block.taskId}-${index}`} data-block-idx={index} className="w-[92%] min-w-0 max-w-2xl sm:w-[78%]">
+          <TaskEventBand block={block} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function TaskOutput({ block }: { block: TaskEvent }) {
+  const { tc } = useChatT();
+  const [tail, setTail] = useState<string | null>();
+  const pending = useRef(false);
+  if (!block.log && !REAL_TID_RE.test(block.taskId)) return null;
+  return (
+    <details className="group/output min-w-0 border-t border-violet/15 text-xs text-muted"
+      onToggle={async event => {
+        if (!event.currentTarget.open || block.log || tail != null || pending.current) return;
+        pending.current = true;
+        setTail(undefined);
+        try {
+          const result = await taskLogs(block.taskId, { tail: 40 });
+          setTail(Array.isArray(result?.lines) ? result.lines.join("\n") : null);
+        } catch { setTail(null); }
+        finally { pending.current = false; }
+      }}>
+      <summary className="flex min-h-ui-control cursor-pointer list-none items-center gap-1 rounded-b-xl px-3 py-1 hover:text-txt focus-visible:ring-2 focus-visible:ring-violet [@media(pointer:coarse)]:min-h-ui-touch [&::-webkit-details-marker]:hidden">
+        <ChevronRight aria-hidden className="size-3 shrink-0 group-open/output:rotate-90" />
+        {tc("taskCard.outputTail")}
+      </summary>
+      <pre className="selectable mx-3 mb-2 max-h-48 overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-md bg-card p-2 text-xs text-txt">
+        {block.log || (tail === undefined ? tc("taskCard.loadingTail") : tail === null ? tc("taskCard.missingTail") : tail || tc("taskCard.noOutput"))}
+      </pre>
+    </details>
+  );
+}
+
+export function TaskEventBand({ block, embedded = false }: { block: TaskEvent; embedded?: boolean }) {
   const { tc } = useChatT();
   const [loaded, setLoaded] = useState<{ id: string; task: TaskRecord } | null>(null);
   const task = loaded?.id === block.taskId ? loaded.task : null;
@@ -253,41 +294,49 @@ export function TaskEventBand({ block }: { block: Extract<Block, { kind: "task_e
     : block.ev === "watch_muted" ? tc("taskCard.badge.muted")
     : block.ev === "lastwords" ? tc("taskCard.evLastwords")
     : block.ev;
-  const style = { borderColor: color, color: "rgb(var(--muted))", background: "color-mix(in srgb, currentColor 4%, transparent)" };
-  const labelContent = (
-    <>
+  // Recovery notices belong to a separate flow. A notice without a matching
+  // continuation must remain visible and must never request a task log.
+  if (block.ev === "lastwords") {
+    return <div className="my-1 flex min-w-0 items-center gap-1.5 border-l-2 py-0.5 pl-2 text-xs text-muted"
+      style={{ borderColor: color }}>
       <span style={{ color }} aria-hidden>▸</span>
-      <span className="truncate">
-        {label} · <span className="font-mono">{block.title || block.taskId}</span>
-        {block.dur ? ` · ${block.dur}` : ""}
+      <span className="truncate">{label} · {block.title || block.taskId}</span>
+    </div>;
+  }
+  const failed = block.ev === "failed_to_start" || block.ev === "timeout" || block.ev === "interrupted" ||
+    (block.ev === "finished" && block.exit != null && block.exit !== 0);
+  const success = block.ev === "healthy" || (block.ev === "finished" && block.exit === 0);
+  const Icon = failed ? CircleAlert : success ? CheckCircle2 : TerminalSquare;
+  const heading = (
+    <>
+      <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+        <Icon aria-hidden className="size-4 shrink-0" style={{ color: failed ? "var(--st-error)" : success ? "var(--st-ok)" : "currentColor" }} />
+        <span className="min-w-0 break-words font-semibold text-txt">{label}</span>
+        {block.dur && <span className="ml-auto shrink-0 text-xs tabular-nums text-muted">{block.dur}</span>}
       </span>
+      <span className="mt-0.5 block select-text whitespace-pre-wrap break-words text-txt [overflow-wrap:anywhere]">{block.title || block.taskId}</span>
     </>
   );
+  const content = "block min-h-11 w-full min-w-0 rounded-[inherit] px-3 py-2 text-left";
   return (
-    <div>
-      <div className="my-1 border-l-2 text-[11px]" style={style}>
-        {REAL_TID_RE.test(block.taskId) ? (
-          <CommandPreview key={block.taskId} command={task?.command} cwd={task?.cwd}
-            className="flex w-full min-w-0 items-center gap-1.5 rounded-sm py-0.5 pl-2 text-left hover:text-txt"
-            testId={`task-event-trigger-${block.taskId}`} panelTestId={`task-event-cmd-${block.taskId}`}
-            load={() => {
-              if (task) return;
-              void fetchTaskOnce(block.taskId).then((value) => {
-                if (value?.command) setLoaded({ id: block.taskId, task: value });
-              });
-            }}>
-            {labelContent}
-          </CommandPreview>
-        ) : (
-          <div className="flex items-center gap-1.5 py-0.5 pl-2">{labelContent}</div>
-        )}
-      </div>
-      {block.log && (
-        <details className="mb-1 ml-2 text-xs text-muted">
-          <summary className="cursor-pointer">{tc("taskCard.outputTail")}</summary>
-          <pre className="selectable max-h-48 overflow-auto whitespace-pre-wrap break-words">{block.log}</pre>
-        </details>
-      )}
+    <div data-task-receipt={embedded ? "inline" : "bubble"} data-task-status={block.ev}
+      className={`min-w-0 border text-sm leading-relaxed ${failed ? "border-red/30 bg-red/[0.05]" : "border-violet/30 bg-violet/[0.06]"} ${
+        embedded ? "my-2 rounded-lg" : "rounded-2xl rounded-tr-md"
+      }`}>
+      {REAL_TID_RE.test(block.taskId) ? (
+        <CommandPreview key={block.taskId} command={task?.command} cwd={task?.cwd}
+          className={`${content} hover:bg-violet/[0.06] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-violet`}
+          testId={`task-event-trigger-${block.taskId}`} panelTestId={`task-event-cmd-${block.taskId}`}
+          load={() => {
+            if (task) return;
+            void fetchTaskOnce(block.taskId).then(value => {
+              if (value?.command) setLoaded({ id: block.taskId, task: value });
+            });
+          }}>
+          {heading}
+        </CommandPreview>
+      ) : <div className={content}>{heading}</div>}
+      <TaskOutput key={block.taskId} block={block} />
     </div>
   );
 }

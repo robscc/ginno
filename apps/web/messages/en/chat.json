@@ -833,6 +833,8 @@
       "truncated": "log truncated",
       "injected": "result injected ✓",
       "interruptedNote": "Interrupted by app quit",
+      "loadingTail": "Loading output…",
+      "missingTail": "Output unavailable. Close and reopen to retry.",
       "outputTail": "output tail",
       "noOutput": "(no output yet)",
       "evFinished": "Task finished · exit {exit}",

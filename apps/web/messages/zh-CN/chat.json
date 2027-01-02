@@ -833,6 +833,8 @@
       "truncated": "日志已截断",
       "injected": "结果已回传 ✓",
       "interruptedNote": "应用退出时中断",
+      "loadingTail": "正在读取输出…",
+      "missingTail": "暂时无法读取输出，收起后重新展开可重试。",
       "outputTail": "输出尾部",
       "noOutput": "（暂无输出）",
       "evFinished": "任务完成 · exit {exit}",
