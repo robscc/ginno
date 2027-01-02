@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { generateSessionRecap, getSessionRecap, type SessionRecap } from "@/lib/api/sessions";
+import { dismissalKey, readDismissal, recapVersion, saveDismissal } from "@/lib/recapDismissal";
 import type { SessionMeta } from "@/lib/types";
 import type { ChatMsg } from "./streamCore";
 import { isLongAssistantTurn, shouldAutoRecapOnOpen } from "./recapTrigger";
@@ -19,7 +20,7 @@ export interface SessionRecapState {
   loading: boolean;
   error: string | null;
   expanded: boolean;
-  dismissedAt: number | null;
+  dismissedVersion: string | null;
 }
 
 const EMPTY: SessionRecapState = {
@@ -29,94 +30,100 @@ const EMPTY: SessionRecapState = {
   loading: false,
   error: null,
   expanded: false,
-  dismissedAt: null,
+  dismissedVersion: null,
 };
 
 export function useSessionRecap(
   session: SessionMeta | null | undefined,
   messages: readonly ChatMsg[],
   running: boolean,
+  onHiddenResult: (outcome: string) => void,
 ) {
   const sid = session?.id ?? null;
   const [state, setState] = useState<SessionRecapState>(EMPTY);
   const sidRef = useRef<string | null>(sid);
   sidRef.current = sid;
-  const seqRef = useRef(0);
+  const seqRef = useRef<symbol>();
   const autoOpenRef = useRef<string | null>(null);
   const autoTurnRef = useRef<string>("");
   const prevRunningRef = useRef(false);
-  const stateRef = useRef(state);
-  stateRef.current = state;
+  const resultHint = useRef(onHiddenResult);
+  resultHint.current = onHiddenResult;
+  const pendingManual = useRef(false);
+  const dismissedRequest = useRef<symbol>();
 
   const generate = useCallback(async (trigger: "manual" | "auto") => {
     const id = sidRef.current;
-    if (!id) return;
+    if (!id || pendingManual.current) return;
+    const request = seqRef.current = Symbol();
+    const current = () => sidRef.current === id && request === seqRef.current;
     const manual = trigger === "manual";
     if (manual) {
-      setState((prev) => ({ ...prev, loading: true, error: null, expanded: true, dismissedAt: null }));
+      pendingManual.current = true;
+      setState(prev => ({ ...prev, loading: true, error: null }));
     }
     try {
       const res = await generateSessionRecap(id, trigger);
-      if (sidRef.current !== id) return;
-      if (res.recap) {
-        setState((prev) => {
-          const same = prev.recap?.generated_at === res.recap!.generated_at;
-          return {
-            ...prev,
-            recap: res.recap,
-            loaded: true,
-            loading: false,
-            error: manual && !res.ok ? res.outcome : null,
-            expanded: manual ? true : prev.expanded,
-            dismissedAt: same ? prev.dismissedAt : null,
-          };
-        });
-      } else {
-        setState((prev) => ({
-          ...prev,
-          loaded: true,
-          loading: false,
-          error: manual ? (res.outcome || "generation_failed") : prev.error,
-        }));
-      }
-    } catch {
-      if (sidRef.current !== id) return;
-      setState((prev) => ({
-        ...prev,
-        loading: false,
-        error: manual ? "network" : prev.error,
+      if (!current()) return;
+      const closed = dismissedRequest.current === request;
+      // Closing a loading-only card must also silence a pending cache hit.
+      if (closed && res.recap && (res.cached || !res.ok)) saveDismissal(id, recapVersion(res.recap));
+      const dismissedVersion = readDismissal(id);
+      const hidden = !!dismissedVersion && (!res.recap || recapVersion(res.recap) === dismissedVersion);
+      if (manual && hidden && !closed) resultHint.current(res.outcome);
+      setState(prev => ({
+        ...prev, loaded: true, loading: false, dismissedVersion,
+        recap: res.recap ?? prev.recap,
+        expanded: manual ? !hidden : prev.expanded,
+        error: manual && !hidden && !closed && (!res.ok || !res.recap) ? (res.outcome || "generation_failed") : null,
       }));
+    } catch {
+      if (!current()) return;
+      const hidden = readDismissal(id);
+      if (dismissedRequest.current === request) return;
+      if (manual && hidden) resultHint.current("network");
+      setState(prev => ({ ...prev, loaded: true, loading: false,
+        error: manual && !hidden ? "network" : prev.error }));
+    } finally {
+      if (current()) pendingManual.current = false;
     }
   }, []);
 
-  // Session switch: reset, clear in-flight guards, read the cached recap.
+  // Hydrate the dismissal before the cached response can paint. A later POST
+  // supersedes this GET, including after navigating away and back to the same id.
   useEffect(() => {
-    const seq = ++seqRef.current;
+    const seq = seqRef.current = Symbol();
     autoOpenRef.current = null;
     autoTurnRef.current = "";
     prevRunningRef.current = false;
+    pendingManual.current = false;
     if (!sid) {
       setState(EMPTY);
       return;
     }
-    setState({ ...EMPTY, forSid: sid, loaded: false });
-    let alive = true;
+    setState({ ...EMPTY, forSid: sid, dismissedVersion: readDismissal(sid) });
+    const sync = (event: StorageEvent) => {
+      if (event.key !== dismissalKey(sid) || !event.newValue) return;
+      setState(prev => prev.forSid === sid ? { ...prev, dismissedVersion: event.newValue } : prev);
+    };
+    window.addEventListener("storage", sync);
     getSessionRecap(sid)
-      .then((res) => {
-        if (!alive || seq !== seqRef.current) return;
-        setState((prev) => ({ ...prev, recap: res.recap ?? null, loaded: true }));
+      .then(res => {
+        if (seq !== seqRef.current) return;
+        setState(prev => ({ ...prev, recap: res.recap ?? null, loaded: true }));
       })
       .catch(() => {
-        if (alive && seq === seqRef.current) setState((prev) => ({ ...prev, loaded: true }));
+        if (seq === seqRef.current) setState(prev => ({ ...prev, loaded: true }));
       });
     return () => {
-      alive = false;
+      seqRef.current = undefined;
+      window.removeEventListener("storage", sync);
     };
   }, [sid]);
 
   // Auto trigger 1: reopening on a later day than the last recap / activity.
   useEffect(() => {
-    if (!sid || state.forSid !== sid || !state.loaded || autoOpenRef.current === sid) return;
+    if (!sid || state.forSid !== sid || !state.loaded || pendingManual.current || autoOpenRef.current === sid) return;
     if (!shouldAutoRecapOnOpen(state.recap, session, messages)) return;
     autoOpenRef.current = sid;
     void generate("auto");
@@ -153,8 +160,13 @@ export function useSessionRecap(
   }, []);
 
   const dismiss = useCallback(() => {
-    setState((prev) => ({ ...prev, dismissedAt: prev.recap?.generated_at ?? Date.now() }));
-  }, []);
+    if (!sid || state.forSid !== sid) return;
+    if (pendingManual.current) dismissedRequest.current = seqRef.current;
+    const version = state.recap ? recapVersion(state.recap) : null;
+    if (version) saveDismissal(sid, version);
+    setState(prev => ({ ...prev, expanded: false, error: null, loading: false,
+      dismissedVersion: version ?? prev.dismissedVersion }));
+  }, [sid, state.forSid, state.recap]);
 
   // Never expose the previous session's recap during the switch frame.
   const visibleState = state.forSid === sid ? state : EMPTY;

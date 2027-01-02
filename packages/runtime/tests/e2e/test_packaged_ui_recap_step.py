@@ -148,3 +148,152 @@ def test_recap_settings_roundtrip(tmp_path):
                 browser.close()
     finally:
         sidecar.stop()
+
+
+def test_recap_dismissal_is_per_session_and_generation(tmp_path):
+    smoke._require_runtime()
+    from playwright.sync_api import expect, sync_playwright
+
+    sidecar = smoke._spawn_isolated(tmp_path)
+    try:
+        sidecar.wait_health()
+        base = f"http://127.0.0.1:{sidecar.port}"
+        sessions = [smoke._api(sidecar.port, "POST", "/api/sessions", {
+            "project_slug": "default", "workspace": "", "title": title,
+        })["id"] for title in ("Recap A", "Recap B")]
+        old = {"summary": "Prior decisions", "next_steps": ["Review change", "Check scope"],
+               "trigger": "manual", "generated_at": int(time.time()), "content_hash": "original"}
+        new = {**old, "summary": "Fresh recap", "content_hash": "new"}
+        with sync_playwright() as pw:
+            browser, page = smoke._new_page(pw)
+            try:
+                page.add_init_script("""Object.defineProperty(navigator, 'clipboard', {
+                  value: { writeText: async text => { window.copiedText = text; } }
+                })""")
+                path = f"/api/sessions/{sessions[0]}/recap"
+                outcome = "cached"
+                held = []
+
+                def reply(route):
+                    kind = outcome if route.request.method == "POST" else "cached"
+                    if kind == "hold":
+                        held.append(route)
+                        return
+                    route.fulfill(json={"ok": kind != "model_unavailable", "outcome": kind,
+                                        "recap": new if kind == "success" else old, "cached": kind == "cached"})
+
+                page.route("**/api/sessions/*/recap", reply)
+                page.goto(base + "/", wait_until="load")
+                card = page.get_by_test_id("session-recap-card")
+                entry = page.get_by_test_id("recap-entry")
+                ta = page.locator("[data-chat-composer] textarea")
+
+                def visit(index):
+                    page.wait_for_function("typeof window.__ginnoOpenSession === 'function'")
+                    page.evaluate("id => window.__ginnoOpenSession(id)", sessions[index])
+                    expect(page.locator(f'[data-chat-session="{sessions[index]}"]')).to_be_visible()
+
+                visit(0)
+                card.get_by_text("Prior decisions", exact=True).click()
+                card.get_by_role("button", name="Copy handoff").click()
+                page.wait_for_function("window.copiedText?.startsWith('Prior decisions')")
+                assert page.evaluate("window.copiedText").endswith("- [ ] Review change\n- [ ] Check scope")
+                card.get_by_role("button", name="Copy checklist").click()
+                page.wait_for_function("window.copiedText?.startsWith('- [ ] Review')")
+                ta.fill("Keep my draft")
+                expect(card.get_by_test_id("recap-step-run")).to_have_count(0)
+                card.get_by_test_id("recap-step").first.hover()
+                card.get_by_test_id("recap-step-edit").first.click()
+                expect(ta).to_have_value("Keep my draft\nReview change")
+                expect(ta).to_be_focused()
+                expect(card.get_by_role("button", name="Expand recap")).to_be_visible()
+                card.get_by_role("button", name="Dismiss recap").click()
+                expect(card).to_have_count(0)
+                visit(1)
+                expect(card).to_contain_text("Prior decisions")
+                with page.expect_response(base + path):
+                    visit(0)
+                expect(ta).to_have_value("Keep my draft\nReview change")
+                expect(card).to_have_count(0)
+                page.reload()
+                visit(0)
+                for outcome in ("cached", "model_unavailable"):
+                    with page.expect_response(lambda res: res.url.endswith(path) and res.request.method == "POST"):
+                        entry.click()
+                    expect(entry).to_be_enabled()
+                    expect(card).to_have_count(0)
+                outcome = "hold"
+                with page.expect_request(lambda req: req.url.endswith(path) and req.method == "POST"):
+                    entry.click()
+                expect(card).to_have_count(0)
+                visit(1)
+                expect(card).to_contain_text("Prior decisions")
+                visit(0)
+                outcome = "success"
+                entry.click()
+                expect(card).to_contain_text("Fresh recap")
+                held[0].fulfill(json={"ok": True, "outcome": "cached", "recap": old, "cached": True})
+                page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+                expect(card).to_contain_text("Fresh recap")
+            finally:
+                browser.close()
+    finally:
+        sidecar.stop()
+
+
+def test_touch_recap_stays_hidden_on_auto_cache_until_new_generation(tmp_path, monkeypatch):
+    smoke._require_runtime()
+    from langchain_core.messages import AIMessage, HumanMessage
+    from playwright.sync_api import expect, sync_playwright
+    from test_packaged_ui_transcript_event_rows import open_session, save_messages
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("GINNO_HOME", str(home))
+    sidecar = smoke._spawn_isolated(home)
+    try:
+        sidecar.wait_health()
+        port = sidecar.port
+        sid = smoke._api(port, "POST", "/api/sessions", {"project_slug": "default", "workspace": ""})["id"]
+        save_messages(sid, [HumanMessage(id="one", content="First question"), AIMessage(id="a", content="First reply"),
+                            HumanMessage(id="two", content="Second question"), AIMessage(id="b", content="Second reply")])
+        old = {"summary": "Yesterday", "next_steps": ["Review the pending plan"],
+               "trigger": "auto", "generated_at": int(time.time()) - 86400 * 2}
+        new = {**old, "summary": "Today", "generated_at": int(time.time())}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={"width": 390, "height": 800}, has_touch=True)
+            page.add_init_script("localStorage.setItem('ginno.language', 'en')")
+            try:
+                fresh = False
+                url = f"http://127.0.0.1:{port}/api/sessions/{sid}/recap"
+
+                def reply(route):
+                    generate = route.request.method == "POST" and fresh
+                    route.fulfill(json={"ok": True, "recap": new if generate else old,
+                                        "outcome": "success" if generate else "cached", "cached": not generate})
+
+                page.route(url, reply)
+                card = page.get_by_test_id("session-recap-card")
+                for visit in range(3):
+                    fresh = visit == 2
+                    with page.expect_response(lambda response: response.url == url and response.request.method == "POST",
+                                              timeout=8000) as result:
+                        open_session(page, port, sid)
+                    assert result.value.request.post_data_json == {"trigger": "auto"}
+                    if visit == 0:
+                        card.get_by_text("Yesterday", exact=True).tap()
+                        dismiss = card.get_by_role("button", name="Dismiss recap")
+                        for button in (dismiss, card.get_by_test_id("recap-step-run"), card.get_by_test_id("recap-step-edit")):
+                            expect(button).to_be_in_viewport()
+                            assert button.evaluate("el => getComputedStyle(el).opacity === '1' && el.offsetHeight >= 44 && el.offsetWidth >= 44")
+                        assert card.evaluate("el => el.scrollWidth <= el.clientWidth")
+                        dismiss.tap()
+                    if not fresh:
+                        expect(card).to_have_count(0)
+                    else:
+                        expect(card.get_by_text("Today", exact=True)).to_be_visible()
+            finally:
+                browser.close()
+    finally:
+        sidecar.stop()
