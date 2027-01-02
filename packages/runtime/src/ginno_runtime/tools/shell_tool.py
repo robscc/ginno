@@ -354,6 +354,14 @@ def _build_shell_tool(
                 dispatch_guard(base_dir, write=True)
             except PermissionError as exc:
                 return native_failure(str(exc))
+        # Semantic fuse: refuse `rm` that would delete home / a disk root /
+        # a top-level system directory, regardless of how the target is
+        # written (literal, ~, $HOME, glob, sh -c, here-doc, .sh file).
+        from .action_evidence import REJECTED
+        from .danger_guard import check_command
+
+        if blocked := check_command(command, cwd=base_dir):
+            return NativeToolResult(None, blocked, error=blocked, evidence=REJECTED)
         observe_candidates: list[Path] = []
         for tok in command.split():
             tok = tok.strip("'\"`;|&")
