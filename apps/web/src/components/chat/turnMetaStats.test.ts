@@ -57,6 +57,11 @@ describe("endMetaPatch（message.end 权威值定格）", () => {
   it("undefined meta → 空补丁", () => {
     expect(endMetaPatch(undefined)).toEqual({});
   });
+
+  it("completion 判定原样带进 turn_meta（done/failed/unknown）", () => {
+    const completion = { status: "unknown" as const, summary: "证据不足，需用户确认", conflicts: ["测试未跑"] };
+    expect(endMetaPatch({ elapsed_s: 1, completion })).toMatchObject({ completion });
+  });
 });
 
 describe("turnMetaStats（显示换算）", () => {

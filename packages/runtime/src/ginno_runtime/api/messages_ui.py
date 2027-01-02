@@ -334,6 +334,7 @@ def _messages_to_ui(
                                 ("cacheCreationTokens", _tm.get("cache_creation_tokens")),
                                 ("cacheReadTokens", _tm.get("cache_read_tokens")),
                                 ("reasoningTokens", _tm.get("reasoning_tokens")),
+                                ("completion", _tm.get("completion")),
                             )
                             if v is not None
                         },

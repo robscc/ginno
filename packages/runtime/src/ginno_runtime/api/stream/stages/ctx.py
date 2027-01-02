@@ -113,6 +113,9 @@ class StreamTurnCtx:
         self.stop_waiter = None
         self.tool_args_by_id = {}
         self.tool_result_ids: set[str] = set()
+        # Completion verifier input: one record per tool receipt emitted this
+        # turn (name / args / content / failed / evidence). Kept in memory only.
+        self.tool_evidence: list[dict] = []
         import time as _time
 
         self._mods_t0 = _time.monotonic()

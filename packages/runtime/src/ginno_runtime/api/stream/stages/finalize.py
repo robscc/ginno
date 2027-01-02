@@ -106,6 +106,11 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
     from ....knowledge.citations import strip_citation_block
 
     _clean_text = strip_citation_block(_final_text)
+    # Completion verifier: turn the turn's own tool receipts + final prose into
+    # a done/failed/unknown verdict for the UI; never a model call.
+    from ....completion_verifier import verify_completion
+
+    _completion = verify_completion(_clean_text, getattr(ctx, "tool_evidence", []))
     if ctx.turn_text:
         from ....knowledge.config import load_knowledge_config
 
@@ -273,6 +278,7 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             "calls": int(ctx._turn_usage.get("calls", 0)),
             "cache_read_tokens": ctx._turn_usage["cache_read_tokens"],
             "reasoning_tokens": ctx._turn_usage["reasoning_tokens"],
+            "completion": _completion,
             "ts": int(eng.time.time()),
         }
         if ctx._turn_usage.get("cache_creation_tokens"):
@@ -298,6 +304,7 @@ async def finalize_completed(ctx: StreamTurnCtx) -> None:
             {
                 "text": _clean_text.strip()[:200],
                 "meta": _tm,
+                "completion": _completion,
                 **({"reasoning_summaries": summaries} if summaries else {}),
                 # turn 发起者标记（interactive/schedule/subagent）：
                 # 前端据此跳过非交互 turn 的 OS 通知（完成通知由

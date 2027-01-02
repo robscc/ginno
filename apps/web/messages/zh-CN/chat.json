@@ -1397,7 +1397,10 @@
       "detailRead": "缓存读取",
       "detailWrite": "其中写入缓存",
       "detailThink": "其中推理",
-      "shortCalls": "{n}次"
+      "shortCalls": "{n}次",
+      "completionDone": "✓ 证据一致",
+      "completionFailed": "✕ 有失败回执",
+      "completionUnknown": "? 证据不足"
     },
     "deliver": {
       "started": "→ 已投递到「{label}」（新 turn）",

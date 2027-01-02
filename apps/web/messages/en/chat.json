@@ -1397,7 +1397,10 @@
       "detailRead": "Cache reads",
       "detailWrite": "Of which written to cache",
       "detailThink": "Of which reasoning",
-      "shortCalls": "{n, plural, one {# call} other {# calls}}"
+      "shortCalls": "{n, plural, one {# call} other {# calls}}",
+      "completionDone": "✓ evidence",
+      "completionFailed": "✕ failed receipt",
+      "completionUnknown": "? needs review"
     },
     "deliver": {
       "started": "→ delivered to {label} (new turn)",

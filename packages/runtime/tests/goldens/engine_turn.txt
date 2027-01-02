@@ -24,7 +24,7 @@ tool.end {"codeMode":{"detailAvailable":true,"innerCount":1,"revision":5,"runId"
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"repl-ai","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":""}
+message.end {"completion":{"claims":[],"conflicts":[],"evidence":[],"status":"done","summary":"证据与回复一致"},"meta":{"cache_read_tokens":"<n>","calls":0,"completion":{"claims":[],"conflicts":[],"evidence":[],"status":"done","summary":"证据与回复一致"},"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"repl-ai","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":""}
 
 === scenario: multi_chunk ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
@@ -34,7 +34,7 @@ token.delta {"content":"stream!"}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"fake_golden_stream","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"Golden chunk stream!"}
+message.end {"completion":{"claims":[],"conflicts":[],"evidence":[],"status":"done","summary":"证据与回复一致"},"meta":{"cache_read_tokens":"<n>","calls":0,"completion":{"claims":[],"conflicts":[],"evidence":[],"status":"done","summary":"证据与回复一致"},"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"fake_golden_stream","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"Golden chunk stream!"}
 
 === scenario: plain_text ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
@@ -42,7 +42,7 @@ token.delta {"content":"你好,Ginno!这是一条纯文本回复。"}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id1>","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"你好,Ginno!这是一条纯文本回复。"}
+message.end {"completion":{"claims":[],"conflicts":[],"evidence":[],"status":"done","summary":"证据与回复一致"},"meta":{"cache_read_tokens":"<n>","calls":0,"completion":{"claims":[],"conflicts":[],"evidence":[],"status":"done","summary":"证据与回复一致"},"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id1>","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"你好,Ginno!这是一条纯文本回复。"}
 
 === scenario: tool_call_bash ===
 turn.start {"agent_id":"dev","name":"Dev Agent"}
@@ -55,4 +55,4 @@ token.delta {"content":"命令已执行,输出如上。"}
 workflows.changed {}
 artifacts.changed {}
 skills.changed {}
-message.end {"meta":{"cache_read_tokens":"<n>","calls":0,"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id2>","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"命令已执行,输出如上。"}
+message.end {"completion":{"claims":[],"conflicts":[],"evidence":[{"command":"echo hello-golden","exit_code":0,"kind":"tool","name":"bash","ok":true}],"status":"done","summary":"证据与回复一致"},"meta":{"cache_read_tokens":"<n>","calls":0,"completion":{"claims":[],"conflicts":[],"evidence":[{"command":"echo hello-golden","exit_code":0,"kind":"tool","name":"bash","ok":true}],"status":"done","summary":"证据与回复一致"},"context_tokens":0,"elapsed_s":"<n>","input_tokens":"<n>","message_id":"<id2>","output_tokens":"<n>","reasoning_tokens":"<n>","ts":"<n>"},"origin":"deliver","text":"命令已执行,输出如上。"}

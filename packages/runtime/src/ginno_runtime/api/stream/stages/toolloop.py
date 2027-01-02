@@ -547,6 +547,13 @@ async def _updates_tools(ctx: StreamTurnCtx, delta) -> None:
                     or getattr(m, "name", None)
                     or ctx._tool_name_by_id.get(tc_id)
                 )
+                ctx.tool_evidence.append({
+                    "name": tool_nm or "",
+                    "args": (ctx.tool_args_by_id.get(tc_id) or (None, {}))[1],
+                    "content": str(payload.get("content") or ""),
+                    "failed": bool(payload.get("failed")),
+                    "evidence": payload.get("evidence"),
+                })
                 if not payload.get("failed") and (tool_nm == "bash" or evidence.get("verified") is True):
                     if d := _maybe_edit_diff(tool_nm, ctx, tc_id):
                         payload["diff"] = d
@@ -606,6 +613,13 @@ async def _updates_permission(ctx: StreamTurnCtx, delta) -> None:
                     },
                 )
             )
+            ctx.tool_evidence.append({
+                "name": name.strip(),
+                "args": {},
+                "content": reason.strip() or c,
+                "failed": True,
+                "evidence": proof if (proof := message_evidence(m)) else None,
+            })
         elif isinstance(m, ToolMessage):
             # Mods {result} takeover (design §15.5): the
             # tool never executed — the mod's value rides a
