@@ -108,3 +108,38 @@ def test_tray_sessions_empty_home_is_empty(client):
     r = client.get("/api/tray/sessions")
     assert r.status_code == 200
     assert r.json() == {"ok": True, "sessions": [], "limit": TRAY_SESSION_LIMIT}
+
+
+def test_running_panel_matches_badge_including_children_side_questions_and_detached(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from ginno_runtime import server_shared
+    from ginno_runtime.api.stream import side_question
+
+    ids = ["main", "child-1", "child-2", "scheduled", "paused"]
+    for index, sid in enumerate(ids):
+        _seed(sid, title="Same title", type="subagent" if sid.startswith("child") else sid,
+              schedule_run_id="run-1" if sid == "scheduled" else None)
+        monkeypatch.setitem(server_shared._RUNNING_TURNS, sid, f"turn-{sid}")
+        monkeypatch.setitem(server_shared._RUNNING_TURNS_AT, sid, time.time() - index)
+    monkeypatch.setattr(server_shared, "_PENDING_RESUME", {"paused"})
+    for sid in ("main", "side"):
+        monkeypatch.setitem(side_question._ACTIVE, sid, SimpleNamespace(task=SimpleNamespace(done=lambda: False)))
+    monkeypatch.setitem(server_shared._SESSIONS, "scheduled", {"type": "scheduled", "title": "Stale"})
+    records = [
+        {"id": "t_a", "title": "Build", "command": "private", "status": "running"},
+        {"id": "t_b", "title": "Check", "status": "running", "detached": True},
+        {"id": "t_done", "status": "finished"},
+    ]
+    monkeypatch.setattr("ginno_runtime.api.badge.get_registry", lambda: SimpleNamespace(list=lambda: records))
+    report = client.get("/api/tray/running").json()
+    badge = client.get("/api/badge").json()
+    assert report["count"] == badge["running_sessions"] + badge["running_tasks"] == 7
+    assert [r["id"] for r in report["sessions"]] == [*ids[:-1], "side"]
+    assert [r["id"] for r in report["waiting"]] == ["paused"]
+    assert [r["kind"] for r in report["sessions"]] == ["main", "subagent", "subagent", "scheduled", "side_question"]
+    assert report["sessions"][3]["schedule_run_id"] == "run-1"
+    assert report["sessions"][3]["title"] == "Same title"
+    assert report["tasks"] == [{"id": "t_a", "title": "Build"}, {"id": "t_b", "title": "Check"}]
+    records[1]["status"] = "finished"
+    assert client.get("/api/tray/running").json()["count"] == 6

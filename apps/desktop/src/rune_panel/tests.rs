@@ -46,10 +46,12 @@ fn work() -> RunningWork {
             RunningSession {
                 id: "s1".into(),
                 title: "".into(),
+                ..Default::default()
             },
             RunningSession {
                 id: "s2".into(),
                 title: "Live".into(),
+                ..Default::default()
             },
         ],
         tasks: vec![
@@ -68,10 +70,12 @@ fn work() -> RunningWork {
             WaitingSession {
                 id: "s2".into(),
                 kind: "user_question".into(),
+                ..Default::default()
             },
             WaitingSession {
                 id: "s1".into(),
                 kind: "tool_decision".into(),
+                ..Default::default()
             },
         ],
         compacting: Vec::new(),
@@ -183,9 +187,9 @@ fn overview() -> UsageOverview {
     }
 }
 
-/// Status only touches the header when no rows are known; tokens survive.
+/// A new badge count invalidates old actions but preserves the other tabs.
 #[test]
-fn running_count_updates_status_only_without_rows() {
+fn changed_badge_discards_outdated_running_rows() {
     let base = PanelData {
         tokens: Tokens {
             input: 11,
@@ -201,6 +205,7 @@ fn running_count_updates_status_only_without_rows() {
         status: RunStatus::Waiting,
         running: vec![RunningRow {
             id: "x".into(),
+            state: RowState::Waiting,
             ..RunningRow::default()
         }],
         ..PanelData::default()
@@ -210,6 +215,49 @@ fn running_count_updates_status_only_without_rows() {
         RunStatus::Waiting,
         "rows are the better source"
     );
+    let changed = with_running(&with_rows, 2);
+    assert_eq!(changed.status, RunStatus::Running);
+    assert!(changed.running.is_empty());
+}
+
+#[test]
+fn busy_panel_preserves_all_workers_with_their_actual_targets() {
+    let mut work = RunningWork::default();
+    for index in 0..10 {
+        work.sessions.push(RunningSession {
+            id: format!("child-{index}"),
+            title: "Same title".into(),
+            kind: "subagent".into(),
+            ..Default::default()
+        });
+    }
+    work.sessions.push(RunningSession {
+        id: "main".into(),
+        ..Default::default()
+    });
+    work.sessions.push(RunningSession {
+        id: "schedule".into(),
+        kind: "scheduled".into(),
+        schedule_run_id: Some("run-5".into()),
+        ..Default::default()
+    });
+    work.tasks.push(RunningTask {
+        id: "t_test".into(),
+        ..Default::default()
+    });
+    let data = build_data(Fetch::Ok(work), Fetch::Ok(vec![]), Fetch::Unavailable);
+    assert_eq!(data.running.len(), 13);
+    assert_eq!(data.running[0].id, "main");
+    assert_eq!(data.running[1].open_id.as_deref(), Some("run-5"));
+    assert_eq!(data.running[2].kind, RowKind::Task);
+    assert!(data.running[3..]
+        .iter()
+        .all(|row| row.kind == RowKind::Subagent));
+    assert_eq!(
+        Command::Data(data.clone()).to_value()["running"][12]["kind"],
+        "subagent"
+    );
+    assert!(with_running(&data, 0).running.is_empty());
 }
 
 /// The full payload: waiting rows first (deduped against live turns),
@@ -446,6 +494,7 @@ fn visible_panel_recovers_and_refreshes_without_a_badge_change() {
                             sessions: vec![RunningSession {
                                 id: format!("session-{n}"),
                                 title: String::new(),
+                                ..Default::default()
                             }],
                             ..Default::default()
                         })

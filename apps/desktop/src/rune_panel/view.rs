@@ -16,65 +16,74 @@ pub(super) fn build_data(
     overview: Fetch<data::UsageOverview>,
 ) -> PanelData {
     let mut next = PanelData::default();
-    // Rows: waiting sessions first (the user is being waited on), then live
-    // turns, then background commands. Titles come from the session list
-    // where the running report has none.
-    let session_title = |id: &str, list: &Vec<data::SessionMeta>| -> String {
-        list.iter()
-            .find(|s| s.id == id)
-            .map(|s| s.title.clone())
-            .unwrap_or_default()
-    };
-    let session_titles = match &sessions {
-        Fetch::Ok(list) => list.clone(),
-        Fetch::Unavailable => Vec::new(),
-    };
-    let scheduled_run_id = |id: &str, list: &Vec<data::SessionMeta>| -> Option<String> {
-        list.iter()
-            .find(|s| s.id == id && s.kind == "scheduled")
-            .and_then(|s| s.schedule_run_id.clone())
+    // The recent tab is capped, so resolve identity and replay targets from
+    // the running feed first. Older runtimes only know about /api/running.
+    let recent = match &sessions {
+        Fetch::Ok(list) => list.as_slice(),
+        Fetch::Unavailable => &[],
     };
     match running {
         Fetch::Ok(work) => {
             next.status = RunStatus::from_work(&work);
-            let mut rows: Vec<RunningRow> = Vec::new();
-            let mut push = |id: &str, title: String, kind: RowKind, state: RowState| {
-                if !id.is_empty() && !rows.iter().any(|r| r.id == id) {
-                    rows.push(RunningRow {
-                        id: id.to_owned(),
+            let mut seen = std::collections::HashSet::new();
+            for (entries, state) in [
+                (&work.waiting, RowState::Waiting),
+                (&work.sessions, RowState::Running),
+            ] {
+                for session in entries {
+                    if session.id.is_empty() || !seen.insert(&session.id) {
+                        continue;
+                    }
+                    let meta = recent.iter().find(|s| s.id == session.id);
+                    let title = if session.title.trim().is_empty() {
+                        meta.map(|s| s.title.clone()).unwrap_or_default()
+                    } else {
+                        session.title.clone()
+                    };
+                    let kind = match session.kind.as_str() {
+                        "subagent" => RowKind::Subagent,
+                        "side_question" => RowKind::SideQuestion,
+                        "" if meta.is_some_and(|s| s.kind == "subagent") => RowKind::Subagent,
+                        _ => RowKind::Session,
+                    };
+                    next.running.push(RunningRow {
+                        id: session.id.clone(),
                         title,
                         kind,
                         state,
-                        open_id: (kind == RowKind::Session)
-                            .then(|| scheduled_run_id(id, &session_titles))
-                            .flatten(),
+                        open_id: session.schedule_run_id.clone().or_else(|| {
+                            meta.filter(|s| s.kind == "scheduled")
+                                .and_then(|s| s.schedule_run_id.clone())
+                        }),
                     });
                 }
-            };
-            for w in &work.waiting {
-                let title = session_title(&w.id, &session_titles);
-                push(&w.id, title, RowKind::Session, RowState::Waiting);
             }
-            for s in &work.sessions {
-                let mut title = s.title.clone();
-                if title.trim().is_empty() {
-                    title = session_title(&s.id, &session_titles);
+            for task in &work.tasks {
+                if task.id.is_empty() || !seen.insert(&task.id) {
+                    continue;
                 }
-                push(&s.id, title, RowKind::Session, RowState::Running);
+                next.running.push(RunningRow {
+                    id: task.id.clone(),
+                    title: if task.title.trim().is_empty() {
+                        task.command.clone()
+                    } else {
+                        task.title.clone()
+                    },
+                    kind: RowKind::Task,
+                    state: RowState::Running,
+                    open_id: None,
+                });
             }
-            for t in &work.tasks {
-                let title = if t.title.trim().is_empty() {
-                    t.command.clone()
-                } else {
-                    t.title.clone()
-                };
-                push(&t.id, title, RowKind::Task, RowState::Running);
-            }
-            next.running = rows;
+            // A burst of child workers must not push the user's session and
+            // background commands off the first screen. Preserve order in each group.
+            next.running.sort_by_key(|row| match (row.state, row.kind) {
+                (RowState::Waiting, _) => 0,
+                (_, RowKind::Subagent) => 3,
+                (_, RowKind::Task) => 2,
+                _ => 1,
+            });
         }
-        Fetch::Unavailable => {
-            next.status = RunStatus::Failed;
-        }
+        Fetch::Unavailable => next.status = RunStatus::Failed,
     }
     // Recent sessions: newest first, archived hidden.
     if let Fetch::Ok(list) = &sessions {

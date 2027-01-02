@@ -14,7 +14,7 @@
 //! ```text
 //! tray left click ─► toggle ─► {"cmd":"open"} ──socket──► helper (Rune overlay)
 //! lang / theme    ─► {"cmd":"lang"|"theme"} ──socket──► helper
-//! sidecar ──► /api/running, /api/sessions, /api/usage/overview ──► {"cmd":"data"} (summary only)
+//! sidecar ──► /api/tray/running, /api/tray/sessions, /api/usage/overview ──► {"cmd":"data"} (summary only)
 //! helper button   ──stderr "helper: action …"──► reader thread ─► tasks | main-window | open-session | stop-session | quit | dismiss
 //! app quit        ─► stop: SIGKILL helper, remove socket
 //! ```
@@ -252,23 +252,25 @@ pub(crate) fn set_running(app: &tauri::AppHandle, running: i64) {
         refresh_data(app);
         return;
     }
-    let next = with_running(&lock(&DATA), running);
-    *lock(&DATA) = next.clone();
-    if let Some(sched) = SCHEDULER.get() {
-        sched.request_data(next);
-    }
+    // Don't queue last visit's rows behind an open command. A changed count
+    // invalidates the cached controls even while the overlay is hidden.
+    let mut data = lock(&DATA);
+    *data = with_running(&data, running);
 }
 
-/// Status from the badge count only when no rows are known: with rows, the
-/// `/api/running` report (which also knows `waiting`) is the better source.
 fn with_running(data: &PanelData, running: i64) -> PanelData {
-    let status = if data.running.is_empty() {
-        RunStatus::from_running(running)
-    } else {
-        data.status
-    };
+    let count = data
+        .running
+        .iter()
+        .filter(|r| r.state == protocol::RowState::Running)
+        .count();
+    if count as i64 == running && !data.running.is_empty() {
+        return data.clone();
+    }
+    // Keep the other tabs. Never present outdated stop buttons as live.
     PanelData {
-        status,
+        status: RunStatus::from_running(running),
+        running: Vec::new(),
         ..data.clone()
     }
 }

@@ -26,14 +26,9 @@ use sample::{day, sample_model, sample_row, sample_session, sample_week};
 
 use crate::protocol::{Action, Data, Lang, RowKind, RowState, RunStatus, Theme, Tr};
 
-/// Panel size in points. Every tab is designed to fit this surface without
-/// an internal scroll view or clipped footer.
+/// The header, tabs and footer stay fixed while longer lists scroll.
 pub const SIZE: (f32, f32) = (340.0, 380.0);
 const TAB_HEIGHT: f32 = 26.0;
-/// Rows shown per list; the shell already trims, this is the hard ceiling.
-/// Running rows carry a stop button and stay compact; sessions are a plain
-/// scrollable list and mirror the shell's recent window.
-const MAX_ROWS: usize = 4;
 const MAX_SESSION_ROWS: usize = 12;
 const MAX_MODELS: usize = 3;
 
@@ -129,6 +124,39 @@ impl Panel {
             "zh" => {
                 p.set_running_sample();
                 p.lang = Lang::Zh;
+            }
+            "busy-zh" => {
+                p.theme = Theme::Light;
+                p.lang = Lang::Zh;
+                p.data.status = RunStatus::Running;
+                p.data.running = vec![
+                    sample_row(
+                        "c191cad0",
+                        "工作区面板布局调整",
+                        RowKind::Session,
+                        RowState::Running,
+                    ),
+                    sample_row(
+                        "6f173aec",
+                        "会话回顾和断点恢复",
+                        RowKind::Session,
+                        RowState::Running,
+                    ),
+                    sample_row(
+                        "t_42b830",
+                        "运行桌面端回归测试",
+                        RowKind::Task,
+                        RowState::Running,
+                    ),
+                ];
+                for i in 0..10 {
+                    p.data.running.push(sample_row(
+                        &format!("{i:02}470ef5"),
+                        "核对项目的功能与测试覆盖",
+                        RowKind::Subagent,
+                        RowState::Running,
+                    ));
+                }
             }
             "waiting" => {
                 p.data.status = RunStatus::Waiting;
@@ -287,12 +315,27 @@ fn status_variant(status: RunStatus) -> BadgeVariant {
     }
 }
 
-fn status_label(status: RunStatus, lang: Lang) -> &'static str {
-    match status {
-        RunStatus::Idle => Tr("Idle", "空闲").t(lang),
-        RunStatus::Running => Tr("Running", "运行中").t(lang),
-        RunStatus::Waiting => Tr("Waiting", "待决策").t(lang),
-        RunStatus::Failed => Tr("Offline", "离线").t(lang),
+fn status_label(data: &Data, lang: Lang) -> String {
+    if data.status == RunStatus::Failed {
+        return Tr("Offline", "离线").t(lang).into();
+    }
+    let waiting = data
+        .running
+        .iter()
+        .filter(|r| r.state == RowState::Waiting)
+        .count();
+    let active = data.running.len() - waiting;
+    let running_label = Tr("Running", "运行中").t(lang);
+    let waiting_label = Tr("Waiting", "待处理").t(lang);
+    match (active, waiting) {
+        (0, 0) => match data.status {
+            RunStatus::Running => running_label,
+            RunStatus::Waiting => waiting_label,
+            _ => Tr("Idle", "空闲").t(lang),
+        }
+        .into(),
+        (_, 0) => format!("{running_label} {active}"),
+        _ => format!("{running_label} {active} · {waiting_label} {waiting}"),
     }
 }
 

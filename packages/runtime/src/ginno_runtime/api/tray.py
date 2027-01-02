@@ -16,10 +16,13 @@ small while keeping the exact semantics the panel relied on:
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Query
 
 from .. import server_shared
-from ..session_meta import _session_meta_list
+from ..session_meta import _find_meta, _session_meta_list
+from .badge import running_session_ids, running_tasks
 
 router = APIRouter()
 
@@ -68,4 +71,43 @@ async def get_tray_sessions(
         "ok": True,
         "sessions": tray_sessions(slug, limit),
         "limit": TRAY_SESSION_LIMIT,
+    }
+
+
+def _session_row(sid: str, side_only: set[str]) -> dict:
+    try:
+        # The in-memory graph may lack the replay target, or still have a
+        # pre-rename title. Use indexed metadata even outside Recent's 12 rows.
+        saved = _find_meta(sid)
+        meta = saved[0] if saved else server_shared._SESSIONS.get(sid, {})
+    except Exception:  # Missing labels cannot change the number of active rows.
+        meta = {}
+    kind = "side_question" if sid in side_only else str(meta.get("type") or "main")
+    row = {"id": sid, "title": str(meta.get("title") or ""), "kind": kind}
+    if kind == "scheduled" and meta.get("schedule_run_id"):
+        row["schedule_run_id"] = meta["schedule_run_id"]
+    return row
+
+
+@router.get("/api/tray/running")
+async def get_tray_running() -> dict:
+    """Match the menu bar. Keep command arguments, session bodies and
+    subagent instructions out of the tray feed.
+    """
+    side_only: set[str] = set()
+    active = running_session_ids(side_only=side_only)
+    waiting = sorted(server_shared._PENDING_RESUME)
+    # Newest turns first, with an ID tie-breaker for stable button positions.
+    ordered = sorted(active, key=lambda sid: (-server_shared._RUNNING_TURNS_AT.get(sid, 0), sid))
+    tasks = [{"id": rec["id"], "title": str(rec.get("title") or "")}
+             for rec in running_tasks() if rec.get("id")]
+    # Freeze membership before yielding. Disk-backed label lookups stay off
+    # the event loop, even with many workers across projects.
+    rows = await asyncio.to_thread(lambda: [_session_row(sid, side_only) for sid in ordered + waiting])
+    return {
+        "ok": True,
+        "sessions": rows[:len(ordered)],
+        "waiting": rows[len(ordered):],
+        "tasks": tasks,
+        "count": len(active) + len(tasks),
     }
