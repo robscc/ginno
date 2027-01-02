@@ -11,7 +11,7 @@ from typing import NotRequired, TypedDict
 
 from langchain_core.messages import ToolMessage
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from . import jsonx
 from .tokens import estimate_text_tokens
@@ -31,8 +31,15 @@ class SearchArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str = Field(min_length=1, max_length=200)
+    query: str = Field(default="", max_length=200)
+    queries: list[str] = Field(default_factory=list, max_length=5)
     limit: int = Field(default=3, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def _at_least_one_query(self):
+        if not self.query.strip() and not any(q.strip() for q in self.queries):
+            raise ValueError("provide query or queries")
+        return self
 
 
 # The graph handles this read-only function locally, using its live scope and
@@ -41,7 +48,7 @@ SEARCH_DEFINITION = {
     "type": "function",
     "function": {
         "name": SEARCH,
-        "description": "Find and load tools from this session's catalog. Call on its own. Use an exact tool name, connector name, or task keywords. Loaded tools can be called on the next step.",
+        "description": "Find and load tools from this session's catalog. Call on its own. Use exact tool names, connector names, or task keywords; pass queries to load several targets in one call. Loaded tools can be called on the next step.",
         "parameters": SearchArgs.model_json_schema(),
     },
 }
@@ -182,18 +189,32 @@ def search(entries: dict[str, Entry], state: DisclosureState, call: dict) -> tup
     try:
         args = SearchArgs.model_validate(call.get("args"))
     except ValidationError:
-        return reply("Provide a short search query and a limit between 1 and 5.", ok=False), state
+        return reply("Provide a short search query (or queries) and a limit between 1 and 5.", ok=False), state
     # Only the next model step can determine dynamic core availability. Keep
     # their slots even if this is the first node after restoring the graph.
     bindings = list(state["bindings"])
-    cache_key = sha256(jsonx.dumps([args.query.strip().casefold(), args.limit, state["budget"],
+    targets: list[str] = []
+    seen_targets: set[str] = set()
+    for raw in [args.query, *args.queries]:
+        target = unicodedata.normalize("NFKC", raw).strip()
+        key = target.casefold()
+        if target and key not in seen_targets:
+            seen_targets.add(key)
+            targets.append(target)
+    cache_key = sha256(jsonx.dumps([[t.casefold() for t in targets], args.limit, state["budget"],
                                     [(name, entry.version) for name, entry in entries.items()]]).encode()).hexdigest()
     previous = state.get("last_search") or {}
     if previous.get("key") == cache_key:
         return reply(previous["text"]), state
     by_name = {binding["name"]: binding for binding in bindings}
     remaining = state["budget"] - sum(binding["tokens"] for binding in bindings) - SEARCH_TOKENS
-    hits = ranked(entries, args.query)[:args.limit]
+    hits: list[str] = []
+    seen_hits: set[str] = set()
+    for target in targets:
+        for name in ranked(entries, target)[:args.limit]:
+            if name not in seen_hits:
+                seen_hits.add(name)
+                hits.append(name)
     statuses = []
     for name in hits:
         entry = entries[name]
