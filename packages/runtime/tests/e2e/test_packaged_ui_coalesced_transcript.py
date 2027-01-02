@@ -50,8 +50,10 @@ def test_mixed_callbacks_live_and_reloaded(app):
         expect(transcript.get_by_text(title, exact=True)).to_be_visible()
     send_frame(page, sid, "message.end", turn_id="batch-turn", origin="subagent")
     send_frame(page, sid, "turn.start", turn_id="batch-tasks", agent_id="dev", task_events=TASKS)
+    receipts = transcript.locator('[data-task-receipt="bubble"]')
+    expect(receipts).to_have_count(len(TASKS))
     for task in TASKS:
-        expect(transcript.get_by_text(task["title"], exact=True)).to_be_visible()
+        expect(receipts.get_by_text(task["title"], exact=True)).to_be_visible()
     send_frame(page, sid, "message.end", turn_id="batch-tasks", origin="subagent")
 
     save_messages(sid, [
@@ -62,6 +64,8 @@ def test_mixed_callbacks_live_and_reloaded(app):
     ])
     open_session(page, port, sid)
     expect(transcript.get_by_text("Acknowledged", exact=True)).to_be_visible()
+    expect(receipts).to_have_count(len(TASKS))
+    expect(transcript.locator('[data-message-bubble="assistant"] [data-task-receipt]')).to_have_count(0)
     # Same fold after reload: the envelopes lead the "Returned" bubble, where
     # they are detached and rendered exactly like the live row above.
     expect(transcript.locator("[data-process-fold] > button", has_text="subagent reports")).to_be_visible()
@@ -209,3 +213,46 @@ def test_double_backspace_recalls_pending_steers_for_editing(app):
     assert box.evaluate("el => document.activeElement === el && el.selectionStart === el.value.length && el.selectionEnd === el.value.length")
     page.keyboard.insert_text("!")
     expect(box).to_have_value("First\n第二条 🎯!")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("app", ["zh-CN"], indirect=True)
+def test_background_task_bubble_keeps_title_and_fetches_log_only_on_expand(app, width):
+    page, port, sid = app
+    page.set_viewport_size({"width": width, "height": 844})
+    capture_socket(page)
+    title = "#739 · 重跑 WebGL 超时的 UI 检查，完成后核验合并"
+    task = {"task": "t_panel1", "kind": "finished", "title": title, "exit": 0, "dur": "37m 38s"}
+    requests = []
+
+    def logs(route):
+        requests.append(route.request.url)
+        route.fulfill(json={"status": "finished", "lines": ["UI checks passed"], "total": 1})
+
+    page.route("**/api/tasks/t_panel1/logs?*", logs)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    transcript = page.locator("[data-chat-scroll]")
+    send_frame(page, sid, "turn.start", turn_id="wake", agent_id="dev", origin="task", task_events=[task])
+    send_frame(page, sid, "token.delta", turn_id="wake", content="验证完成。")
+    bubble = transcript.locator('[data-task-receipt="bubble"]')
+    expect(bubble).to_have_count(1)
+    expect(bubble.get_by_text(title, exact=True)).to_be_visible()
+    expect(bubble).to_contain_text("任务完成 · exit 0")
+    expect(bubble).to_contain_text("37m 38s")
+    assert bubble.evaluate("el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth")
+    assert not requests
+    toggle = bubble.locator("summary")
+    toggle.press("Enter")
+    expect(bubble.get_by_text("UI checks passed")).to_be_visible()
+    toggle.click()
+    expect(bubble.get_by_text("UI checks passed")).not_to_be_visible()
+    toggle.click()
+    expect(bubble.get_by_text("UI checks passed")).to_be_visible()
+    assert len(requests) == 1
+    send_frame(page, sid, "steer.absorbed", steer_id="task-failure", turn_id="wake",
+               task={**task, "task": "t_other", "exit": 7, "title": "第二次检查"})
+    embedded = transcript.locator('[data-message-bubble="assistant"] [data-task-receipt="inline"]')
+    expect(embedded).to_contain_text("第二次检查")
+    expect(embedded).to_contain_text("exit 7")
+    expect(bubble).to_have_count(1)

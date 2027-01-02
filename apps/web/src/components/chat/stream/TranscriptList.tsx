@@ -21,7 +21,7 @@ import {
   LastwordsCard,
   type Block,
 } from "@/components/chat/blocks";
-import { TaskEventBand } from "../TaskCard";
+import { isTaskReceipt, TaskEventBand, TaskEventBubbles } from "../TaskCard";
 import { PlanUpdateCard, WorkerAssignBubbles } from "../blocks/subagentCards";
 import { isWorkerAssignment } from "../blocks/subagentParse";
 import { foldReportRows, isReportRow, reportAttention } from "../blocks/reportFold";
@@ -451,6 +451,10 @@ const TranscriptRow = memo(function TranscriptRow({
   return m.role !== "assistant" && m.blocks.length > 0 && m.blocks.every(isWorkerAssignment) ? (
     <div key={rowKey} {...findAnchor}>
       <WorkerAssignBubbles blocks={m.blocks} />
+    </div>
+  ) : m.role !== "assistant" && m.blocks.length > 0 && m.blocks.every(isTaskReceipt) ? (
+    <div key={rowKey} {...findAnchor} className="min-w-0">
+      <TaskEventBubbles blocks={m.blocks} />
     </div>
   ) : isReportRow(m) ? (
     // 带回报的系统行：走与助手气泡同一个折叠渲染器——没挂靠到助手消息的

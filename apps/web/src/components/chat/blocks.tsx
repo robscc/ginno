@@ -298,6 +298,8 @@ export function DevSwapResultLine({ block }: { block: Extract<Block, { kind: "de
  * onAnswerQuestion/questionLive thread ChatStream's ask_user resume channel
  * down to a pending question card; without them the card renders read-only. */
 type InnerBlocksProps = {
+  /** Already rendered before the assistant header. Keep original block indexes. */
+  leadingReceipts?: number;
   blocks: Block[];
   streaming?: boolean;
   imageSessionId?: string | null;
@@ -334,6 +336,7 @@ const BlockContent = React.memo(function BlockContent({
   isLatestTurn,
   onAnswerQuestion,
   questionLive,
+  leadingReceipts = 0,
   foldProcess = false,
   onInspectProcess,
 }: InnerBlocksProps & { attention: ReportAttention }) {
@@ -355,7 +358,7 @@ const BlockContent = React.memo(function BlockContent({
   } : null, [imageSessionId, streaming, trackLoaded]);
   const result: React.ReactNode[] = [];
   const galleryCounts = new Map<string, number>();
-  let i = 0;
+  let i = leadingReceipts;
   let key = 0;
   const mcpUiMap = useMcpToolsWithUi();
   // 回报折叠（方案 A）：并入本消息尾部的子代理结果/清单更新按「是否需要用户
@@ -518,9 +521,8 @@ const BlockContent = React.memo(function BlockContent({
     } else if (b.kind === "steer") {
       appendRecord(<SteerBand block={b} sessionId={imageSessionId} />);
     } else if (b.kind === "task_event") {
-      // 后台任务事件注入点（评审决策 4）：极薄标记行，完整状态在 bg_run
-      // 的常驻 TaskCard；此处只为时间线留下「结果何时回来」的锚。
-      out.push(<TaskEventBand key={`tev-${b.taskId}-${key++}`} block={b} />);
+      // Mid-turn results stay at the step that received them.
+      appendRecord(<TaskEventBand key={b.taskId} block={b} embedded />);
     } else if (b.kind === "llm_call") {
       // LLM 请求级可观测（T3）：**按用户要求默认不渲染**（2026-11-17）。
       // 用户看到实际效果后反馈「不需要这个」——每次大模型请求一行，长 turn
