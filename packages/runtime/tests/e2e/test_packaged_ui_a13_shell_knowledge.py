@@ -269,7 +269,7 @@ def test_p07_01_team_member_retrieves_the_same_public_knowledge_as_personal(tmp_
         page.get_by_test_id("team-name").wait_for(state="visible", timeout=20_000)
         assert page.get_by_test_id("team-name").inner_text() == "知识检索团队"
         page.get_by_text("写手", exact=True).first.click()
-        page.get_by_test_id("composer-bound-agent").wait_for(state="visible", timeout=15_000)
+        page.get_by_test_id("session-agent-icon").wait_for(state="visible", timeout=15_000)
         page.get_by_text("搜索知识库", exact=False).first.wait_for(state="visible", timeout=15_000)
         main = page.evaluate("() => (document.querySelector('main') || document.body).innerText")
         for needle in ("查部署", "搜索知识库", "部署手册"):

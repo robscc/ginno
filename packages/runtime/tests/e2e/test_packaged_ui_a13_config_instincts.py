@@ -363,7 +363,7 @@ def test_p12_04_entry_points_name_the_managed_agent(a13):
     def open_bound(sid, name):
         # 首页也有可见输入框，等待目标身份渲染后才可读写草稿。
         page.evaluate("sid => window.__ginnoOpenSession(sid)", sid)
-        page.get_by_test_id("composer-bound-agent").filter(has_text=name).wait_for(state="visible")
+        page.locator("[data-session-topbar]").get_by_role("img", name=name, exact=True).wait_for(state="visible")
 
     try:
         page.goto(env.base + "/", wait_until="load")

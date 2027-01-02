@@ -8,7 +8,7 @@ useComposerSend）只钉源码，这里跑 dist sidecar + 真实 Chromium 验证
    有折叠箭头 / 组名 / 数量 / ＋；团队与定时任务子树不出现在个人列表。
 2. P02-01 从某人的 ＋ 进入草稿 → 首发前不产生会话 → 发送后恰建 1 个会话且
    agent_id = 该人（不被默认人覆盖）；侧栏落在该人的组。
-3. P03-01 会话内没有角色选择器（无「问 …」按钮），只读展示绑定身份；输入
+3. P03-01 会话内没有角色选择器（无「问 …」按钮），顶栏展示绑定身份；输入
    「@Research Agent 请核对」仍由绑定身份回答，会话 agent_id 不变。
 4. P03-02 旧客户端 PATCH 换绑 → 409 SESSION_AGENT_LOCKED；页面标题/分组不变。
 
@@ -296,10 +296,11 @@ def test_personal_session_has_no_agent_switcher(app):
     bound = s["agent_id"]
     assert bound
 
-    # 只读身份徽标可见，且没有任何「问 X」换人按钮
-    badge = page.get_by_test_id("composer-bound-agent")
+    # 顶栏身份图标可见，且没有任何「问 X」换人按钮
+    badge = page.get_by_test_id("session-agent-icon")
     expect(badge).to_be_visible(timeout=15_000)
-    assert _agent_name(port, bound) in badge.inner_text()
+    expect(badge).to_have_accessible_name(_agent_name(port, bound))
+    expect(page.get_by_test_id("composer-bound-agent")).to_have_count(0)
     page.wait_for_timeout(500)
     assert _agent_chip_buttons(page).count() == 0, "个人会话内不得出现角色选择器"
 
@@ -324,7 +325,7 @@ def test_personal_session_has_no_agent_switcher(app):
         assert json.loads(r.read())["ok"] is True
     s3 = next(x for x in _sessions(port) if x["id"] == s["id"])
     assert s3["agent_id"] == bound
-    expect(page.get_by_test_id("composer-bound-agent")).to_contain_text(_agent_name(port, bound))
+    expect(page.get_by_test_id("session-agent-icon")).to_have_accessible_name(_agent_name(port, bound))
 
 
 # ---- P03-02 旧客户端换绑被拒，页面保持原值 ------------------------------------
@@ -355,7 +356,7 @@ def test_legacy_rebind_rejected_ui_unchanged(app):
     assert after["agent_id"] == before["agent_id"] and after["title"] == before["title"]
     # 页面重读：仍是原身份，标题未被劫持，无成功提示
     page.reload(wait_until="load")
-    expect(page.get_by_test_id("composer-bound-agent")).to_be_visible(timeout=30_000)
+    expect(page.get_by_test_id("session-agent-icon")).to_be_visible(timeout=30_000)
     assert "被劫持的标题" not in page.content()
     # 回传原值是幂等写入：标题可改、身份不变
     body = json.dumps({"agent_id": before["agent_id"], "title": "改名"}).encode()
@@ -675,7 +676,7 @@ def test_sidebar_scroll_and_handpicked_target_survive_roundtrip(app_env, width, 
     _show_pane(page, width, "会话")
     page.get_by_text(re.compile(r"^滚动会话 \d\d$")).first.click()
     _show_pane(page, width, "聊天")
-    expect(page.get_by_test_id("composer-bound-agent")).to_be_visible(timeout=15_000)
+    expect(page.get_by_test_id("session-agent-icon")).to_be_visible(timeout=15_000)
     _show_pane(page, width, "会话")
     page.get_by_role("button", name=re.compile(r"^新建会话")).first.click()
     _show_pane(page, width, "聊天")
@@ -743,7 +744,7 @@ def test_cross_space_search_groups_same_title_by_source(app_env):
 
     # 打开个人结果 → 再打开搜索：关键词、范围与焦点行恢复
     dialog.locator(f"[data-session-id='{personal['id']}']").click()
-    expect(page.get_by_test_id("composer-bound-agent")).to_be_visible(timeout=20_000)
+    expect(page.get_by_test_id("session-agent-icon")).to_be_visible(timeout=20_000)
     page.keyboard.press("ControlOrMeta+k")
     dialog = page.get_by_role("dialog", name="搜索会话")
     expect(dialog.get_by_role("textbox")).to_have_value("同名会话", timeout=20_000)
@@ -795,7 +796,7 @@ def test_notice_bell_counts_pending_question_once(question_env):
 
     # 已读只消除未读：打开待确认会话 → 会话未读清零，待办通知仍在 → 铃铛 1（另一个结果）
     page.get_by_text("请确认一个问题", exact=True).first.click()
-    expect(page.get_by_test_id("composer-bound-agent")).to_be_visible(timeout=15_000)
+    expect(page.get_by_test_id("session-agent-icon")).to_be_visible(timeout=15_000)
     page.evaluate("window.dispatchEvent(new Event('focus'))")
     _wait_bell(page, 1)
 

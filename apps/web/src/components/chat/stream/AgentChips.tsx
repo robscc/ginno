@@ -77,8 +77,8 @@ export function AgentChips({
   // 整行隐藏——留着只会诱导「切了等于换会话」的非法操作。
   if (session?.remote_peer) return null;
 
-  // 个人会话身份固定（agent 方案 P03-01）：会话内不渲染选择器，只读展示绑定
-  // 身份——没有「切换 / 邀请 / 移交」动作。换人只能在其名下独立新建。
+  // TopBar already identifies the bound agent. Only surface an actionable
+  // exception here when the session lacks a usable identity.
   if (session) {
     const bound = g.agents.find((a) => a.id === session.agent_id) ?? null;
     // 只读身份（v1.3 P03）：升级前没有身份的旧会话 / 绑定角色已删除——不显示
@@ -95,16 +95,7 @@ export function AgentChips({
         </span>
       );
     }
-    return (
-      <span
-        data-testid="composer-bound-agent"
-        title={tc("agentChips.boundTitle", { name: bound.name })}
-        className="flex items-center gap-1.5 rounded-lg border border-line bg-card px-2.5 py-1 text-xs text-muted"
-      >
-        <AgentIcon name={bound.icon} className="h-3.5 w-3.5" style={{ color: agentHex(bound.color) }} />
-        {tc("agentChips.bound", { name: bound.name })}
-      </span>
-    );
+    return null;
   }
 
   return (

@@ -211,8 +211,6 @@
       "switchPrefix": "From the next message,",
       "switchSuffix": "answers · session history is kept",
       "undo": "Undo",
-      "bound": "Chatting with {name}",
-      "boundTitle": "This conversation is bound to {name}; start a new conversation under another agent to switch",
       "unbound": "Old conversation · no agent",
       "unboundTitle": "This conversation has no bound agent and is read-only; start a new one under an agent to continue",
       "unavailable": "Agent unavailable · read-only",
