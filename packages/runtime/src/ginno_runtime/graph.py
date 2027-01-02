@@ -388,7 +388,9 @@ def permission_node_factory(policy: PermissionPolicy, hook_dispatcher, all_tools
         pending = deepcopy(state.get("pending_tool_calls") or [])
         if deferred:
             names = {tc.get("name", "") for tc in pending}
-            if len(pending) > 1 and names & {disclosure.SEARCH, "ask_user", "workflow_propose_edit", "prepare_delegated_chat"}:
+            if (len(pending) > 1
+                    and names & {disclosure.SEARCH, "ask_user", "workflow_propose_edit", "prepare_delegated_chat"}
+                    and names != {disclosure.SEARCH}):
                 return _disclosure_blocked_batch(pending, "Call search or an interactive tool separately.", aid)
             candidates = [tool for tool in all_tools if tool.name in names]
             if "relay_answer" in names and (relay := _relay_tool_for_session(context["thread_id"], execution=True)) is not None:

@@ -196,11 +196,15 @@ def _tools_node_factory(all_tools, catalog=None, offload_dir=None, hook_dispatch
             )
             snapshot = _disclosed_state(state, config)
             if catalog is not None and snapshot is not None and snapshot["mode"] == "deferred":
-                if len(pending) == 1 and pending[0].get("name") == disclosure.SEARCH:
+                if pending and all(tc.get("name") == disclosure.SEARCH for tc in pending):
                     names = set(snapshot.get("discoverable", []))
                     entries = _disclosure_catalog(catalog, [tool for tool in all_tools if tool.name in names], state, config)
-                    message, updated = disclosure.search(entries, snapshot, pending[0])
-                    return {"messages": [message], "tool_disclosure": updated}
+                    messages = []
+                    updated = snapshot
+                    for tc in pending:
+                        message, updated = disclosure.search(entries, updated, tc)
+                        messages.append(message)
+                    return {"messages": messages, "tool_disclosure": updated}
                 wanted = {tc.get("name", "") for tc in pending}
                 candidates = [tool for tool in all_tools if tool.name in wanted]
                 if _relay_tool is not None:

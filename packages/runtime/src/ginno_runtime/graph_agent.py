@@ -135,28 +135,36 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         # extra_allow (active skill tools) is the one per-turn exception —
         # listing those tools here is what lets the model call them after
         # use_skill without violating "Never call a tool outside this list".
-        sys_msg = _system_message(
-            build_stable_system(
-                agent,
-                state.get("project_slug", ""),
-                prompt_tools,
-                agent_id=_turn_agent_id(state, config),
-                mcp_tool_names=state.get("mcp_tool_names") or [],
-                session_id=((config or {}).get("configurable") or {}).get("thread_id", ""),
-                workspace=state.get("workspace", "") or "",
-                context_dirs=state.get("context_dirs") or [],
-                primary_path=state.get("primary_path", "") or "",
-                extra_allow=extra,
-                tool_policy=state.get("tool_policy") or {},
-                skill_dirs=state.get("skill_dirs") or [],
-                code_mode_bound=native_bound,
-                relay_tool_names=(
-                    [_relay_tool.name]
-                    if _relay_tool is not None and (not pilot or _relay_tool.name in entries) else None
-                ),
+        sys_text = build_stable_system(
+            agent,
+            state.get("project_slug", ""),
+            prompt_tools,
+            agent_id=_turn_agent_id(state, config),
+            mcp_tool_names=state.get("mcp_tool_names") or [],
+            session_id=((config or {}).get("configurable") or {}).get("thread_id", ""),
+            workspace=state.get("workspace", "") or "",
+            context_dirs=state.get("context_dirs") or [],
+            primary_path=state.get("primary_path", "") or "",
+            extra_allow=extra,
+            tool_policy=state.get("tool_policy") or {},
+            skill_dirs=state.get("skill_dirs") or [],
+            code_mode_bound=native_bound,
+            relay_tool_names=(
+                [_relay_tool.name]
+                if _relay_tool is not None and (not pilot or _relay_tool.name in entries) else None
             ),
-            model,
         )
+        if pilot and deferred:
+            # Deferred catalog descriptions belong to the stable system layer:
+            # they only depend on the catalog and roster, so leaving them out
+            # of the per-request user copy keeps earlier turns' messages
+            # byte-identical across turns and checkpoint restores (prefix-cache
+            # safe). A fixed directory budget keeps the text stable as bindings
+            # grow during the turn.
+            sys_text += "\n\n" + disclosure.request_note(
+                entries, _allowed_tool_names(agent, prompt_tools, extra), disclosure.MAX_DIRECTORY_TOKENS,
+            )
+        sys_msg = _system_message(sys_text, model)
         # Steering (docs/steering-design.md §3.2). This node runs at the head of
         # every superstep — immediately before a model request — so a message the
         # user sent while the turn was running is absorbed HERE and reaches the
@@ -224,13 +232,7 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
         budget = disclosure.definition_budget(window, remaining)
         if pilot:
             deferred = deferred or disclosure.should_defer(entries, budget)
-        roster = _allowed_tool_names(agent, prompt_tools, extra) if pilot else []
-        # Keep the directory on this turn's existing user message, so the body
-        # stays in the same position between search and follow-up requests.
         turn_id = str(cfg.get("_ui_turn_id") or cfg.get("turn_id") or "")
-        user_at = next((i for i, msg in enumerate(history) if turn_id and msg.id == turn_id), None)
-        if user_at is None:
-            user_at = next((i for i in range(len(history) - 1, -1, -1) if isinstance(history[i], HumanMessage)), -1)
         rendered_history = history
 
         def prepare_request():
@@ -241,11 +243,6 @@ def agent_node_factory(model_getter, all_tools, router=None, tool_selector=None,
                     bindings = disclosure.bound_entries(entries, snapshot)
                     concrete = [entries[item["name"]].tool for item in bindings]
                     bound = bind_tools([disclosure.SEARCH_DEFINITION, *concrete])
-                    directory_budget = disclosure.MAX_DIRECTORY_TOKENS if remaining is None else (
-                        remaining - sum(entries[item["name"]].tokens for item in bindings) - disclosure.SEARCH_TOKENS
-                    )
-                    note = disclosure.request_note(entries, roster, directory_budget)
-                    rendered_history = _annotate_turn_tools(history, [], note=note, at=user_at)
                     mode = "deferred"
                 else:
                     concrete = allowed
