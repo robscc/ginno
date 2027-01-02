@@ -56,6 +56,8 @@ export function onTurnStart(ctx: EngineCtx, sid: string, ev: ServerEvent) {
           agentId: evAgent,
           agentName: (ev.name as string) || undefined,
           turnId: srvTurn || msg.turnId,
+          ...(ev.recovery && typeof ev.recovery === "object" && srvTurn?.startsWith("lw-")
+            ? { recovery: ev.recovery as ChatMsg["recovery"] } : {}),
         }
       : msg,
   );

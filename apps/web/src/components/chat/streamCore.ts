@@ -21,6 +21,7 @@ export function isReplyPlaceholder(blocks: readonly Block[]): boolean {
 }
 
 export interface ChatMsg {
+recovery?: import("./blocks/types").RecoveryLink;
 id: string;
 /** The row came from the paged checkpoint view. */
 history?: boolean;

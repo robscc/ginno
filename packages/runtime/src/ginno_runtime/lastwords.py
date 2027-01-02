@@ -94,6 +94,7 @@ from .lastwords_restore import (  # noqa: F401  (re-export: consume/restore/rece
     list_receipts,
     min_effort,
     reconcile_bg_tasks,
+    recovery_link,
     render_band,
     render_continuation,
 )
@@ -919,7 +920,10 @@ async def _inject_lastwords_message(session: dict, snap: dict) -> bool:
                             "title": str(snap.get("user_request_head") or "")[:60],
                             "reason": str(snap.get("reason") or ""),
                         },
-                        "ginno_lastwords": {"session_id": sid, "reason": snap.get("reason")},
+                        "ginno_lastwords": {
+                            "session_id": sid, "reason": snap.get("reason"),
+                            "recovery": recovery_link(snap),
+                        },
                     },
                 )
             ]

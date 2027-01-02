@@ -342,10 +342,11 @@ export function TranscriptList({
       )}
       {recoveryGroups(rows, rendered).map((group) => {
         const joined = group.length > 1;
-        const segments = group.map(({ index: rowIndex, echo, receipt }, position) => {
+        const segments = group.map(({ index: rowIndex, echo, notice, receipt }, position) => {
           const m = rows[rowIndex];
           return <TranscriptRow key={renderKeys[rowIndex]} m={m} rowKey={rowKeys[rowIndex]}
             joined={joined} resumed={position > 0} receipt={receipt} handoff={handoffBefore[rowIndex]}
+            notice={notice === undefined ? undefined : rows[notice]} noticeKey={notice === undefined ? undefined : rowKeys[notice]}
             echo={echo === undefined ? undefined : rows[echo]} echoKey={echo === undefined ? undefined : rowKeys[echo]}
             agent={agentById(m.agentId)} sessionId={sid} subagent={session?.type === "subagent" ? session : undefined}
             liveId={liveId} running={running} questionLive={(liveId !== null || serverRunning) && session?.type !== "channel"}
@@ -392,7 +393,9 @@ type RowProps = Pick<ComponentProps<typeof TranscriptList>,
   rowKey: string;
   joined: boolean;
   resumed: boolean;
-  receipt?: boolean;
+  receipt?: number;
+  notice?: ChatMsg;
+  noticeKey?: string;
   handoff?: boolean;
   echo?: ChatMsg;
   echoKey?: string;
@@ -410,14 +413,14 @@ type RowProps = Pick<ComponentProps<typeof TranscriptList>,
 };
 
 const TranscriptRow = memo(function TranscriptRow({
-  m, rowKey, joined, resumed, receipt, handoff, echo, echoKey, agent, sessionId, subagent,
+  m, rowKey, joined, resumed, receipt, handoff, echo, echoKey, notice, noticeKey, agent, sessionId, subagent,
   liveId, running, questionLive, compacting, wsStatus, parked, isTail, retryable,
   onFileLink, onInspectProcess, onAnswer, decideSubagentPlan, dismissContext, editResend,
   dismissFailed, retryFailed, retryError, retryFromCheckpoint, delegationActions, remember, userId,
 }: RowProps) {
   const actionMessage = useMemo(() => messageForActions(m), [m]);
   const unconfirmed = m.failReason === "unconfirmed";
-  const bubbleBlocks = useMemo(() => receipt ? m.blocks.slice(1) : m.blocks, [receipt, m.blocks]);
+  const bubbleBlocks = useMemo(() => receipt ? m.blocks.slice(receipt) : m.blocks, [receipt, m.blocks]);
   const tc = useTranslations("chat");
   const router = useRouter();
   // chat 域翻译；tr 为动态 key（failReason 稳定 key、状态枚举等）收敛后的
@@ -719,11 +722,14 @@ const TranscriptRow = memo(function TranscriptRow({
         <TeamReplyCard meta={m.teamReply} agentId={m.agentId} blocks={m.blocks} />
       ) : (
       <>
-      {echo !== undefined && (
-        <details data-find-row={echoKey} data-msg-id={echo.id} tabIndex={-1}
+      {(echo || notice) && (
+        <details data-find-row={echoKey ?? noticeKey} data-msg-id={echo?.id ?? notice?.id} tabIndex={-1}
           className="mt-2 text-xs text-muted">
           <summary className="cursor-pointer">{tc("lastwords.details")}</summary>
-          <LastwordsCard text={echo.blocks.map((b) => b.kind === "text" ? b.text : "").join("")} />
+          {notice && <div data-find-row={echo ? noticeKey : undefined} data-msg-id={echo ? notice.id : undefined} tabIndex={-1}>
+            {notice.blocks.map(b => b.kind === "task_event" ? b.title : "").join("")}
+          </div>}
+          {echo && <LastwordsCard text={echo.blocks.map((b) => b.kind === "text" ? b.text : "").join("")} />}
         </details>
       )}
       <AssistantBubble key={sessionId}

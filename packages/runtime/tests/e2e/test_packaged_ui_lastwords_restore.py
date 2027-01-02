@@ -78,15 +78,15 @@ def _env(home: Path, port: int) -> dict:
     )
 
 
-def _seed_lastwords(home: Path, sid: str) -> None:
+def _seed_lastwords(home: Path, sid: str, turn_id: str) -> None:
     """Seed the persisted snapshot and its background task references."""
     now = int(time.time())
     tasks = home / "tasks"
     tasks.mkdir(parents=True, exist_ok=True)
     (tasks / "index.json").write_text(json.dumps({
-        "t-dead-1": {"id": "t-dead-1", "status": "interrupted", "origin_session": sid,
+        "t_dead-1": {"id": "t_dead-1", "status": "interrupted", "origin_session": sid,
                       "command": "sleep 999", "title": "tunnel"},
-        "t-dead-2": {"id": "t-dead-2", "status": "interrupted", "origin_session": sid,
+        "t_dead-2": {"id": "t_dead-2", "status": "interrupted", "origin_session": sid,
                       "command": "sleep 999", "title": "ci watch"},
     }))
     lw = home / "lastwords"
@@ -94,14 +94,14 @@ def _seed_lastwords(home: Path, sid: str) -> None:
     snap = {
         "session_id": sid,
         "project": "default",
-        "turn_id": "interrupted-test-turn",
-        "registered_turn_id": "interrupted-test-turn",
+        "turn_id": turn_id,
+        "registered_turn_id": turn_id,
         "reason": "signal",
         "user_request_head": HEAD_TEXT,
         "last_agent_message": "working on the slides…",
         "running_tools": [],
         "bg_tasks": [],
-        "bg_interrupted": ["t-dead-1", "t-dead-2"],
+        "bg_interrupted": ["t_dead-1", "t_dead-2"],
         "ts": now,
         "effort": {"tool_calls": 6, "started_at": now - 420},
     }
@@ -177,12 +177,23 @@ def _run_decision_flow(tmp_path, decision: str) -> None:
             assert isinstance(sessions, list) and len(sessions) >= 1
             sid = str(sessions[0].get("session_id") or sessions[0].get("id"))
             assert sid
+            transcript = page.locator("[data-chat-scroll]")
+            expect(transcript.locator('[data-message-bubble="assistant"]')).to_be_visible()
+            deadline = time.monotonic() + 12
+            while True:
+                rows = _api(port, f"/api/sessions/{sid}/history?turns=2")["messages"]
+                if any(row.get("role") == "assistant" for row in rows):
+                    turn_id = next(row["turnId"] for row in rows if row["role"] == "user")
+                    break
+                if time.monotonic() >= deadline:
+                    raise AssertionError("first reply was not persisted")
+                time.sleep(0.1)
             browser.close()
     finally:
         sc.stop_sidecar(proc)
 
     # ── 阶段二：落盘遗言 + interrupted 任务，重启 sidecar #2 ───────────────
-    _seed_lastwords(home, sid)
+    _seed_lastwords(home, sid, turn_id)
     proc = _spawn(home, port, "second-stderr.log")
     try:
         _wait_health(port)
@@ -229,6 +240,13 @@ def _run_decision_flow(tmp_path, decision: str) -> None:
                 feedback = "Recovery dismissed"
             assert json.loads(reqs[0]["body"]) == expected
             expect(page.get_by_role("status").filter(has_text=feedback)).to_be_visible(timeout=15_000)
+            transcript = page.locator("[data-chat-scroll]")
+            if decision == "resume":
+                expect(transcript.locator("[data-recovery-group]")).to_have_count(1)
+                expect(transcript.get_by_text("Runtime restarted · Work resumed", exact=True)).to_be_visible()
+            else:
+                expect(transcript.locator("[data-recovery-group]")).to_have_count(0)
+            expect(transcript.locator('[data-message-bubble="assistant"]')).to_have_count(1)
             again = _api(port, path, expected | {"dismiss": False})
             assert again == {"ok": False, "error": "no_pending"}, again
             assert not (home / "lastwords" / f"{sid}.json").exists()

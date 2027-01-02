@@ -13,7 +13,7 @@ import time
 import uuid
 
 from .checkpointer import CODE_MODE_TURN_KEY
-from .lastwords_restore import _publish_receipt, is_subagent_session, render_continuation
+from .lastwords_restore import _publish_receipt, is_subagent_session, recovery_link, render_continuation
 
 _log = logging.getLogger("ginno.turn.lastwords")
 
@@ -51,6 +51,7 @@ async def run_lastwords_turn(session: dict, snap: dict) -> str:
         text = str(snap.get("user_request_head") or "").strip() or render_continuation(snap)
     else:
         text = render_continuation(snap)
+    link = recovery_link(snap, turn_id)
     config = {
         "configurable": {
             "thread_id": sid,
@@ -60,6 +61,7 @@ async def run_lastwords_turn(session: dict, snap: dict) -> str:
             "user_text": text,
             # 用量归因（设计 §4）：遗言续跑在用量面板可辨识。
             "usage_source": "lastwords",
+            "_lastwords_recovery": link,
             # echo_user（engine.py turn.start tap 同款）：调度器 wake turn 靠
             # 这个标记让注入信封实时落输入气泡（runner.py 先例）。遗言 auto
             # 续跑此前没设——开着会话页时用户只看到 assistant 流，「续跑」
@@ -107,6 +109,7 @@ async def run_lastwords_turn(session: dict, snap: dict) -> str:
                     "session_id": sid,
                     "reason": snap.get("reason"),
                     "recovery_id": snap.get("recovery_id"),
+                    "recovery": link,
                     "request_head": snap.get("user_request_head", ""),
                 },
             },
