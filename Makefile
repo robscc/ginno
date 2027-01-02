@@ -90,9 +90,11 @@ app: check guard-app-not-running
 	    bash packages/cua-native/build.sh "$(RUNTIME_RES)"; \
 	fi
 	@$(MAKE) tray-frames
+	@# The signing keychain is ready now. Sign CEF helpers before Tauri seals the host.
+	@if [ "$(GINNO_CEF)" = 1 ]; then python3 scripts/package_browser.py sign-helpers -- --config tauri.package.conf.json $(CEF_ARGS) $(TAURI_ARGS); fi
 	cd $(ROOT)/apps/desktop && node node_modules/@tauri-apps/cli/tauri.js build \
 	  --config tauri.package.conf.json $(CEF_ARGS) $(TAURI_ARGS)
-	@if [ "$(GINNO_CEF)" = 1 ]; then python3 scripts/package_browser.py verify "$(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app"; fi
+	@if [ "$(GINNO_CEF)" = 1 ]; then python3 scripts/package_browser.py verify "$(ROOT)/apps/desktop/target/release/bundle/macos/Ginno.app" -- --config tauri.package.conf.json $(CEF_ARGS) $(TAURI_ARGS); fi
 	@# Regression guard: an only-linker-signed .app makes WKWebView's
 	@# Networking helper reject every request -> the webview white-screens
 	@# while the sidecar looks perfectly healthy. bundle.macOS.signingIdentity

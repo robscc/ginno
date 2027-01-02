@@ -133,7 +133,67 @@ def prepare():
     print(f"Verified CEF {VERSION}")
 
 
-def verify(app):
+def signing_identity(args):
+    """Mirror the JSON overrides passed to Tauri, including release CI's '-'."""
+    configs = ["tauri.conf.json"]
+    args = iter(args)
+    for arg in args:
+        if arg in ("--config", "-c"):
+            configs.append(next(args))
+        elif arg.startswith("--config="):
+            configs.append(arg.partition("=")[2])
+    identity = None
+    for config in configs:
+        raw = config if config.lstrip().startswith("{") else (DESKTOP / config).read_text()
+        mac = json.loads(raw).get("bundle", {}).get("macOS", {})
+        identity = mac.get("signingIdentity", identity)
+    identity = os.environ.get("APPLE_SIGNING_IDENTITY") or identity
+    if not identity:
+        raise ValueError("Missing macOS signing identity; specify '-' explicitly for ad-hoc builds")
+    return identity
+
+
+def sign_helpers(identity):
+    # Only touch the staging directory. Signing nested code after the host
+    # would break its seal. A failed local signature must never fall back to '-'.
+    for suffix in HELPERS:
+        path = BUILD / f"Ginno Helper{suffix}.app"
+        subprocess.run(["codesign", "--force", "--sign", identity, path], check=True)
+
+
+def leaf_certificate(app):
+    # codesign writes the public certificate chain as codesign0, codesign1, ...
+    with tempfile.TemporaryDirectory() as temp:
+        subprocess.run(
+            ["codesign", "--display", "--extract-certificates", app.resolve()],
+            cwd=temp, check=True, capture_output=True,
+        )
+        leaf = Path(temp) / "codesign0"
+        if not leaf.is_file():
+            raise ValueError(f"Missing signing certificate for {app.name}")
+        return leaf.read_bytes()
+
+
+def verify_signers(app, identity):
+    """Check the final packaged code, not just the staging copies."""
+    bundles = [(app, "io.ginno.desktop")] + [
+        (app / "Contents/Frameworks" / f"Ginno Helper{suffix}.app",
+         "io.ginno.desktop.browser.helper" + suffix.strip(" ()"))
+        for suffix in HELPERS
+    ]
+    for path, identifier in bundles:
+        subprocess.run(
+            ["codesign", "--verify", "--strict", "-R", f'=identifier "{identifier}"', path],
+            check=True,
+        )
+    if identity != "-":
+        host = leaf_certificate(app)
+        for path, _ in bundles[1:]:
+            if leaf_certificate(path) != host:
+                raise ValueError(f"Signing certificate differs from Ginno.app: {path.name}")
+
+
+def verify(app, identity):
     contents = app / "Contents"
     frameworks = contents / "Frameworks"
     framework = frameworks / FRAMEWORK
@@ -149,7 +209,6 @@ def verify(app):
         helper = frameworks / (name + ".app")
         if not os.access(helper / "Contents/MacOS" / name, os.X_OK):
             raise ValueError(f"Missing executable for {name}")
-        subprocess.run(["codesign", "--verify", "--strict", helper], check=True)
     for path in required:
         if not path.is_file():
             raise ValueError(f"Missing packaged browser file {path}")
@@ -159,7 +218,7 @@ def verify(app):
         not in links
     ):
         raise ValueError("No embedded Chromium linkage")
-    subprocess.run(["codesign", "--verify", "--strict", app], check=True)
+    verify_signers(app, identity)
     print(
         "Verified embedded Chromium, sandbox library, helpers, notices and app signature"
     )
@@ -169,9 +228,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("prepare")
-    commands.add_parser("verify").add_argument("app", type=Path)
+    commands.add_parser("sign-helpers").add_argument("tauri_args", nargs=argparse.REMAINDER)
+    verify_parser = commands.add_parser("verify")
+    verify_parser.add_argument("app", type=Path)
+    verify_parser.add_argument("tauri_args", nargs=argparse.REMAINDER)
     opts = parser.parse_args()
     if opts.action == "prepare":
         prepare()
+    elif opts.action == "sign-helpers":
+        sign_helpers(signing_identity(opts.tauri_args))
     else:
-        verify(opts.app)
+        verify(opts.app, signing_identity(opts.tauri_args))
