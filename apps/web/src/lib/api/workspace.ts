@@ -501,6 +501,7 @@ export interface GeneralSettingsPatch {
   language?: LanguageSetting;
   bypass_permissions?: boolean;
   subagent_max_concurrent?: number;
+  background_tasks_max_concurrent?: number;
   log_retention_days?: number;
   rtk_enabled?: boolean;
   tool_disclosure?: "full" | "auto";

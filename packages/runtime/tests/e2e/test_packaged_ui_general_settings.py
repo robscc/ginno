@@ -12,10 +12,11 @@ _GENERAL = "/settings/general"
 
 
 @pytest.fixture
-def settings_port(tmp_path, monkeypatch):
+def settings_port(tmp_path, monkeypatch, request):
     harness._require_runtime()
     seed = {
         **harness._settings(),
+        "language": request.node.callspec.params.get("lang", "en") if hasattr(request.node, "callspec") else "en",
         "context": {"log_retention_days": 7, "memory_max_chars": 1234},
         "subagent": {"max_concurrent": 5},
         "devswap": {"lastwords": {"mode": "notify"}},
@@ -66,6 +67,42 @@ def test_subagent_limit_persists_without_clamping(settings_port, lang, width):
         page.reload()
         expect(field).to_have_value("128")
         assert writes == [{"subagent_max_concurrent": n} for n in (16, 17, 128)]
+        browser.close()
+
+
+@pytest.mark.parametrize("lang,width,label", [
+    ("zh-CN", 390, "后台任务并发上限"), ("en", 1200, "Background task concurrency cap"),
+])
+def test_background_task_limit_below_subagent(settings_port, lang, width, label):
+    from playwright.sync_api import expect, sync_playwright
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        page = browser.new_page(viewport={"width": width, "height": 844}, locale=lang)
+        page.add_init_script(f"localStorage.setItem('ginno.language', '{lang}')")
+        writes = []
+        page.on("request", lambda req: writes.append(req.post_data_json)
+                if req.method == "PATCH" and urlsplit(req.url).path == _SETTINGS else None)
+        page.goto(f"http://127.0.0.1:{settings_port}{_GENERAL}")
+        agents = page.locator("#subagent-max-concurrent")
+        field = page.get_by_role("spinbutton", name=label, exact=True)
+        expect(field).to_have_value("5")
+        assert agents.bounding_box()["y"] < field.bounding_box()["y"] < page.locator("#log-retention-days").bounding_box()["y"]
+        expect(page.locator("#background-tasks-max-concurrent-help")).to_contain_text("1–128")
+        for invalid in ("0", "129", "1.5"):
+            field.fill(invalid)
+            field.press("Enter")
+            expect(field).to_have_attribute("aria-invalid", "true")
+        for value in (1, 128):
+            field.fill(str(value))
+            with page.expect_response(lambda r: r.request.method == "PATCH" and urlsplit(r.url).path == _SETTINGS) as saved:
+                field.blur() if value == 1 else field.press("Enter")
+            assert saved.value.ok
+            page.reload()
+            expect(field).to_have_value(str(value))
+            expect(agents).to_have_value("5")
+            assert field.bounding_box()["x"] + field.bounding_box()["width"] <= width
+        assert writes == [{"background_tasks_max_concurrent": n} for n in (1, 128)]
         browser.close()
 
 
@@ -354,7 +391,10 @@ def test_settings_bookmark_stays_aligned_after_preferences_load(settings_port, p
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1200, "height": 800})
+        # This case intentionally blocks the language request as well as the
+        # preferences. Give the initial navigation the same locale as the fixture.
+        page = browser.new_page(viewport={"width": 1200, "height": 800}, locale="en-US")
+        page.add_init_script("localStorage.setItem('ginno.language', 'en')")
         page.route(f"**{_SETTINGS}", hold_settings)
         page.goto(f"http://127.0.0.1:{settings_port}{path}")
         page.wait_for_url(f"**{_GENERAL}#{anchor}")

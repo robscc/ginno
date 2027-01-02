@@ -81,6 +81,8 @@
       "rtkHelp": "Compresses supported commands such as git status and pytest when the rtk CLI is installed.",
       "subLabel": "Subagent concurrency cap",
       "subHelp": "All sessions share a limit of {min}–{max} running subagents (default {defaultValue}). Higher limits can increase resource use.",
+      "backgroundConcurrencyLabel": "Background task concurrency cap",
+      "backgroundConcurrencyHelp": "Limit concurrent background commands across all sessions to {min}–{max} (default {defaultValue}). Changes apply to new tasks and leave running tasks alone.",
       "logLabel": "Log retention (days)",
       "logHelp": "Keep 1–90 days of logs. Turning cleanup back on starts at 7 days.",
       "lastwordsLabel": "Restart recovery",

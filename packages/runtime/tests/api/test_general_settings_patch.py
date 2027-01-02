@@ -19,6 +19,24 @@ def test_subagent_cap_round_trips_and_applies_immediately(client, monkeypatch):
         assert subagent_scheduler.max_concurrent() == cap
 
 
+def test_background_limit_is_immediate_and_independent(client):
+    from ginno_runtime.tasks import store
+
+    settings_store.update(lambda _: {
+        "background_tasks": {"default_timeout_s": 450, "shell_handoff_commands": {"demo": ["build"]}},
+        "subagent": {"max_concurrent": 9},
+    })
+    assert store.config()["max_concurrent"] == 5
+    for cap in (128, 1, 35):
+        assert client.patch(_URL, json={"background_tasks_max_concurrent": cap}).status_code == 200
+        assert store.config()["max_concurrent"] == cap
+        saved = client.get(_URL).json()
+        assert saved["subagent"]["max_concurrent"] == 9
+        assert saved["background_tasks"] == {
+            "max_concurrent": cap, "default_timeout_s": 450, "shell_handoff_commands": {"demo": ["build"]},
+        }
+
+
 def test_concurrent_patches_keep_other_fields_and_nested_siblings(client):
     settings_store.update(lambda _: {
         "context": {"log_retention_days": 7, "memory_max_chars": 1234},
@@ -68,6 +86,12 @@ def test_explicit_zero_disables_log_cleanup_and_duplicate_patch_does_not_write(c
     {"log_retention_days": None},
     {"log_retention_days": False},
     {"log_retention_days": 91},
+    {"background_tasks_max_concurrent": 0},
+    {"background_tasks_max_concurrent": 129},
+    {"background_tasks_max_concurrent": True},
+    {"background_tasks_max_concurrent": 1.5},
+    {"background_tasks_max_concurrent": "128"},
+    {"background_tasks_max_concurrent": None},
     {"subagent_max_concurrent": 0},
     {"subagent_max_concurrent": 129},
     {"subagent_max_concurrent": True},
