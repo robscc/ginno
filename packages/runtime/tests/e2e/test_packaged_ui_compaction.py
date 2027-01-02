@@ -133,9 +133,13 @@ def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypat
                     expect(rail).not_to_contain_text(re.compile(r"\d+%|\bs left"))
                     assert active_track.evaluate("el => getComputedStyle(el, '::after').animationName") == "ginno-compaction-glide"
                 composer.fill("Draft to use after compaction")
-                expect(send).to_be_disabled()
+                expect(page.get_by_role("button", name="Queue message", exact=True)).to_be_enabled()
                 composer.press("Enter")
-                expect(composer).to_have_value("Draft to use after compaction")
+                expect(composer).to_have_value("")
+                pending = page.get_by_text("Queued to send (1)", exact=True)
+                expect(pending).to_be_visible()
+                expect(page.locator("[data-chat-scroll]").get_by_text("Draft to use after compaction", exact=True)).to_have_count(0)
+                composer.fill("Keep editing while waiting")
                 collapse = rail.get_by_role("button", name="Collapse progress")
                 collapse.click()
                 expect(rail.get_by_role("button", name="Expand progress")).to_have_attribute("aria-expanded", "false")
@@ -157,12 +161,15 @@ def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypat
                 expect(rail).to_have_attribute("data-stage", "summarizing", timeout=12_000)
                 if historical:
                     expect(progress).to_have_attribute("aria-valuenow", re.compile(r"^[1-9]\d?$"))
-                expect(composer).to_have_value("Draft to use after compaction")
+                expect(composer).to_have_value("Keep editing while waiting")
+                expect(pending).to_be_visible()
 
                 other_row.get_by_text(other, exact=True).click()
                 expect(top.get_by_role("img", name="Idle")).to_be_visible()
                 expect(first_row.get_by_role("img", name="Compacting conversation")).to_be_visible()
                 expect(rail).to_have_count(0)
+                expect(pending).to_have_count(0)
+                expect(composer).to_have_value("")
 
                 pin = browser.new_page(viewport={"width": 420, "height": 540}, reduced_motion="reduce")
                 pin.add_init_script(f"localStorage.setItem('ginno-pin-session', '{sid}')")
@@ -208,7 +215,9 @@ def test_compaction_shows_estimate_when_history_is_available(tmp_path, monkeypat
                 panel.get_by_role("button", name="Close context activity").click()
                 expect(transcript_status).to_have_count(0)
                 expect(top.get_by_role("img", name="Idle")).to_be_visible()
-                expect(composer).to_have_value("Draft to use after compaction")
+                expect(composer).to_have_value("Keep editing while waiting")
+                expect(pending).to_have_count(0)
+                expect(page.locator("[data-chat-scroll]").get_by_text("Draft to use after compaction", exact=True)).to_have_count(1)
                 expect(send).to_be_enabled()
 
                 page.reload(wait_until="load")

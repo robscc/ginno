@@ -392,6 +392,12 @@ export function Composer({
     );
   }
 
+  // Home uploads start only after lazy creation. In a session the queue and
+  // ordinary send must both wait for all attachments to finish uploading.
+  const draftBlocked = referenceBlocked || !!agentReadonly || homeCreating || voiceBusy || modelSaving || parked ||
+    (!!session && fileAttachments.some(f => f.uploading)) ||
+    (!input.trim() && !attachments.length && !fileAttachments.length && !delegatedQuotes);
+
   return (
     <div
       ref={composerBoxRef}
@@ -934,7 +940,7 @@ export function Composer({
           className={`${ACTION_BTN} text-muted hover:bg-card hover:text-violet disabled:opacity-50`}>
           <Mic className="h-4 w-4" />
         </button>
-        {btwShown && (
+        {btwShown && !(compacting && running) && (
           <button
             type="button"
             disabled={!btwAvailable}
@@ -976,6 +982,20 @@ export function Composer({
             <ArrowUp className="h-4 w-4" />
           </button>
         )}
+        {/* Keep Stop at the right edge. During automatic compaction the
+            queue action takes the otherwise unavailable side-question slot. */}
+        {compacting && !btwMode && (
+          <button
+            type="button"
+            aria-label={tc("composer.queueAria")}
+            title={hardLocked ? inputLockedReason : lockedMirror ? tc("composer.readonlyMirrorHint") : tc("composer.queueAria")}
+            disabled={hardLocked || lockedMirror || draftBlocked}
+            onClick={sendDraft}
+            className={`${ACTION_BTN} bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40`}
+          >
+            <ArrowUp className="h-4 w-4" />
+          </button>
+        )}
         {running && session && !parked ? (
           <button
             onClick={stopTurn}
@@ -988,7 +1008,7 @@ export function Composer({
         ) : (
         // 侧问模式开着时发送键是侧问发送键（composer-btw-send），普通发送让位，
         // 避免空闲时出现两个箭头按钮。
-        !btwMode && (
+        !btwMode && !compacting && (
         <button
           onClick={sendDraft}
           aria-label={tc("composer.sendAria")}
@@ -997,19 +1017,7 @@ export function Composer({
           disabled={
             hardLocked ||
             lockedMirror ||
-            referenceBlocked ||
-            !!agentReadonly ||
-            homeCreating ||
-            voiceBusy ||
-            modelSaving ||
-            parked ||
-            running ||
-            compacting ||
-            // In-session uploads run immediately and gate the send; on
-            // home they're deferred until lazy creation, so they must
-            // not disable the button (same deadlock as send()'s guard).
-            (!!session && fileAttachments.some((f) => f.uploading)) ||
-            (!input.trim() && attachments.length === 0 && fileAttachments.length === 0 && !delegatedQuotes)
+            running || draftBlocked
           }
           className={`${ACTION_BTN} bg-violet text-white transition-opacity hover:opacity-90 disabled:opacity-40`}
         >

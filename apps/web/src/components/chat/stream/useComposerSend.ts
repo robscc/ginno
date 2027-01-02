@@ -65,6 +65,7 @@ export function useComposerSend({
   busyBySessionRef,
   mentionsRef,
   enqueueSteer,
+  steerQ,
   respond,
   respondPropose,
   homeCreatingRef,
@@ -111,6 +112,7 @@ export function useComposerSend({
   busyBySessionRef: { current: Record<string, boolean> };
   mentionsRef: { current: Record<string, ResolvedMention[]> };
   enqueueSteer: ReturnType<typeof useChatStreamEngine>["enqueueSteer"];
+  steerQ: ReturnType<typeof import("@/lib/steerQueue").useSteerQueue>;
   respond: ReturnType<typeof useChatStreamEngine>["respond"];
   respondPropose: ReturnType<typeof useChatStreamEngine>["respondPropose"];
   homeCreatingRef: { current: boolean };
@@ -233,8 +235,9 @@ export function useComposerSend({
       showComposerHint(tc("composer.replacingSession"));
       return;
     }
-    if (compactionRef.current[sid]) {
-      showComposerHint(tc("composer.compactingPlaceholder"));
+    const compacting = !!compactionRef.current[sid];
+    if (compacting && (parked || /^\/recap\s*$/i.test(text))) {
+      showComposerHint(tc("sendFailed.compacting"));
       return;
     }
     // /recap is a client-side command: it calls the recap endpoint and never
@@ -327,6 +330,27 @@ export function useComposerSend({
       }
     };
     const referenced = appendPageReference(text, pageRef);
+    const agentId = session.remote_peer ? null : (session.agent_id ?? null);
+    const mentions = dedupeMentions(pruneMentions(mentionsRef.current[sid] ?? [], rawInput));
+    if (compacting || steerQ.itemsFor(sid).some(item => item.deferred)) {
+      // Manual /compact releases its command bubble early. Automatic compaction
+      // can be inside a live turn. Never race either one with a wire send.
+      steerQ.enqueue({
+        sessionId: sid, turnId: "", deferred: true,
+        text: appendDelegatedQuotes(referenced, delegatedQuotes),
+        images: attachments, files: readyFiles, mentions,
+        agentId,
+      });
+      inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
+      if (delegatedQuotes.length) clearDelegatedQuotes?.();
+      mentionsRef.current[sid] = [];
+      setInput("");
+      setAttachments([]);
+      setFileAttachments([]);
+      setTarget(null);
+      setMenu(null);
+      return;
+    }
     if (busyBySessionRef.current[sid]) {
       // A turn is running → this is steering, not a
       // new turn: queue it for the next superstep of the turn that is
@@ -349,11 +373,6 @@ export function useComposerSend({
     }
     // 个人会话身份固定（agent 方案 P03）：只下发绑定身份（远端会话不带本地
     // agent）。没有 PATCH、没有默认人兜底——旧会话身份缺失时服务端按守卫落定。
-    const agentId = session.remote_peer ? null : (session.agent_id ?? null);
-    // Final prune against the raw (untrimmed) input, deduped — only mentions
-    // whose @kind:label token is still present are sent. The server treats this
-    // structured list as authoritative (text tokens are its raw-client fallback).
-    const mentions = dedupeMentions(pruneMentions(mentionsRef.current[sid] ?? [], rawInput));
     inputHistoryRef.current[sid] = appendEntry(historyFor(sid), text);
     // Not connected? No silent no-op — the bubble is still created and lands
     // in the failed state (red ❗) so the send attempt always has a visible

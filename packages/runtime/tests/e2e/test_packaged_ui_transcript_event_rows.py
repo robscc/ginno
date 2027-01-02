@@ -548,29 +548,81 @@ def test_process_fold_combines_code_mode_and_tool_counts(app):
         expect(row).to_have_attribute("aria-expanded", "false")
 
 
-def test_compaction_blocks_sending_but_keeps_draft(app):
+@pytest.mark.parametrize("finish", ["done", "reconnect", "live"])
+def test_compaction_queues_messages_until_idle(app, finish):
     page, port, sid = app
     sent = []
     page.on("websocket", lambda socket: socket.on("framesent", lambda frame: sent.append(json.loads(frame))))
     capture_socket(page)
     open_session(page, port, sid)
     wait_for_session_socket(page, sid, require_turn_state=True)
-
-    composer = page.locator("textarea").first
-    send = page.get_by_role("button", name="Send", exact=True)
-    send_frame(page, sid, "context.compacting", stage="summarizing")
-    composer.fill("Keep this next query as a draft")
-    for stage in ("summarizing", "writing"):
-        send_frame(page, sid, "context.compacting", stage=stage)
-        expect(send).to_be_disabled()
-        composer.press("Enter")
-        expect(composer).to_have_value("Keep this next query as a draft")
-        assert not any(frame.get("type") in ("invoke", "steer") for frame in sent)
-    send_frame(page, sid, "context.compacting", stage="done")
-    expect(send).to_be_enabled()
-    expect(composer).to_have_value("Keep this next query as a draft")
+    composer = page.locator("[data-chat-composer] textarea")
+    queue = page.get_by_role("button", name="Queue message", exact=True)
+    if finish == "live":
+        page.set_viewport_size({"width": 390, "height": 800})
+        send_frame(page, sid, "turn.start", turn_id="original", agent_id="dev")
+        send_frame(page, sid, "token.delta", turn_id="original", content="Current reply")
+    send_frame(page, sid, "context.compacting", stage="summarizing", started_at=10)
+    composer.fill("Take this back")
     composer.press("Enter")
-    expect(page.get_by_text("Keep this next query as a draft", exact=True)).to_be_visible()
+    expect(composer).to_have_value("")
+    expect(page.get_by_text("Queued to send (1)", exact=True)).to_be_visible()
+    composer.press("ArrowUp")
+    expect(composer).to_have_value("Take this back")
+    composer.fill("First queued message")
+    composer.press("Enter")
+    send_frame(page, sid, "context.compacting", stage="writing", started_at=10)
+    composer.fill("Second queued message")
+    expect(queue).to_be_in_viewport()
+    if finish == "live":
+        expect(page.get_by_role("button", name="Stop", exact=True)).to_be_in_viewport()
+    queue.click()
+    expect(page.get_by_text("Queued to send (2)", exact=True)).to_be_visible()
+    composer.fill("Unsent draft")
+    send_frame(page, sid, "context.compacting", stage="done", started_at=5)
+    expect(queue).to_be_visible()
+    assert not any(frame.get("type") in ("invoke", "steer", "steer.recall") for frame in sent)
+    if finish == "reconnect":
+        reconnect_session_socket(page, sid)
+    else:
+        send_frame(page, sid, "context.compacting", stage="done", started_at=10)
+        if finish == "live":
+            expect(page.get_by_text("Queued to send (2)", exact=True)).to_be_visible()
+            assert not any(frame.get("type") in ("invoke", "steer") for frame in sent)
+            send_frame(page, sid, "message.end", turn_id="original")
+    transcript = page.locator("[data-chat-scroll]")
+    for text in ["First queued message", "Second queued message"]:
+        expect(transcript.get_by_text(text, exact=True)).to_be_visible(timeout=12000)
+    assert [frame.get("message") for frame in sent if frame.get("type") in ("invoke", "steer")] == [
+        "First queued message", "Second queued message",
+    ]
+    expect(composer).to_have_value("Unsent draft")
+
+
+def test_compaction_queue_remove_and_stop_restore_draft(app):
+    page, port, sid = app
+    sent = []
+    page.on("websocket", lambda socket: socket.on("framesent", lambda frame: sent.append(json.loads(frame))))
+    capture_socket(page)
+    open_session(page, port, sid)
+    wait_for_session_socket(page, sid, require_turn_state=True)
+    composer = page.locator("[data-chat-composer] textarea")
+    send_frame(page, sid, "turn.start", turn_id="original", agent_id="dev")
+    send_frame(page, sid, "context.compacting", stage="summarizing")
+    composer.fill("Drop this one")
+    composer.press("Enter")
+    composer.fill("Keep this one")
+    composer.press("Enter")
+    remove = page.get_by_role("button", name="Remove pending message")
+    expect(remove).to_have_count(2)
+    remove.first.click()
+    expect(remove).to_have_count(1)
+    composer.fill("Editing")
+    send_frame(page, sid, "turn.stopped", turn_id="original")
+    send_frame(page, sid, "context.compacting", stage="done")
+    expect(composer).to_have_value("Keep this one\nEditing")
+    expect(remove).to_have_count(0)
+    assert not any(frame.get("type") in ("invoke", "steer", "steer.recall") for frame in sent)
 
 
 @pytest.mark.parametrize(("app", "method", "loading_label", "error_label", "retry_label", "empty_label"), [
