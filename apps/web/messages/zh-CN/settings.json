@@ -81,6 +81,8 @@
       "rtkHelp": "安装 rtk CLI 后，可压缩 git status、pytest 等受支持命令的输出。",
       "subLabel": "子代理并发上限",
       "subHelp": "所有会话共享 {min}–{max} 个并发名额，默认 {defaultValue} 个。只有运行中的子代理占用名额。提高上限会增加资源消耗。",
+      "backgroundConcurrencyLabel": "后台任务并发上限",
+      "backgroundConcurrencyHelp": "所有会话最多可同时运行 {min}–{max} 个后台命令，默认 {defaultValue} 个。保存后对新任务生效，不会停止已运行的任务。",
       "logLabel": "日志保留天数",
       "logHelp": "可保留 1–90 天。重新开启清理时默认保留 7 天。",
       "lastwordsLabel": "重启恢复",

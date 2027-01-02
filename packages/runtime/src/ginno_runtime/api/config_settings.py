@@ -85,6 +85,7 @@ class GeneralSettingsPatch(TypedDict, total=False):
     recap_model: RecapModel | None
     language: Literal["auto", "en", "zh-CN"]
     bypass_permissions: bool
+    background_tasks_max_concurrent: Annotated[int, Field(ge=1, le=128)]
     subagent_max_concurrent: Annotated[
         int, Field(ge=SUBAGENT_MIN_CONCURRENT, le=SUBAGENT_MAX_CONCURRENT_LIMIT)
     ]
@@ -102,6 +103,7 @@ class GeneralSettingsPatch(TypedDict, total=False):
 
 _GENERAL_PREFERENCE_PATHS = {
     "subagent_max_concurrent": ("subagent", "max_concurrent"),
+    "background_tasks_max_concurrent": ("background_tasks", "max_concurrent"),
     "log_retention_days": ("context", "log_retention_days"),
     "rtk_enabled": ("rtk", "enabled"),
     "tool_disclosure": ("context", "tool_disclosure"),

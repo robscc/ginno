@@ -13,7 +13,7 @@ import { useLocaleCtx } from "@/i18n/provider";
 import type { LanguageSetting } from "@/i18n/config";
 import { readMermaidPref, writeMermaidPref } from "@/lib/mermaidPrefs";
 import { readThemePreference, setThemePreference, subscribeThemePreference, THEME_OPTIONS } from "@/lib/themeInit";
-import { isPreferenceInteger, subagentConcurrency } from "./numberPreferences";
+import { backgroundTaskConcurrency, isPreferenceInteger, subagentConcurrency } from "./numberPreferences";
 import { NumberPreference, PreferenceFeedback, usePreferenceSave, useStoredPreference } from "./PreferenceField";
 import { SettingsCard, SettingsGroup, SettingsRow, SettingsSwitchRow } from "./GeneralSettingsLayout";
 import styles from "./GeneralSettingsLayout.module.css";
@@ -499,6 +499,7 @@ function ConversationSettings() {
 
 interface RuntimePreferences {
   concurrency: number;
+  backgroundConcurrency: number;
   logDays: number;
   rtk: boolean;
   toolDisclosure: boolean;
@@ -507,6 +508,7 @@ interface RuntimePreferences {
 }
 
 function readRuntimePreferences(settings: Record<string, unknown>): RuntimePreferences {
+  const background = (settings.background_tasks as { max_concurrent?: unknown })?.max_concurrent;
   const concurrency = (settings.subagent as { max_concurrent?: unknown })?.max_concurrent;
   const context = settings.context as {
     log_retention_days?: unknown; tool_disclosure?: unknown; tool_output_offload?: unknown;
@@ -515,6 +517,8 @@ function readRuntimePreferences(settings: Record<string, unknown>): RuntimePrefe
   const rtk = (settings.rtk as { enabled?: unknown })?.enabled;
   const recovery = (settings.devswap as { lastwords?: { mode?: unknown } })?.lastwords?.mode;
   return {
+    backgroundConcurrency: isPreferenceInteger(background, backgroundTaskConcurrency)
+      ? background : backgroundTaskConcurrency.defaultValue,
     concurrency: isPreferenceInteger(concurrency, subagentConcurrency) ? concurrency : subagentConcurrency.defaultValue,
     logDays: typeof logDays === "number" ? logDays : 7,
     rtk: rtk !== false,
@@ -527,6 +531,8 @@ function readRuntimePreferences(settings: Record<string, unknown>): RuntimePrefe
 function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
   const t = useTranslations("settings.general");
   const concurrency = useStoredPreference(initial.concurrency, (next) => api.patchSettings({ subagent_max_concurrent: next }));
+  const background = useStoredPreference(initial.backgroundConcurrency,
+    (next) => api.patchSettings({ background_tasks_max_concurrent: next }));
   const logs = useStoredPreference(initial.logDays, (next) => api.patchSettings({ log_retention_days: next }));
   const rtk = useStoredPreference(initial.rtk, (next) => api.patchSettings({ rtk_enabled: next }));
   const toolDisclosure = useStoredPreference(initial.toolDisclosure,
@@ -543,6 +549,14 @@ function AdvancedRuntimeSettings({ initial }: { initial: RuntimePreferences }) {
         min={subagentConcurrency.min}
         max={subagentConcurrency.max}
         preference={concurrency}
+      />
+      <NumberPreference
+        id="background-tasks-max-concurrent"
+        label={t("backgroundConcurrencyLabel")}
+        help={t("backgroundConcurrencyHelp", backgroundTaskConcurrency)}
+        min={backgroundTaskConcurrency.min}
+        max={backgroundTaskConcurrency.max}
+        preference={background}
       />
       <NumberPreference
         id="log-retention-days"
